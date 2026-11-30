@@ -1452,58 +1452,53 @@ export default function PresencaDiariaIA() {
     const alunosDaTurma = listaAlunosEnriquecida.filter((a) => a.turma === turmaAlvo);
     const agoraIso = new Date().toISOString();
     let qtdConfirmados = 0;
-    const rasModificados: string[] = [];
+    const alteracoesTurma: Record<string, RegistroPresencaItem> = {};
 
-    setRegistrosPresenca((prev) => {
-      const next = { ...prev };
-      alunosDaTurma.forEach((a) => {
-        if (a.dispensaAtiva) {
-          next[a.ra] = {
-            status: 'licenca',
-            motivoLicenca: a.dispensaAtiva.motivo,
-            verificado: true,
-            manualOverride: false,
-            origem: 'dispensa',
-            dataReferencia: dataSelecionada,
-            atualizadoEm: agoraIso
-          };
-          rasModificados.push(a.ra);
-          return;
-        }
-        if (a.atrasoOcorrencia) {
-          next[a.ra] = {
-            status: 'atrasado',
-            horarioAtraso: a.atrasoOcorrencia.horario,
-            verificado: true,
-            manualOverride: false,
-            origem: 'atraso_ocorrencia',
-            dataReferencia: dataSelecionada,
-            atualizadoEm: agoraIso
-          };
-          rasModificados.push(a.ra);
-          return;
-        }
-        if (!next[a.ra]?.verificado) {
-          next[a.ra] = {
-            status: 'presente',
-            verificado: true,
-            manualOverride: false,
-            origem: 'manual',
-            dataReferencia: dataSelecionada,
-            atualizadoEm: agoraIso
-          };
-          rasModificados.push(a.ra);
-          qtdConfirmados++;
-        }
-      });
-      return next;
+    alunosDaTurma.forEach((a) => {
+      if (a.dispensaAtiva) {
+        alteracoesTurma[a.ra] = {
+          status: 'licenca',
+          motivoLicenca: a.dispensaAtiva.motivo,
+          verificado: true,
+          manualOverride: false,
+          origem: 'dispensa',
+          dataReferencia: dataSelecionada,
+          atualizadoEm: agoraIso
+        };
+        return;
+      }
+      if (a.atrasoOcorrencia) {
+        alteracoesTurma[a.ra] = {
+          status: 'atrasado',
+          horarioAtraso: a.atrasoOcorrencia.horario,
+          verificado: true,
+          manualOverride: false,
+          origem: 'atraso_ocorrencia',
+          dataReferencia: dataSelecionada,
+          atualizadoEm: agoraIso
+        };
+        return;
+      }
+      if (!registrosPresenca[a.ra]?.verificado) {
+        alteracoesTurma[a.ra] = {
+          status: 'presente',
+          verificado: true,
+          manualOverride: false,
+          origem: 'manual',
+          dataReferencia: dataSelecionada,
+          atualizadoEm: agoraIso
+        };
+        qtdConfirmados++;
+      }
     });
 
+    const rasModificados = Object.keys(alteracoesTurma);
     if (rasModificados.length > 0) {
       dirtyTargetRef.current = { data: dataSelecionada, ano: ANO_LETIVO_OPERACAO };
       rasModificados.forEach((ra) => dirtyRasRef.current.add(ra));
       setQtdAlteracoesPendentes(dirtyRasRef.current.size);
       setEstadoAutoSave('aguardando');
+      setRegistrosPresenca((prev) => ({ ...prev, ...alteracoesTurma }));
     }
 
     if (typeof (window as any).showToast === 'function') {
@@ -1560,14 +1555,14 @@ export default function PresencaDiariaIA() {
         };
         rasModificados.push(a.ra);
         contPreservados++;
-      } else if (a.status === 'falta' && a.verificado) {
+      } else if (a.verificado && a.status !== 'presente') {
         atualizados[a.ra] = {
-          ...(atualizados[a.ra] || { status: 'falta' }),
+          ...(atualizados[a.ra] || { status: a.status }),
           verificado: true,
           dataReferencia: dataSelecionada
         };
         contPreservados++;
-      } else {
+      } else if (!atualizados[a.ra]?.verificado) {
         atualizados[a.ra] = {
           status: 'presente',
           verificado: true,
@@ -1645,7 +1640,7 @@ export default function PresencaDiariaIA() {
       const docId = `chamada_${ctx.dataSelecionada}_${ctx.ANO_LETIVO_OPERACAO}`;
       const registrosDelta: Record<string, RegistroPresencaItem> = {};
 
-      // 1. Inclui APENAS os RAs realmente alterados pelo usuário nesta data
+      // 1. Inclui os RAs alterados nesta sessão para a data atual
       rasParaEnviar.forEach((ra) => {
         const reg = ctx.registrosPresenca[ra];
         if (!reg) return;
@@ -1656,6 +1651,22 @@ export default function PresencaDiariaIA() {
           atualizadoEm: reg.atualizadoEm || agoraIso
         };
       });
+
+      // 1b. No salvamento manual ("Salvar Parcial" ou "Salvar Chamada"), garante envio de TODOS os alunos já conferidos nesta data
+      // (mesclados de forma atômica por RA e timestamp no servidor, sem jamais sobrescrever colegas nem aceitar dados de outro dia)
+      if (modo !== 'auto') {
+        Object.entries(ctx.registrosPresenca).forEach(([ra, reg]) => {
+          if (!reg || !reg.verificado) return;
+          if (reg.dataReferencia && reg.dataReferencia !== ctx.dataSelecionada) return;
+          if (!registrosDelta[ra]) {
+            registrosDelta[ra] = {
+              ...reg,
+              dataReferencia: ctx.dataSelecionada,
+              atualizadoEm: reg.atualizadoEm || agoraIso
+            };
+          }
+        });
+      }
 
       // 2. No salvamento manual (ou quando já há alterações reais), consolida dispensas/atrasos automáticos DO DIA selecionado
       if (modo !== 'auto' || Object.keys(registrosDelta).length > 0) {
@@ -1750,18 +1761,38 @@ export default function PresencaDiariaIA() {
       if (!isManual && rasSnapshot.length === 0) return;
 
       if (autoSaveInFlightRef.current) {
-        return;
+        if (!isManual) return;
+        // Se o usuário clicou manualmente em Salvar enquanto um auto-save estava em andamento, aguarda finalizar e salva em seguida
+        let waited = 0;
+        while (autoSaveInFlightRef.current && waited < 5000) {
+          await new Promise((r) => setTimeout(r, 100));
+          waited += 100;
+        }
+        if (autoSaveInFlightRef.current) return;
       }
 
+      const ctxEfetivo = latestPersistCtxRef.current || ctx;
+      const rasSnapshotEfetivo = Array.from(dirtyRasRef.current);
+
       const timestampsEnviados: Record<string, string> = {};
-      rasSnapshot.forEach((ra) => {
-        timestampsEnviados[ra] = String(ctx.registrosPresenca[ra]?.atualizadoEm || '');
+      rasSnapshotEfetivo.forEach((ra) => {
+        timestampsEnviados[ra] = String(ctxEfetivo.registrosPresenca[ra]?.atualizadoEm || '');
       });
 
       const { docId, agoraIso, registrosDelta, turmasConcluidasLista, statusChamada, payload } =
-        montarPayloadDeltaChamada(ctx, modo, rasSnapshot);
+        montarPayloadDeltaChamada(ctxEfetivo, modo, rasSnapshotEfetivo);
 
       if (!isManual && Object.keys(registrosDelta).length === 0) return;
+
+      if (isManual && Object.keys(registrosDelta).length === 0) {
+        if (typeof (window as any).showToast === 'function') {
+          (window as any).showToast(
+            'Nenhum estudante foi marcado ou confirmado ainda nesta data. Confirme uma turma ou marque faltas/atrasos antes de salvar.',
+            'info'
+          );
+        }
+        return;
+      }
 
       if (isManual) setSalvando(true);
       autoSaveInFlightRef.current = true;
@@ -1787,7 +1818,7 @@ export default function PresencaDiariaIA() {
 
         // Remove da fila de pendências somente os RAs que não foram editados novamente enquanto a requisição estava em voo
         const ctxAtual = latestPersistCtxRef.current;
-        rasSnapshot.forEach((ra) => {
+        rasSnapshotEfetivo.forEach((ra) => {
           const tsAtual = String(ctxAtual?.registrosPresenca?.[ra]?.atualizadoEm || '');
           if (tsAtual === timestampsEnviados[ra]) {
             dirtyRasRef.current.delete(ra);
@@ -1795,13 +1826,22 @@ export default function PresencaDiariaIA() {
         });
         setQtdAlteracoesPendentes(dirtyRasRef.current.size);
 
-        // Atualiza a tela com o estado mesclado retornado pelo servidor (preservando novas edições feitas durante o envio)
-        if (resJson?.doc?.registros && ctxAtual?.dataSelecionada === ctx.dataSelecionada) {
+        // Atualiza a tela com o estado mesclado retornado pelo servidor (preservando novas edições locais mais recentes)
+        if (resJson?.doc?.registros && ctxAtual?.dataSelecionada === ctxEfetivo.dataSelecionada) {
           const mapaMesclado = normalizarMapaRegistrosChamada(resJson.doc.registros);
           setRegistrosPresenca((prev) => {
             const next = { ...mapaMesclado };
-            dirtyRasRef.current.forEach((raPendente) => {
-              if (prev[raPendente]) next[raPendente] = prev[raPendente];
+            Object.entries(prev).forEach(([raKey, itemLocal]) => {
+              if (!itemLocal) return;
+              if (dirtyRasRef.current.has(raKey)) {
+                next[raKey] = itemLocal;
+              } else if (
+                itemLocal.dataReferencia === ctxEfetivo.dataSelecionada &&
+                itemLocal.atualizadoEm &&
+                (!next[raKey]?.atualizadoEm || String(itemLocal.atualizadoEm) > String(next[raKey].atualizadoEm))
+              ) {
+                next[raKey] = itemLocal;
+              }
             });
             return next;
           });
@@ -1816,7 +1856,7 @@ export default function PresencaDiariaIA() {
           setUltimoSalvamentoTexto(
             `${isManual ? 'Salvo em' : 'Salvo automaticamente às'} ${
               isManual ? `${dt.toLocaleDateString('pt-BR')} às ` : ''
-            }${dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · ${ctx.activeUser.nome}`
+            }${dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · ${ctxEfetivo.activeUser.nome}`
           );
         } else {
           setEstadoAutoSave('aguardando');
@@ -1826,12 +1866,20 @@ export default function PresencaDiariaIA() {
         window.dispatchEvent(new CustomEvent('frequenciadiariaupdated'));
 
         if (isManual && typeof (window as any).showToast === 'function') {
-          (window as any).showToast(
-            modo === 'parcial'
-              ? `Progresso salvo e mesclado no banco (${turmasConcluidasLista.length}/${ctx.progressoPorTurmaGlobal.length} turmas concluídas).`
-              : 'Chamada diária salva e sincronizada com o banco de dados!',
-            'success'
-          );
+          if (resJson?.ignored) {
+            (window as any).showToast(
+              'Nenhum registro novo desta data precisou ser gravado no banco.',
+              'info'
+            );
+          } else {
+            const totalSalvos = Object.keys(resJson?.doc?.registros || registrosDelta).length;
+            (window as any).showToast(
+              modo === 'parcial'
+                ? `Progresso salvo no banco (${totalSalvos} alunos registrados · ${turmasConcluidasLista.length}/${ctxEfetivo.progressoPorTurmaGlobal.length} turmas concluídas).`
+                : `Chamada diária salva no banco com sucesso! (${totalSalvos} alunos registrados)`,
+              'success'
+            );
+          }
         }
       } catch (err) {
         console.error('Erro ao salvar chamada:', err);
