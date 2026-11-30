@@ -642,6 +642,31 @@ export async function getDoc<T = Record<string, any>>(
 }
 
 /**
+ * Busca um único documento diretamente no MongoDB ignorando o cache em RAM,
+ * atualizando o cache local com o resultado mais recente.
+ */
+export async function getDocFresh<T = Record<string, any>>(
+  collectionName: string,
+  id: string
+): Promise<T | null> {
+  const realName = resolveCollectionName(collectionName);
+  const cleanId = String(id).trim();
+  const db = await getDatabase();
+  const col = db.collection(realName);
+  const query = buildDocumentQuery(cleanId);
+  const rawDoc = await col.findOne(query);
+  const formatted = formatMongoDoc<T>(rawDoc);
+
+  if (formatted) {
+    updateCacheItem(realName, cleanId, formatted as Record<string, any>, false);
+  } else {
+    removeCacheItem(realName, cleanId);
+  }
+
+  return formatted;
+}
+
+/**
  * Salva ou atualiza um documento por ID (setDoc resiliente com merge e upsert)
  */
 export async function setDoc(

@@ -9,7 +9,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 import * as pdfParseModule from 'pdf-parse';
 const pdfParse = (pdfParseModule as any).default || pdfParseModule;
-import { getDatabase, getDocs, getDoc, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, buildDocumentQuery, invalidateCollectionCache, isCollectionCached } from './src/server/mongodb.ts';
+import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, buildDocumentQuery, invalidateCollectionCache, isCollectionCached } from './src/server/mongodb.ts';
 import { parseBoletimSEDText, limparNomeDisciplina } from './src/modules/boletimPdfParser.ts';
 import { parseRelatorioFrequenciaSED, normalizarNomeTurmaSED, normalizarRaSED } from './src/modules/frequenciaSedPdfParser.ts';
 import {
@@ -1662,8 +1662,10 @@ async function startServer() {
     const { collection, id } = req.params;
 
     try {
-      let doc = await getDoc(collection, id);
-      if (!doc && resolveCollectionName(collection) === 'frequencia_diaria') {
+      const isFreqDiaria = resolveCollectionName(collection) === 'frequencia_diaria';
+      const wantFresh = isFreqDiaria || String(req.query?.fresh || '') === '1';
+      let doc = wantFresh ? await getDocFresh(collection, id) : await getDoc(collection, id);
+      if (!doc && isFreqDiaria) {
         const matchData = String(id || '').match(/(\d{4}-\d{2}-\d{2})/);
         if (matchData) {
           const dataAlvo = matchData[1];
@@ -1772,6 +1774,146 @@ async function startServer() {
       const dadosLimpos = normalizarPayloadAtrasoDb(collection, { ...req.body });
       delete dadosLimpos.id;
       delete dadosLimpos._id;
+
+      // Proteção de integridade e mesclagem atômica por RA para Chamada Diária (multi-usuário + bloqueio de cache de outro dia)
+      if (resolveCollectionName(collection) === 'frequencia_diaria') {
+        const idDateMatch = String(id || '').match(/(\d{4}-\d{2}-\d{2})/);
+        const bodyDate = typeof dadosLimpos.data === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dadosLimpos.data)
+          ? dadosLimpos.data.slice(0, 10)
+          : '';
+        const targetDate = idDateMatch?.[1] || bodyDate;
+
+        if (idDateMatch?.[1] && bodyDate && idDateMatch[1] !== bodyDate) {
+          return res.status(400).json({
+            error: `Conflito de data detectado: documento ${idDateMatch[1]} não aceita registros de ${bodyDate}.`
+          });
+        }
+
+        const existingDoc = await getDocFresh<any>('frequencia_diaria', id);
+        const existingRegistros: Record<string, any> =
+          existingDoc?.registros && typeof existingDoc.registros === 'object' ? existingDoc.registros : {};
+        const mergedRegistros: Record<string, any> = { ...existingRegistros };
+
+        const isSafeRaKey = (k: string) =>
+          Boolean(k) &&
+          !k.startsWith('$') &&
+          !k.includes('.') &&
+          k !== '__proto__' &&
+          k !== 'constructor' &&
+          k !== 'prototype';
+
+        // 00:00 UTC equivale a 21:00 BRT do dia anterior (folga segura para fuso/relógio sem permitir dados do turno letivo anterior)
+        const targetDateFloorMs = targetDate ? Date.parse(`${targetDate}T00:00:00.000Z`) : NaN;
+        const isCrossDateStaleEntry = (entry: any): boolean => {
+          if (!entry || typeof entry !== 'object') return true;
+          if (targetDate && entry.dataReferencia) {
+            const refIso = String(entry.dataReferencia).slice(0, 10);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(refIso) && refIso !== targetDate) {
+              return true;
+            }
+          }
+          if (targetDate && Number.isFinite(targetDateFloorMs) && entry.atualizadoEm) {
+            const entryMs = Date.parse(String(entry.atualizadoEm));
+            if (Number.isFinite(entryMs) && entryMs < targetDateFloorMs) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const isDeltaMode =
+          dadosLimpos.mergeMode === 'delta' &&
+          dadosLimpos.registrosDelta &&
+          typeof dadosLimpos.registrosDelta === 'object' &&
+          !Array.isArray(dadosLimpos.registrosDelta);
+
+        const incomingSource: Record<string, any> = isDeltaMode
+          ? dadosLimpos.registrosDelta
+          : dadosLimpos.registros && typeof dadosLimpos.registros === 'object' && !Array.isArray(dadosLimpos.registros)
+          ? dadosLimpos.registros
+          : {};
+
+        let appliedCount = 0;
+        let rejectedCrossDateCount = 0;
+
+        for (const [raKey, rawEntry] of Object.entries(incomingSource)) {
+          if (!isSafeRaKey(raKey) || !rawEntry || typeof rawEntry !== 'object') continue;
+          const prev = mergedRegistros[raKey];
+
+          // Se for registro vindo de outro dia (cache antigo), descarta para nunca atravessar a chamada atual
+          if (isCrossDateStaleEntry(rawEntry)) {
+            if (!prev || prev.atualizadoEm !== rawEntry.atualizadoEm) {
+              rejectedCrossDateCount++;
+            }
+            continue;
+          }
+
+          const cleanEntry = { ...rawEntry };
+          delete cleanEntry.id;
+          delete cleanEntry._id;
+          if (targetDate) cleanEntry.dataReferencia = targetDate;
+
+          if (!prev) {
+            mergedRegistros[raKey] = cleanEntry;
+            appliedCount++;
+          } else {
+            const prevTs = String(prev.atualizadoEm || '');
+            const nextTs = String(cleanEntry.atualizadoEm || '');
+            const shouldReplace =
+              !prevTs ||
+              nextTs >= prevTs ||
+              (cleanEntry.manualOverride === true && prev.manualOverride !== true);
+            if (shouldReplace) {
+              mergedRegistros[raKey] = cleanEntry;
+              appliedCount++;
+            }
+          }
+        }
+
+        delete dadosLimpos.registrosDelta;
+        delete dadosLimpos.mergeMode;
+
+        // Se o dia ainda não existe no banco e não sobrou nenhum registro válido (ex: cache antigo bloqueado), não cria documento vazio/corrompido
+        if (!existingDoc && Object.keys(mergedRegistros).length === 0) {
+          return res.json({
+            success: true,
+            id,
+            ignored: true,
+            appliedCount: 0,
+            rejectedCrossDateCount,
+            doc: null
+          });
+        }
+
+        const turmasConcluidasMerged = Array.from(
+          new Set([
+            ...(Array.isArray(existingDoc?.turmasConcluidas) ? existingDoc.turmasConcluidas : []),
+            ...(Array.isArray(dadosLimpos.turmasConcluidas) ? dadosLimpos.turmasConcluidas : [])
+          ])
+        );
+
+        const agoraIso = new Date().toISOString();
+        const payloadFinal = {
+          ...dadosLimpos,
+          ...(targetDate ? { data: targetDate, anoLetivo: dadosLimpos.anoLetivo || targetDate.slice(0, 4) } : {}),
+          registros: mergedRegistros,
+          turmasConcluidas: turmasConcluidasMerged,
+          statusChamada:
+            existingDoc?.statusChamada === 'concluida' || dadosLimpos.statusChamada === 'concluida'
+              ? 'concluida'
+              : dadosLimpos.statusChamada || existingDoc?.statusChamada || 'em_andamento',
+          atualizadoEm: agoraIso
+        };
+
+        await setDoc(collection, id, payloadFinal, { merge: true });
+        return res.json({
+          success: true,
+          id,
+          appliedCount,
+          rejectedCrossDateCount,
+          doc: { ...(existingDoc || {}), ...payloadFinal, id }
+        });
+      }
 
       // Salva passando apenas os dados limpos
       await setDoc(collection, id, dadosLimpos, { merge: true });
