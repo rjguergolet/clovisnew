@@ -261,6 +261,47 @@
                ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(realRole);
       };
 
+      // Verifica se um registro/ocorrência pertence exclusivamente às categorias Pedagógica ou Tutoria
+      window.isRegistroPedagogicoOuTutoria = function(oc) {
+        if (!oc || typeof oc !== "object") return false;
+        const origemUpper = String(oc.origem || "").toUpperCase().trim();
+        if (origemUpper === "BUSCA_ATIVA" || origemUpper === "ATA_ESCOLAR") return false;
+        if (oc.isDispensa === true || oc.isAtraso === true || oc.registradoConviva === true || oc.registrado_conviva === true || oc.isConviva === true) {
+          return false;
+        }
+        const textoTipo = `${oc.tipo || ""} ${oc.categoria || ""} ${oc.subtipo || ""}`
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toUpperCase()
+          .trim();
+        if (!textoTipo && oc.isTutoria !== true) return false;
+        const termosBloqueados = [
+          "DISCIPLINAR", "ATRASO", "DISPENSA", "AFASTAMENTO", "SAIDA ANTECIPADA",
+          "BUSCA ATIVA", "CONSELHO TUTELAR", "MINISTERIO PUBLICO", "REGISTRO NA SED",
+          "CONVIVA", "WHATSAPP", "LIGACAO", "OFICIO", "EMISSAO DE DOCUMENTO"
+        ];
+        if (termosBloqueados.some(t => textoTipo.includes(t))) return false;
+        return oc.isTutoria === true ||
+               textoTipo.includes("TUTORIA") ||
+               textoTipo.includes("ACOLHIMENTO") ||
+               textoTipo.includes("PEDAGOGIC");
+      };
+
+      // Permite edição total para Gestão/Secretaria e edição de Questão Pedagógica / Tutoria para Professores e PAAC
+      window.podeEditarOcorrenciaRegistro = function(oc) {
+        if (typeof window.podeEditarSensivel === "function" && window.podeEditarSensivel()) {
+          return true;
+        }
+        const effectiveRoleRaw = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
+        const effectiveRole = typeof window.normalizarUserRole === "function"
+          ? window.normalizarUserRole(effectiveRoleRaw)
+          : String(effectiveRoleRaw || "").toUpperCase().replace(/-/g, "_").trim();
+        if (["PROFESSOR", "PAAC", "PROFESSOR_PAAC"].includes(effectiveRole)) {
+          return window.isRegistroPedagogicoOuTutoria(oc);
+        }
+        return false;
+      };
+
       // FUNÇÃO AUXILIAR CENTRALIZADA DE REMOÇÃO COMPLETA DE OCORRÊNCIAS / REGISTROS
       // Remove do Banco de Dados (coleções 'ocorrencias' e 'busca_ativa', e array no documento 'alunos'), além dos caches de memória
       window.removerOcorrenciaCompleta = async function(docId, raTarget) {
@@ -4976,7 +5017,7 @@
                 const studentDocRef = doc(db, "alunos", String(targetRa));
                 const updatePayloadAluno = {
                   acoes_2026: novoResumo.toUpperCase(),
-                  ocorrencias: arrayUnion(novaOcorrencia)
+                  ocorrencias: arrayUnion({ ...novaOcorrencia, docId: docRef.id })
                 };
                 const registroDispensaAluno = isDispensa ? {
                   dataInicio: dispensaInicio,
@@ -5953,14 +5994,17 @@
                    </div>`)
             : `<span class="text-[10px] text-slate-400 italic font-medium">N/A (Pedagógico)</span>`;
 
-          const podeEditarOcorrencia = (typeof window.podeEditarSensivel === "function" ? window.podeEditarSensivel() : true);
+          const podeEditarOcorrencia = (typeof window.podeEditarOcorrenciaRegistro === "function"
+            ? window.podeEditarOcorrenciaRegistro(oc)
+            : (typeof window.podeEditarSensivel === "function" ? window.podeEditarSensivel() : true));
+          const ocIdEsc = String(oc.id || "").replace(/'/g, "\\'");
 
           const btnEditarHtml = podeEditarOcorrencia ? `
             <button 
               type="button"
-              onclick="window.abrirModalEditarOcorrencia('${oc.id}')"
+              onclick="window.abrirModalEditarOcorrencia('${ocIdEsc}')"
               class="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-800 font-bold rounded text-[11px] transition cursor-pointer inline-flex items-center gap-1 shadow-2xs mr-1"
-              title="Editar Ocorrência"
+              title="Editar Registro"
             >
               <i class="fa-solid fa-pen-to-square text-[10px]"></i>
               <span>Editar</span>
@@ -6632,19 +6676,9 @@
         }
       };
 
-      // Edição de Ocorrências (Modal Admin - Exclusivo DIRETOR e VICE_DIRETOR)
+      // Edição de Ocorrências (Gestão/Secretaria: todos os tipos; Professor/PAAC: Questão Pedagógica e Tutoria)
       window.abrirModalEditarOcorrencia = async function(id) {
         if (!id) return;
-
-        if (window.podeEditarSensivel && !window.podeEditarSensivel()) {
-          const msg = "Apenas Diretor e Vice-Diretor possuem permissão para editar registros de ocorrências.";
-          if (typeof window.showToast === "function") {
-            window.showToast(msg, 'warning', 4000);
-          } else {
-            alert(msg);
-          }
-          return;
-        }
 
         let oc = ((window.ocorrenciasCache || [])).find(item => String(item.id) === String(id));
 
@@ -6693,6 +6727,18 @@
           return;
         }
 
+        const podeEditarEsteItem = typeof window.podeEditarOcorrenciaRegistro === "function"
+          ? window.podeEditarOcorrenciaRegistro(oc)
+          : (typeof window.podeEditarSensivel === "function" ? window.podeEditarSensivel() : false);
+
+        if (!podeEditarEsteItem) {
+          const msg = "Professores podem editar apenas registros de Questão Pedagógica ou Tutoria e Acolhimento.";
+          if (typeof window.showToast === "function") {
+            window.showToast(msg, 'warning', 4000);
+          }
+          return;
+        }
+
         const idInput = document.getElementById("edit-ocorrencia-id");
         const infoSpan = document.getElementById("edit-ocorrencia-aluno-info");
         const tipoSelect = document.getElementById("edit-ocorrencia-tipo");
@@ -6702,12 +6748,32 @@
         const chkConviva = document.getElementById("edit-oc-registrado-conviva");
         const inputCodConviva = document.getElementById("edit-oc-codigo-conviva");
 
+        window._ocorrenciaEmEdicaoOriginal = {
+          id: oc.id,
+          ra: oc.ra || oc.alunoRa || "",
+          data: oc.data || oc.dataRegistro || "",
+          descricao: oc.descricao || oc.observacao || ""
+        };
+
         if (idInput) idInput.value = oc.id;
         if (infoSpan) infoSpan.textContent = `${oc.nomeAluno || 'ALUNO'} (RA: ${oc.ra || '-'} | Turma: ${oc.turma || '-'})`;
         
         if (tipoSelect) {
           window.popularSelectCategoriasOcorrencia(tipoSelect);
-          tipoSelect.value = oc.tipo || "Tutoria e Acolhimento";
+          const rawTipo = String(oc.tipo || oc.categoria || "Tutoria e Acolhimento").trim();
+          const hasExactOption = Array.from(tipoSelect.options).some(opt => opt.value === rawTipo);
+          if (hasExactOption) {
+            tipoSelect.value = rawTipo;
+          } else {
+            const normTipo = rawTipo.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+            if (normTipo.includes("pedagog")) {
+              tipoSelect.value = "Questão Pedagógica";
+            } else if (normTipo.includes("tutoria") || normTipo.includes("acolhimento")) {
+              tipoSelect.value = "Tutoria e Acolhimento";
+            } else if (tipoSelect.options.length > 0) {
+              tipoSelect.value = tipoSelect.options[0].value;
+            }
+          }
           if (typeof window.atualizarVisibilidadeDispensaAtraso === "function") {
             window.atualizarVisibilidadeDispensaAtraso(tipoSelect);
           }
@@ -6752,13 +6818,22 @@
           const tipo = document.getElementById("edit-ocorrencia-tipo")?.value;
           const descricao = document.getElementById("edit-ocorrencia-desc")?.value;
 
+          const podeEditarTudo = typeof window.podeEditarSensivel === "function" && window.podeEditarSensivel();
           const chkCiencia = document.getElementById("edit-oc-ciencia-responsavel")?.checked || false;
           const dataCiencia = chkCiencia ? (document.getElementById("edit-oc-data-ciencia")?.value || new Date().toISOString().split('T')[0]) : "";
-          const chkConviva = document.getElementById("edit-oc-registrado-conviva")?.checked || false;
+          const chkConviva = podeEditarTudo ? (document.getElementById("edit-oc-registrado-conviva")?.checked || false) : false;
           const codigoConviva = chkConviva ? (document.getElementById("edit-oc-codigo-conviva")?.value.trim().toUpperCase() || "") : "";
 
-          const isDispensaEdit = String(tipo || "").toUpperCase().includes("DISPENSA");
-          const isAtrasoEdit = !isDispensaEdit && String(tipo || "").toUpperCase().includes("ATRASO");
+          if (!podeEditarTudo) {
+            const tipoPermitidoProf = typeof window.isRegistroPedagogicoOuTutoria === "function" && window.isRegistroPedagogicoOuTutoria({ tipo });
+            if (!tipoPermitidoProf) {
+              window.showToast("Professores podem salvar apenas registros de Questão Pedagógica ou Tutoria e Acolhimento.", "warning");
+              return;
+            }
+          }
+
+          const isDispensaEdit = podeEditarTudo && String(tipo || "").toUpperCase().includes("DISPENSA");
+          const isAtrasoEdit = podeEditarTudo && !isDispensaEdit && String(tipo || "").toUpperCase().includes("ATRASO");
           const editDispIni = isDispensaEdit ? (document.getElementById("edit-oc-dispensa-inicio")?.value || "") : "";
           const editDispFim = isDispensaEdit ? (document.getElementById("edit-oc-dispensa-fim")?.value || "") : "";
           const editDispMot = isDispensaEdit ? (document.getElementById("edit-oc-dispensa-motivo")?.value || "Atestado Médico") : "";
@@ -6783,6 +6858,12 @@
           }
 
           try {
+            const origSnap = window._ocorrenciaEmEdicaoOriginal && String(window._ocorrenciaEmEdicaoOriginal.id) === String(id)
+              ? window._ocorrenciaEmEdicaoOriginal
+              : ((window.ocorrenciasCache || []).find(o => String(o.id) === String(id)) || (window.ocorrenciasTopLevel || []).find(o => String(o.id) === String(id)) || null);
+            const origDataRef = origSnap ? String(origSnap.data || origSnap.dataRegistro || "") : "";
+            const origDescRef = origSnap ? String(origSnap.descricao || origSnap.observacao || "").trim() : "";
+
             const userDetails = window.obterIdentificacaoUsuarioCompleta ? window.obterIdentificacaoUsuarioCompleta() : { email: '', nome: '', cargo: '', textoCompleto: '' };
             const diasDispensaCalc = isDispensaEdit
               ? Math.max(1, Math.round((new Date(`${editDispFim}T12:00:00`).getTime() - new Date(`${editDispIni}T12:00:00`).getTime()) / 86400000) + 1)
@@ -6818,19 +6899,11 @@
 
             // a) Atualiza documento na coleção 'ocorrencias'
             if (!id.startsWith("emb_") && !id.startsWith("oc_local_")) {
-              try {
-                await updateDoc(doc(db, "ocorrencias", id), payloadUpdate);
-              } catch (eDoc) {
-                try {
-                  await setDoc(doc(db, "ocorrencias", id), payloadUpdate, { merge: true });
-                } catch (eSet) {
-                  console.warn("Aviso ao atualizar coleção 'ocorrencias':", eSet);
-                }
-              }
+              await updateDoc(doc(db, "ocorrencias", id), payloadUpdate);
             }
 
             // b) Atualiza objeto correspondente no array st.ocorrencias dentro do documento do aluno na coleção 'alunos'
-            let raAlunoAfetado = null;
+            let raAlunoAfetado = origSnap?.ra ? String(origSnap.ra).trim() : null;
             if (Array.isArray(window.allStudentsData)) {
               for (const st of window.allStudentsData) {
                 const arr = Array.isArray(st.ocorrencias) 
@@ -6844,10 +6917,16 @@
                 const novoArray = arr.map((oc, idx) => {
                   const genId = `oc_${stRa}_${idx}_${oc.data ? new Date(oc.data).getTime() : ''}`;
                   const embId = `emb_${stRa}_${idx}`;
+                  const matchPorConteudoOriginal = Boolean(
+                    origDataRef &&
+                    origDescRef &&
+                    String(oc.data || oc.dataRegistro || "") === origDataRef &&
+                    (String(oc.descricao || "").trim() === origDescRef || String(oc.observacao || "").trim() === origDescRef)
+                  );
 
                   if ((oc.id && String(oc.id) === String(id)) || 
                       (oc.docId && String(oc.docId) === String(id)) ||
-                      genId === id || embId === id) {
+                      genId === id || embId === id || matchPorConteudoOriginal) {
                     alterou = true;
                     raAlunoAfetado = stRa;
                     const updatedItem = {
@@ -6892,7 +6971,74 @@
                   if (stRa) {
                     const studentDocRef = doc(db, "alunos", stRa);
                     try {
-                      await updateDoc(studentDocRef, { ocorrencias: novoArray });
+                      let arrayParaSalvar = novoArray;
+                      if (st._isResumo) {
+                        const snapFullSt = await getDoc(studentDocRef).catch(() => null);
+                        if (snapFullSt && snapFullSt.exists()) {
+                          const fullData = snapFullSt.data() || {};
+                          const fullArr = Array.isArray(fullData.ocorrencias)
+                            ? fullData.ocorrencias
+                            : (Array.isArray(fullData.registros) ? fullData.registros : []);
+                          if (fullArr.length > 0) {
+                            let matchFull = false;
+                            const mappedFull = fullArr.map((oc, idx) => {
+                              const genId = `oc_${stRa}_${idx}_${oc.data ? new Date(oc.data).getTime() : ''}`;
+                              const embId = `emb_${stRa}_${idx}`;
+                              const matchCont = Boolean(
+                                origDataRef &&
+                                origDescRef &&
+                                String(oc.data || oc.dataRegistro || "") === origDataRef &&
+                                (String(oc.descricao || "").trim() === origDescRef || String(oc.observacao || "").trim() === origDescRef)
+                              );
+                              if ((oc.id && String(oc.id) === String(id)) ||
+                                  (oc.docId && String(oc.docId) === String(id)) ||
+                                  genId === id || embId === id || matchCont) {
+                                matchFull = true;
+                                const updFull = {
+                                  ...oc,
+                                  tipo: tipo,
+                                  categoria: tipo,
+                                  descricao: descricao,
+                                  observacao: descricao,
+                                  isAtraso: isAtrasoEdit,
+                                  isDispensa: isDispensaEdit,
+                                  cienciaResponsavel: chkCiencia,
+                                  dataCiencia: dataCiencia,
+                                  registradoConviva: chkConviva,
+                                  codigoConviva: codigoConviva,
+                                  data_ultima_edicao: new Date().toISOString(),
+                                  editado_por_nome: userDetails.nome || ""
+                                };
+                                if (!isAtrasoEdit) {
+                                  updFull.horaRealAtraso = "";
+                                  updFull.horarioAtraso = "";
+                                }
+                                if (isDispensaEdit) {
+                                  updFull.dataInicio = editDispIni;
+                                  updFull.dataFim = editDispFim;
+                                  updFull.motivoDispensa = editDispMot;
+                                  updFull.diasDispensa = diasDispensaCalc;
+                                }
+                                delete updFull.id;
+                                delete updFull._id;
+                                return updFull;
+                              }
+                              const cleanFull = { ...oc };
+                              delete cleanFull.id;
+                              delete cleanFull._id;
+                              return cleanFull;
+                            });
+                            if (matchFull) {
+                              arrayParaSalvar = mappedFull;
+                            } else {
+                              arrayParaSalvar = null;
+                            }
+                          }
+                        }
+                      }
+                      if (arrayParaSalvar) {
+                        await updateDoc(studentDocRef, { ocorrencias: arrayParaSalvar });
+                      }
                     } catch (eUpd) {
                       try {
                         await setDoc(studentDocRef, { ocorrencias: novoArray }, { merge: true });
@@ -11298,6 +11444,11 @@ Yasmin Seline`;
               : '';
 
             const podeExcluirOc = (typeof window.podeExcluir === "function" ? window.podeExcluir() : false) || (typeof window.podeEditarSensivel === "function" ? window.podeEditarSensivel() : false);
+            const podeEditarOcCard = Boolean(item.id) && (
+              podeExcluirOc ||
+              (typeof window.podeEditarOcorrenciaRegistro === "function" && window.podeEditarOcorrenciaRegistro(item))
+            );
+            const itemIdEscCard = String(item.id || "").replace(/'/g, "\\'");
 
             html += `
               <div class="p-3.5 bg-blue-50/20 rounded-xl border border-blue-200/80 shadow-2xs hover:border-blue-300 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2">
@@ -11321,6 +11472,17 @@ Yasmin Seline`;
 
                 <!-- Ações Rápidas -->
                 <div class="flex items-center gap-1.5 shrink-0 self-start sm:self-center">
+                  ${podeEditarOcCard ? `
+                  <button 
+                    type="button"
+                    onclick="window.abrirModalEditarOcorrencia('${itemIdEscCard}')"
+                    class="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-800 font-bold rounded text-[11px] transition cursor-pointer inline-flex items-center gap-1 shadow-2xs"
+                    title="Editar registro"
+                  >
+                    <i class="fa-solid fa-pen-to-square text-[10px]"></i>
+                    <span>Editar</span>
+                  </button>` : ''}
+
                   <button 
                     type="button"
                     onclick="window.abrirFichaAluno('${raRef}')"
@@ -18723,12 +18885,17 @@ Yasmin Seline`;
               : `<span class="px-1.5 py-0.5 bg-slate-100 text-slate-600 border border-slate-300 rounded text-[9px] font-semibold uppercase tracking-wider flex items-center gap-1" title="Histórico Salvo Exclusivamente no Sistema Interno"><i class="fa-solid fa-lock text-slate-400"></i> INTERNO</span>`;
 
             const podeExcluirModal = (typeof window.podeExcluir === "function" ? window.podeExcluir() : false) || (typeof window.podeEditarSensivel === "function" ? window.podeEditarSensivel() : false);
-            const btnEditarTimeline = (podeExcluirModal && !isBuscaAtiva) ? `
+            const podeEditarModalItem = !isBuscaAtiva && !isAtaEscolar && (
+              podeExcluirModal ||
+              (typeof window.podeEditarOcorrenciaRegistro === "function" && window.podeEditarOcorrenciaRegistro(item.rawDoc || item))
+            );
+            const itemIdEsc = String(item.id || "").replace(/'/g, "\\'");
+            const btnEditarTimeline = podeEditarModalItem ? `
               <button 
                 type="button"
-                onclick="event.stopPropagation(); window.abrirModalEditarOcorrencia('${item.id}')"
+                onclick="event.stopPropagation(); window.abrirModalEditarOcorrencia('${itemIdEsc}')"
                 class="px-2 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-800 font-bold rounded text-[10px] transition cursor-pointer inline-flex items-center gap-1 shadow-2xs"
-                title="Editar Ocorrência"
+                title="Editar Registro"
               >
                 <i class="fa-solid fa-pen-to-square text-[9px]"></i>
                 <span>Editar</span>
@@ -19038,7 +19205,7 @@ Yasmin Seline`;
           const studentDocRef = doc(db, "alunos", ra);
           const updateAlunoPayload = {
             acoes_2026: novoResumo.toUpperCase(),
-            ocorrencias: arrayUnion(acaoDoc)
+            ocorrencias: arrayUnion({ ...acaoDoc, docId: docRef.id })
           };
           const regDispAluno = isDispensa ? {
             dataInicio: dispensaInicio,

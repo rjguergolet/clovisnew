@@ -1058,6 +1058,94 @@ async function authorizeDbOperation(
     }
   }
 
+  // Regras de EDIÇÃO (PUT/PATCH) em Ocorrências / Registros:
+  // Gestão/Secretaria editam qualquer tipo; Professor/PAAC editam apenas Questão Pedagógica ou Tutoria e Acolhimento.
+  if (
+    (realCol === 'ocorrencias' || realCol === 'registros') &&
+    (op.type === 'update' || op.type === 'set')
+  ) {
+    if (!realUser) {
+      return {
+        allowed: false,
+        status: 401,
+        message: 'Autenticação obrigatória no servidor para editar registros. Faça login novamente.'
+      };
+    }
+
+    const isGestaoOuSecretaria = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SECRETARIA'].includes(role);
+    if (!isGestaoOuSecretaria) {
+      const isPedagogicoOuTutoriaServidor = (obj: any): boolean => {
+        if (!obj || typeof obj !== 'object') return false;
+        const origemUpper = String(obj.origem || '').toUpperCase().trim();
+        if (origemUpper === 'BUSCA_ATIVA' || origemUpper === 'ATA_ESCOLAR') return false;
+        if (
+          obj.isDispensa === true ||
+          obj.isAtraso === true ||
+          obj.registradoConviva === true ||
+          obj.registrado_conviva === true ||
+          obj.isConviva === true
+        ) {
+          return false;
+        }
+        const textoTipo = `${obj.tipo || ''} ${obj.categoria || ''} ${obj.subtipo || ''}`
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+          .trim();
+        if (!textoTipo && obj.isTutoria !== true) return false;
+        const termosBloqueados = [
+          'DISCIPLINAR', 'ATRASO', 'DISPENSA', 'AFASTAMENTO', 'SAIDA ANTECIPADA',
+          'BUSCA ATIVA', 'CONSELHO TUTELAR', 'MINISTERIO PUBLICO', 'REGISTRO NA SED',
+          'CONVIVA', 'WHATSAPP', 'LIGACAO', 'OFICIO', 'EMISSAO DE DOCUMENTO'
+        ];
+        if (termosBloqueados.some(t => textoTipo.includes(t))) return false;
+        return (
+          obj.isTutoria === true ||
+          textoTipo.includes('TUTORIA') ||
+          textoTipo.includes('ACOLHIMENTO') ||
+          textoTipo.includes('PEDAGOGIC')
+        );
+      };
+
+      const incoming = op.data && typeof op.data === 'object' ? op.data : {};
+      const tentouCamposRestritos =
+        incoming.isDispensa === true ||
+        incoming.isAtraso === true ||
+        incoming.registradoConviva === true ||
+        incoming.registrado_conviva === true ||
+        Boolean(String(incoming.codigoConviva || incoming.protocoloConviva || '').trim());
+
+      if (tentouCamposRestritos) {
+        return {
+          allowed: false,
+          status: 403,
+          message: 'Acesso negado: Professores não podem alterar campos de Dispensa, Atraso ou CONVIVA.'
+        };
+      }
+
+      if (incoming.tipo || incoming.categoria) {
+        if (!isPedagogicoOuTutoriaServidor(incoming)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: 'Acesso negado: Professores podem editar apenas registros de Questão Pedagógica ou Tutoria e Acolhimento.'
+          };
+        }
+      }
+
+      if (op.id) {
+        const existingDoc = await getDocFresh<any>(realCol, op.id);
+        if (existingDoc && !isPedagogicoOuTutoriaServidor(existingDoc)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: 'Acesso negado: Este registro não pertence às categorias Pedagógica ou Tutoria e não pode ser editado pelo perfil docente.'
+          };
+        }
+      }
+    }
+  }
+
   // Regras específicas de EXCLUSÃO (DELETE) por coleção
   if (op.type === 'delete') {
     if (realCol === 'alunos') {
