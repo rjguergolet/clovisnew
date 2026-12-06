@@ -530,25 +530,61 @@ export default function Professores({ userRole }) {
     setModalApoioPdf(true);
   };
 
-  // Analisar um item de PDF via API Gemini no servidor
+  // Analisar um item de PDF via API Gemini no servidor (com retentativa automática em 429/503)
   const analisarItemApoioPdf = async (itemAlvo, contextProfSnapshot) => {
     setApoioItens(prev =>
       prev.map(it => (it.localId === itemAlvo.localId ? { ...it, status: 'analyzing', error: '' } : it))
     );
 
+    const maxTentativas = 3;
     try {
-      const res = await fetch('/api/ai/resumir-apoio-presencial', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          fileName: itemAlvo.fileName,
-          fileBase64: itemAlvo.fileBase64
-        })
-      });
+      let data = null;
+      let lastErr = null;
 
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.item) {
-        throw new Error(data?.error || data?.details || `Falha ao analisar "${itemAlvo.fileName}" (HTTP ${res.status}).`);
+      for (let tentativa = 1; tentativa <= maxTentativas; tentativa++) {
+        try {
+          const res = await fetch('/api/ai/resumir-apoio-presencial', {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({
+              fileName: itemAlvo.fileName,
+              fileBase64: itemAlvo.fileBase64
+            })
+          });
+
+          const payload = await res.json().catch(() => ({}));
+          if ((res.status === 429 || res.status === 503) && tentativa < maxTentativas) {
+            const esperaMs = Math.max(3000, Number(payload?.retryAfterSeconds || 0) * 1000 || tentativa * 4000);
+            setApoioItens(prev =>
+              prev.map(it =>
+                it.localId === itemAlvo.localId
+                  ? { ...it, status: 'analyzing', error: `Aguardando limite da IA (${Math.round(esperaMs / 1000)}s)...` }
+                  : it
+              )
+            );
+            await new Promise(r => setTimeout(r, esperaMs));
+            continue;
+          }
+
+          if (!res.ok || !payload?.item) {
+            const errMsg = payload?.error || payload?.details || `Falha ao analisar "${itemAlvo.fileName}" (HTTP ${res.status}).`;
+            const errObj = new Error(errMsg);
+            errObj.noRetry = res.status >= 400 && res.status < 500 && res.status !== 429;
+            throw errObj;
+          }
+
+          data = payload;
+          lastErr = null;
+          break;
+        } catch (stepErr) {
+          lastErr = stepErr;
+          if (stepErr?.noRetry || tentativa >= maxTentativas) throw stepErr;
+          await new Promise(r => setTimeout(r, tentativa * 2500));
+        }
+      }
+
+      if (!data?.item) {
+        throw lastErr || new Error(`Falha ao analisar "${itemAlvo.fileName}".`);
       }
 
       const parsed = data.item;
@@ -655,8 +691,11 @@ export default function Professores({ userRole }) {
     setApoioItens(prev => [...prev, ...novosItens]);
     setProcessandoApoios(true);
     try {
-      for (const item of novosItens) {
-        await analisarItemApoioPdf(item, apoioContextProf);
+      for (let idx = 0; idx < novosItens.length; idx++) {
+        if (idx > 0) {
+          await new Promise(r => setTimeout(r, 700));
+        }
+        await analisarItemApoioPdf(novosItens[idx], apoioContextProf);
       }
     } finally {
       setProcessandoApoios(false);
@@ -2274,7 +2313,7 @@ export default function Professores({ userRole }) {
                         {item.status === 'analyzing' || item.status === 'pending' ? (
                           <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/70 flex items-center gap-1.5">
                             <i className="fa-solid fa-spinner animate-spin text-[10px]"></i>
-                            <span>{item.status === 'analyzing' ? 'Resumindo com IA...' : 'Na fila...'}</span>
+                            <span>{item.status === 'analyzing' ? (item.error || 'Resumindo com IA...') : 'Na fila...'}</span>
                           </span>
                         ) : item.status === 'error' ? (
                           <button

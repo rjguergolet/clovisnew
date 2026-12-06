@@ -6557,6 +6557,109 @@ REGRAS PARA O RESUMINHO ("resumo"):
 4. Em "pontosAtencaoECombinados", sintetize de forma objetiva os "Pontos de Atenção para a Qualificação da Prática Docente" e os "Combinados para as próximas semanas" para registro no Dossiê do Professor.
 5. Converta datas brasileiras DD/MM/AAAA para ISO AAAA-MM-DD em "dataApoio", "dataFeedback" e "dataConclusaoCiclo".`;
 
+      const isQuotaErrApoio = (err: any): boolean => {
+        const status = Number(err?.status || err?.code || 0);
+        const raw = String(err?.message || err || '');
+        const lower = raw.toLowerCase();
+        return (
+          status === 429 ||
+          raw.includes('"code":429') ||
+          raw.includes('RESOURCE_EXHAUSTED') ||
+          lower.includes('quota') ||
+          lower.includes('rate limit')
+        );
+      };
+
+      const apoioCandidatesBase: Array<{ model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = [
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32000 }
+      ];
+
+      const apoioResponseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          nomeDocente: { type: Type.STRING, description: 'Nome completo do docente observado.' },
+          componenteCurricular: { type: Type.STRING, description: 'Disciplina ou componente curricular.' },
+          turma: { type: Type.STRING, description: 'Turma observada.' },
+          nomeGestor: { type: Type.STRING, description: 'Nome do gestor que realizou o apoio.' },
+          cargoGestor: { type: Type.STRING, description: 'Cargo do gestor, se informado.' },
+          dataApoio: { type: Type.STRING, description: 'Data do apoio no formato YYYY-MM-DD.' },
+          dataApoioBR: { type: Type.STRING, description: 'Data do apoio no formato DD/MM/YYYY.' },
+          dataFeedback: { type: Type.STRING, description: 'Data do feedback no formato YYYY-MM-DD, ou vazio.' },
+          dataConclusaoCiclo: { type: Type.STRING, description: 'Data de conclusão do ciclo no formato YYYY-MM-DD, ou vazio.' },
+          tituloSugerido: { type: Type.STRING, description: 'Título objetivo para o registro no Dossiê do Professor.' },
+          resumo: { type: Type.STRING, description: 'Resuminho claro e objetivo da aula observada e aspectos positivos.' },
+          pontosAtencaoECombinados: { type: Type.STRING, description: 'Síntese dos pontos de atenção e combinados para as próximas semanas.' }
+        },
+        required: ['nomeDocente', 'componenteCurricular', 'turma', 'dataApoio', 'tituloSugerido', 'resumo']
+      };
+
+      const chamarGeminiApoio = async (
+        parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>
+      ) => {
+        const retryDelaysMs = [0, 1600, 3200];
+        let lastErr: any = null;
+        const quotaBlockedModels = new Set<string>();
+
+        for (let round = 0; round < retryDelaysMs.length; round++) {
+          if (retryDelaysMs[round] > 0) {
+            await new Promise(r => setTimeout(r, retryDelaysMs[round]));
+          }
+
+          const candidates = sortCandidatesByHealth(apoioCandidatesBase);
+          let shouldRetryRound = false;
+
+          for (const cand of candidates) {
+            if (round > 0 && quotaBlockedModels.has(cand.model) && quotaBlockedModels.size < candidates.length) {
+              continue;
+            }
+            try {
+              const configObj: any = {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: apoioResponseSchema
+              };
+              if (cand.thinkingLevel) {
+                configObj.thinkingConfig = { thinkingLevel: cand.thinkingLevel };
+              }
+              const resp = await withGeminiTimeout(
+                ai.models.generateContent({
+                  model: cand.model,
+                  contents: [{ role: 'user', parts }],
+                  config: configObj
+                }),
+                cand.timeoutMs,
+                cand.model
+              );
+              const rawJson = String(resp.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+              const parsed = JSON.parse(rawJson || '{}');
+              geminiModelCooldownUntil.delete(cand.model);
+              return parsed;
+            } catch (err: any) {
+              lastErr = err;
+              if (isQuotaErrApoio(err)) {
+                quotaBlockedModels.add(cand.model);
+                markGeminiModelCooldown(cand.model, 60000);
+                shouldRetryRound = true;
+                console.warn(`[API Apoio Presencial][rodada ${round + 1}] 429/Quota em ${cand.model}, tentando fallback...`);
+                continue;
+              }
+              if (isTransientGeminiError(err)) {
+                markGeminiModelCooldown(cand.model, 30000);
+                shouldRetryRound = true;
+                console.warn(`[API Apoio Presencial][rodada ${round + 1}] Erro transitório em ${cand.model}:`, String(err?.message || err).slice(0, 160));
+                continue;
+              }
+              throw err;
+            }
+          }
+
+          if (!shouldRetryRound) break;
+        }
+
+        throw lastErr || new Error('Resposta vazia do serviço de IA.');
+      };
+
       const processarArquivoPdf = async (item: { fileName?: string; fileBase64?: string }) => {
         const fileName = String(item?.fileName || 'apoio_presencial.pdf').trim();
         const rawB64 = String(item?.fileBase64 || '').trim();
@@ -6574,72 +6677,34 @@ REGRAS PARA O RESUMINHO ("resumo"):
           throw new Error(`O arquivo "${fileName}" não é um PDF válido.`);
         }
 
-        const extractedText = await extractPdfTextSafe(buffer);
-        const userTextPart = extractedText.trim()
-          ? `Extraia os metadados e gere o resuminho fiel deste documento de Apoio Presencial (arquivo: ${fileName}).\n\nTexto extraído auxiliar:\n${extractedText.slice(0, 12000)}`
-          : `Analise o documento PDF anexo de Apoio Presencial (arquivo: ${fileName}), extraia os metadados e gere o resuminho fiel.`;
+        const extractedText = (await extractPdfTextSafe(buffer)).trim();
+        let parsed: any = null;
 
-        let aiResponse: any = null;
-        let lastErr: any = null;
-        for (let tentativa = 1; tentativa <= 2; tentativa++) {
+        // Caminho leve (somente texto) quando o PDF já possui texto selecionável completo: reduz ~85% o consumo de tokens/cota
+        if (extractedText.length >= 220) {
           try {
-            aiResponse = await withGeminiTimeout(
-              ai.models.generateContent({
-                model: 'gemini-4-hydrogen',
-                contents: [
-                  {
-                    role: 'user',
-                    parts: [
-                      { inlineData: { mimeType: 'application/pdf', data: cleanBase64 } },
-                      { text: userTextPart }
-                    ]
-                  }
-                ],
-                config: {
-                  systemInstruction,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                  responseMimeType: 'application/json',
-                  responseSchema: {
-                    type: Type.OBJECT,
-                    properties: {
-                      nomeDocente: { type: Type.STRING, description: 'Nome completo do docente observado.' },
-                      componenteCurricular: { type: Type.STRING, description: 'Disciplina ou componente curricular.' },
-                      turma: { type: Type.STRING, description: 'Turma observada.' },
-                      nomeGestor: { type: Type.STRING, description: 'Nome do gestor que realizou o apoio.' },
-                      cargoGestor: { type: Type.STRING, description: 'Cargo do gestor, se informado.' },
-                      dataApoio: { type: Type.STRING, description: 'Data do apoio no formato YYYY-MM-DD.' },
-                      dataApoioBR: { type: Type.STRING, description: 'Data do apoio no formato DD/MM/YYYY.' },
-                      dataFeedback: { type: Type.STRING, description: 'Data do feedback no formato YYYY-MM-DD, ou vazio.' },
-                      dataConclusaoCiclo: { type: Type.STRING, description: 'Data de conclusão do ciclo no formato YYYY-MM-DD, ou vazio.' },
-                      tituloSugerido: { type: Type.STRING, description: 'Título objetivo para o registro no Dossiê do Professor.' },
-                      resumo: { type: Type.STRING, description: 'Resuminho claro e objetivo da aula observada e aspectos positivos.' },
-                      pontosAtencaoECombinados: { type: Type.STRING, description: 'Síntese dos pontos de atenção e combinados para as próximas semanas.' }
-                    },
-                    required: ['nomeDocente', 'componenteCurricular', 'turma', 'dataApoio', 'tituloSugerido', 'resumo']
-                  }
-                }
-              }),
-              45000,
-              'gemini-4-hydrogen'
-            );
-            lastErr = null;
-            break;
-          } catch (err: any) {
-            lastErr = err;
-            if (tentativa < 2 && isTransientGeminiError(err)) {
-              await new Promise(r => setTimeout(r, 900));
-              continue;
+            const textOnlyPrompt = `Extraia os metadados e gere o resuminho fiel deste documento de Apoio Presencial (arquivo: ${fileName}).\n\nConteúdo completo extraído do PDF:\n${extractedText.slice(0, 14000)}`;
+            parsed = await chamarGeminiApoio([{ text: textOnlyPrompt }]);
+          } catch (textErr: any) {
+            // Se falhou por erro não-cota ou veio incompleto, o fallback multimodal abaixo assume
+            if (isQuotaErrApoio(textErr)) {
+              throw textErr;
             }
-            throw err;
+            console.warn('[API Apoio Presencial] Fallback para leitura multimodal do PDF:', textErr?.message);
           }
         }
 
-        if (lastErr || !aiResponse) {
-          throw lastErr || new Error('Resposta vazia do serviço de IA.');
+        // Fallback multimodal (PDF escaneado/imagem ou retorno vazio no modo somente texto)
+        if (!parsed || (!String(parsed.resumo || '').trim() && !String(parsed.nomeDocente || '').trim())) {
+          const userTextPart = extractedText
+            ? `Extraia os metadados e gere o resuminho fiel deste documento de Apoio Presencial (arquivo: ${fileName}).\n\nTexto extraído auxiliar:\n${extractedText.slice(0, 12000)}`
+            : `Analise o documento PDF anexo de Apoio Presencial (arquivo: ${fileName}), extraia os metadados e gere o resuminho fiel.`;
+          parsed = await chamarGeminiApoio([
+            { inlineData: { mimeType: 'application/pdf', data: cleanBase64 } },
+            { text: userTextPart }
+          ]);
         }
 
-        const rawJson = String(aiResponse.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
-        const parsed = JSON.parse(rawJson || '{}');
         const datas = normalizarDataIso(parsed.dataApoio, parsed.dataApoioBR);
         const nomeDocente = String(parsed.nomeDocente || '').trim();
         const componenteCurricular = String(parsed.componenteCurricular || '').trim();
@@ -6687,7 +6752,9 @@ REGRAS PARA O RESUMINHO ("resumo"):
           items.push({
             success: false,
             fileName: String(f?.fileName || 'arquivo.pdf'),
-            error: fileErr?.message || 'Falha ao processar PDF'
+            error: isQuotaErrApoio(fileErr)
+              ? 'Limite temporário de requisições da IA atingido. Aguarde alguns segundos e clique em Tentar novamente.'
+              : fileErr?.message || 'Falha ao processar PDF'
           });
         }
       }
@@ -6695,16 +6762,31 @@ REGRAS PARA O RESUMINHO ("resumo"):
       return res.json({ success: true, items });
     } catch (err: any) {
       console.error('[API Apoio Presencial IA] Erro:', err?.message || err);
-      const status = Number(err?.status || 0);
-      if (status === 403 || status === 400) {
-        return res.status(status).json({
+      const status = Number(err?.status || err?.code || 0);
+      const rawMsg = String(err?.message || err || '');
+      const lower = rawMsg.toLowerCase();
+      if (status === 403 || rawMsg.includes('PERMISSION_DENIED') || rawMsg.includes('API_KEY_INVALID')) {
+        return res.status(403).json({
           error: 'Não foi possível validar a chamada da API Gemini. Verifique a chave configurada em Settings > Secrets.',
           details: err?.message
         });
       }
-      if (status === 429) {
+      if (
+        status === 429 ||
+        rawMsg.includes('"code":429') ||
+        rawMsg.includes('RESOURCE_EXHAUSTED') ||
+        lower.includes('quota') ||
+        lower.includes('rate limit')
+      ) {
         return res.status(429).json({
-          error: 'Limite de requisições da IA atingido temporariamente. Aguarde alguns segundos e tente novamente.',
+          error: 'Limite temporário de requisições da IA atingido. Aguarde alguns segundos e tente novamente (ou verifique o limite da chave em Settings > Secrets).',
+          retryAfterSeconds: 6,
+          details: err?.message
+        });
+      }
+      if (status === 400) {
+        return res.status(400).json({
+          error: 'Requisição inválida ao analisar o PDF de Apoio Presencial.',
           details: err?.message
         });
       }
