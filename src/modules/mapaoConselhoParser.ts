@@ -213,11 +213,12 @@ export interface AlunoConselhoClassificado extends AlunoMapaoExtraido {
   // Flags oficiais de triagem do Conselho
   reprovandoPorFaltasGlobal: boolean; // Fre An < 75%
   perdidoEmFaltasExtremo: boolean; // Fre An < 70%
-  riscoLimiteFaltas: boolean; // Fre An entre 75% e 79% OU Fre Bim < 75%
+  riscoLimiteFaltas: boolean; // Fre An entre 75% e 79% OU Fre Bim < 75% (apenas informativo)
   criticoNotas4Mais: boolean; // >= 4 notas vermelhas
   alertaNotas1a3: boolean; // 1 a 3 notas vermelhas
+  comNotaVermelhaBimestre: boolean; // >= 1 nota vermelha no bimestre
   duploCritico: boolean; // Reprovando por faltas E >= 4 notas vermelhas
-  precisaConversaConselho: boolean; // Pauta obrigatória no conselho
+  precisaConversaConselho: boolean; // Pauta do conselho (Bimestral: 1+ verm. ou <75% anual | Final: 4+ verm. ou <75% anual)
   prioridade: PrioridadeConselho;
   scoreGravidade: number;
   motivosConselho: string[];
@@ -1603,101 +1604,48 @@ export function classificarAlunosConselho(
       aulasCompensacaoEstimadas = Math.max(1, al.faltasTotalAno - maxFaltasPermitidas);
     }
 
-    // Motivos objetivos para pauta do conselho
+    const isConselhoFinal = metadata.bimestreKey === 'FINAL';
+    const comNotaVermelhaBimestre = al.isAtivo && al.qtdNotasVermelhas >= 1;
+
+    // Motivos objetivos para pauta do conselho:
+    // - Bimestral (1B-4B): apenas quem tem nota vermelha no bimestre (>=1) OU estourado em faltas globalmente (<75% anual)
+    // - Conselho Final (FINAL): apenas quem tem 4+ notas vermelhas OU menos de 75% de presença anual (discussão de retenção ou aprovação)
+    const precisaConversaConselho =
+      al.isAtivo &&
+      (isConselhoFinal
+        ? reprovandoPorFaltasGlobal || criticoNotas4Mais
+        : reprovandoPorFaltasGlobal || comNotaVermelhaBimestre);
+
     const motivosConselho: string[] = [];
-    if (al.isAtivo) {
+    if (precisaConversaConselho) {
       if (reprovandoPorFaltasGlobal) {
         motivosConselho.push(
-          `Reprovando por faltas na média global: ${freqAnual}% anual (${al.faltasTotalAno} faltas acumuladas; mínimo legal 75%).`
+          `Estourado em faltas no mapão global (ano todo): ${freqAnual}% anual (${al.faltasTotalAno} faltas acumuladas; mínimo legal 75%).${isConselhoFinal ? ' Discussão de retenção ou aprovação.' : ''}`
         );
       }
-      if (criticoNotas4Mais) {
-        const resumoDisc = al.notasVermelhas.map(n => `${n.nomeCurto} (${n.mencao})`).join(', ');
-        motivosConselho.push(`Crítico em rendimento: ${al.qtdNotasVermelhas} notas vermelhas (< 5,0): ${resumoDisc}.`);
-      }
-      if (isAEE) {
-        motivosConselho.push(
-          `Estudante AEE${aeeBase.info ? ` (${aeeBase.info})` : ''} — análise individualizada obrigatória em conselho.`
-        );
-      }
-      if (alertaDisciplinar) {
-        const ultDataDisc = ocorrenciasDisciplinares[0]?.data ? formatarDataRegistroBr(ocorrenciasDisciplinares[0].data) : '';
-        motivosConselho.push(
-          `Questão disciplinar relevante: ${totalOcorrenciasDisciplinares} ocorrência${totalOcorrenciasDisciplinares > 1 ? 's' : ''} no ano${ocorrenciasGravesCount > 0 ? ` (${ocorrenciasGravesCount} grave/Conviva)` : ''}${ultDataDisc ? ` — última em ${ultDataDisc}` : ''}.`
-        );
-      } else if (possuiOcorrenciaDisciplinar && (reprovandoPorFaltasGlobal || criticoNotas4Mais || isAEE || alertaNotas1a3)) {
-        motivosConselho.push(
-          `Possui 1 registro disciplinar no ano (${ocorrenciasDisciplinares[0]?.tipo || 'Disciplinar'}).`
-        );
-      }
-      if (statusBuscaAtiva === 'CONSELHO_TUTELAR') {
-        motivosConselho.push(
-          `Busca Ativa: caso encaminhado ao Conselho Tutelar (${totalBuscaAtiva} registro${totalBuscaAtiva !== 1 ? 's' : ''}${ultimaBuscaAtivaData ? `; último em ${formatarDataRegistroBr(ultimaBuscaAtivaData)}` : ''}).`
-        );
-      } else if (statusBuscaAtiva === 'AGUARDANDO_RETORNO') {
-        motivosConselho.push(
-          `Busca Ativa pendente / sem retorno da família (${totalBuscaAtiva} tentativa${totalBuscaAtiva !== 1 ? 's' : ''}${ultimaBuscaAtivaData ? `; última em ${formatarDataRegistroBr(ultimaBuscaAtivaData)}` : ''}).`
-        );
-      } else if (faltandoBuscaAtivaCritica) {
-        motivosConselho.push(
-          `Alerta de Busca Ativa: estudante abaixo de 75% anual ainda sem registro de Busca Ativa no sistema.`
-        );
-      } else if (possuiBuscaAtiva && (reprovandoPorFaltasGlobal || riscoLimiteFaltas || totalBuscaAtiva >= 2)) {
-        motivosConselho.push(
-          `Busca Ativa em acompanhamento: ${statusBuscaAtivaLabel} (${totalBuscaAtiva} registro${totalBuscaAtiva !== 1 ? 's' : ''}${ultimaBuscaAtivaData ? `; último em ${formatarDataRegistroBr(ultimaBuscaAtivaData)}` : ''}).`
-        );
-      }
-      if (riscoLimiteFaltas) {
-        if (freqBim !== null && freqBim < 75) {
+      if (isConselhoFinal) {
+        if (criticoNotas4Mais) {
+          const resumoDisc = al.notasVermelhas.map(n => `${n.nomeCurto} (${n.mencao})`).join(', ');
           motivosConselho.push(
-            `Frequência do bimestre abaixo de 75% (${freqBim}% com ${al.totalFaltasBimestre} faltas) e global anual em zona limite (${freqAnual ?? '—'}%).`
+            `Discussão de retenção ou aprovação: ${al.qtdNotasVermelhas} notas vermelhas (< 5,0): ${resumoDisc}.`
           );
-        } else {
+        }
+      } else {
+        if (criticoNotas4Mais) {
+          const resumoDisc = al.notasVermelhas.map(n => `${n.nomeCurto} (${n.mencao})`).join(', ');
           motivosConselho.push(
-            `Frequência global anual em zona limite (${freqAnual}% com ${al.faltasTotalAno} faltas — risco de cair abaixo de 75%).`
+            `Nota vermelha no bimestre (${al.qtdNotasVermelhas} disciplinas < 5,0): ${resumoDisc}.`
+          );
+        } else if (alertaNotas1a3) {
+          const resumoDisc = al.notasVermelhas.map(n => `${n.nomeCurto} (${n.mencao})`).join(', ');
+          motivosConselho.push(
+            `${al.qtdNotasVermelhas} nota${al.qtdNotasVermelhas > 1 ? 's' : ''} vermelha${al.qtdNotasVermelhas > 1 ? 's' : ''} no bimestre (< 5,0): ${resumoDisc}.`
           );
         }
       }
-      if (alertaNotas1a3) {
-        const resumoDisc = al.notasVermelhas.map(n => `${n.nomeCurto} (${n.mencao})`).join(', ');
-        motivosConselho.push(
-          `${al.qtdNotasVermelhas} nota${al.qtdNotasVermelhas > 1 ? 's' : ''} abaixo de 5,0: ${resumoDisc}.`
-        );
-      }
-      if (al.mediaGlobalNotas !== null && al.mediaGlobalNotas < 5.5 && !criticoNotas4Mais) {
-        motivosConselho.push(`Média global de notas baixa (${al.mediaGlobalNotas.toFixed(1)}).`);
-      }
     }
 
-    const precisaConversaConselho =
-      al.isAtivo &&
-      (reprovandoPorFaltasGlobal ||
-        criticoNotas4Mais ||
-        isAEE ||
-        alertaDisciplinar ||
-        statusBuscaAtiva === 'CONSELHO_TUTELAR' ||
-        statusBuscaAtiva === 'AGUARDANDO_RETORNO' ||
-        riscoLimiteFaltas ||
-        alertaNotas1a3 ||
-        (al.mediaGlobalNotas !== null && al.mediaGlobalNotas < 5.5));
-
-    // Pesos adicionais de gravidade por histórico disciplinar e busca ativa
-    const bonusDisciplinar = al.isAtivo
-      ? ocorrenciasGravesCount * 65 + Math.min(totalOcorrenciasDisciplinares, 6) * 20
-      : 0;
-    const bonusBuscaAtiva = al.isAtivo
-      ? statusBuscaAtiva === 'CONSELHO_TUTELAR'
-        ? 110
-        : statusBuscaAtiva === 'AGUARDANDO_RETORNO'
-        ? 65
-        : faltandoBuscaAtivaCritica
-        ? 45
-        : totalBuscaAtiva > 0
-        ? 15
-        : 0
-      : 0;
-
-    // Prioridade e Score de Gravidade
+    // Prioridade e Score de Gravidade (ordenando estritamente quem entra na pauta primeiro)
     let prioridade: PrioridadeConselho = 'REGULAR';
     let scoreGravidade = 0;
 
@@ -1708,49 +1656,29 @@ export function classificarAlunosConselho(
       prioridade = 'URGENTE_DUPLO';
       scoreGravidade =
         1000 +
-        (isAEE ? 80 : 0) +
         (75 - (freqAnual ?? 75)) * 5 +
-        al.qtdNotasVermelhas * 20 +
-        bonusDisciplinar +
-        bonusBuscaAtiva;
+        al.qtdNotasVermelhas * 20;
     } else if (reprovandoPorFaltasGlobal) {
       prioridade = 'CRITICO_FALTAS';
       scoreGravidade =
         700 +
-        (isAEE ? 80 : 0) +
         (75 - (freqAnual ?? 75)) * 8 +
-        al.qtdNotasVermelhas * 12 +
-        bonusDisciplinar +
-        bonusBuscaAtiva;
+        al.qtdNotasVermelhas * 12;
     } else if (criticoNotas4Mais) {
       prioridade = 'CRITICO_NOTAS';
       scoreGravidade =
         600 +
-        (isAEE ? 80 : 0) +
         al.qtdNotasVermelhas * 25 +
-        (freqAnual !== null ? Math.max(0, 85 - freqAnual) : 0) +
-        bonusDisciplinar +
-        bonusBuscaAtiva;
-    } else if (isAEE) {
-      prioridade = 'FOCO_AEE';
-      scoreGravidade =
-        450 +
-        al.qtdNotasVermelhas * 20 +
-        (freqAnual !== null ? Math.max(0, 85 - freqAnual) * 2 : 0) +
-        bonusDisciplinar +
-        bonusBuscaAtiva;
-    } else if (precisaConversaConselho) {
+        (freqAnual !== null ? Math.max(0, 85 - freqAnual) : 0);
+    } else if (!isConselhoFinal && comNotaVermelhaBimestre) {
       prioridade = 'ATENCAO_CONSELHO';
       scoreGravidade =
-        200 +
-        (riscoLimiteFaltas ? 80 : 0) +
-        al.qtdNotasVermelhas * 30 +
-        (freqAnual !== null ? Math.max(0, 85 - freqAnual) * 3 : 0) +
-        bonusDisciplinar +
-        bonusBuscaAtiva;
+        300 +
+        al.qtdNotasVermelhas * 40 +
+        (freqAnual !== null ? Math.max(0, 85 - freqAnual) * 2 : 0);
     } else {
       prioridade = 'REGULAR';
-      scoreGravidade = bonusDisciplinar + bonusBuscaAtiva;
+      scoreGravidade = 0;
     }
 
     const boletimHistorico = matchBase ? extrairBoletimHistoricoAluno(matchBase) : [];
@@ -1792,6 +1720,7 @@ export function classificarAlunosConselho(
       riscoLimiteFaltas,
       criticoNotas4Mais,
       alertaNotas1a3,
+      comNotaVermelhaBimestre,
       duploCritico,
       precisaConversaConselho,
       prioridade,
@@ -2193,6 +2122,7 @@ export function resumirEstatisticasTurma(alunos: AlunoConselhoClassificado[]) {
   const ativos = alunos.filter(a => a.isAtivo);
   const transferidos = alunos.filter(a => !a.isAtivo);
   const reprovandoFaltas = ativos.filter(a => a.reprovandoPorFaltasGlobal);
+  const comNotaVermelhaBimestre = ativos.filter(a => a.comNotaVermelhaBimestre);
   const criticosNotas4Mais = ativos.filter(a => a.criticoNotas4Mais);
   const duplosCriticos = ativos.filter(a => a.duploCritico);
   const casosAEE = ativos.filter(a => a.isAEE);
@@ -2247,6 +2177,7 @@ export function resumirEstatisticasTurma(alunos: AlunoConselhoClassificado[]) {
     totalAtivos: ativos.length,
     totalTransferidos: transferidos.length,
     reprovandoFaltasCount: reprovandoFaltas.length,
+    comNotaVermelhaBimestreCount: comNotaVermelhaBimestre.length,
     criticosNotas4MaisCount: criticosNotas4Mais.length,
     duplosCriticosCount: duplosCriticos.length,
     casosAEECount: casosAEE.length,
@@ -2317,11 +2248,11 @@ export const RESULTADO_FINAL_LABELS: Record<ResultadoFinalConselho, string> = {
 };
 
 export const PRIORIDADE_LABELS: Record<PrioridadeConselho, string> = {
-  URGENTE_DUPLO: 'Crítico Duplo (Faltas + 4+ Verm.)',
-  CRITICO_FALTAS: 'Reprovando por Faltas (< 75%)',
+  URGENTE_DUPLO: 'Crítico Duplo (Faltas <75% + 4+ Verm.)',
+  CRITICO_FALTAS: 'Estourado em Faltas (< 75% Anual)',
   CRITICO_NOTAS: '4+ Notas Vermelhas',
-  FOCO_AEE: 'Foco AEE (Educação Especial)',
-  ATENCAO_CONSELHO: 'Conversar no Conselho',
+  FOCO_AEE: 'AEE (Informação Complementar)',
+  ATENCAO_CONSELHO: 'Nota Vermelha no Bimestre',
   REGULAR: 'Situação Regular',
   INATIVO: 'Transferido / Inativo'
 };

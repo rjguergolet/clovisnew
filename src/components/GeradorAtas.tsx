@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db, collection, getDocs, deleteDoc, doc } from '../lib/database';
 import { gerarLivroAtaPdf, imprimirLivroAta, AtaExportData } from '../utils/ataPdfExport';
+import { ATA_TIPOS_CONFIG, TIPOS_ATA, getTipoAtaConfig } from '../modules/atasTiposConfig';
 
 interface EstudanteItem {
   id: string;
@@ -22,20 +23,12 @@ interface FuncionarioItem {
 
 interface AtaSalva extends AtaExportData {
   id: string;
+  resumoDossie?: string;
   anotacaoDossie?: string;
   notasBrutas?: string;
   autorCargo?: string;
   criadoEm?: string;
 }
-
-const TIPOS_ATA = [
-  'Atendimento Individual',
-  'Reunião de Grêmio',
-  'Alinhamento Geral',
-  'Reunião de Pais/Mestres',
-  'Conselho de Classe',
-  'Outros'
-] as const;
 
 function obterDataAtualISO(): string {
   const d = new Date();
@@ -262,6 +255,32 @@ export default function GeradorAtas() {
     });
   }, [funcionariosBase, buscaFuncionario, funcionariosSelecionados]);
 
+  const tipoConfig = useMemo(() => getTipoAtaConfig(tipoAta), [tipoAta]);
+
+  const tiposHistoricoDisponiveis = useMemo(() => {
+    const baseSet = new Set<string>(TIPOS_ATA);
+    atasSalvas.forEach(a => {
+      if (a.tipoAta && !baseSet.has(a.tipoAta)) baseSet.add(a.tipoAta);
+    });
+    return Array.from(baseSet);
+  }, [atasSalvas]);
+
+  const handleChangeTipoAta = (novoTipo: string) => {
+    const cfg = getTipoAtaConfig(novoTipo);
+    setTipoAta(novoTipo);
+    if (!cfg.showEstudantes) {
+      setEstudantesSelecionados([]);
+      setBuscaEstudante('');
+    }
+    if (!cfg.showOutros) {
+      setOutrosParticipantes('');
+    }
+    if (!cfg.showFuncionarios) {
+      setFuncionariosSelecionados([]);
+      setBuscaFuncionario('');
+    }
+  };
+
   const toggleEstudante = (est: EstudanteItem) => {
     const key = est.ra || est.id;
     setEstudantesSelecionados(prev => {
@@ -276,6 +295,24 @@ export default function GeradorAtas() {
       const existe = prev.some(item => (item.email || item.id) === key);
       return existe ? prev.filter(item => (item.email || item.id) !== key) : [...prev, func];
     });
+  };
+
+  const selecionarProfessores = () => {
+    const professores = funcionariosBase.filter(f => {
+      const c = normalizarTextoBusca(f.cargo);
+      return c.includes('prof') || c.includes('docent') || c.includes('tutor') || c.includes('paac') || Boolean(f.disciplina?.trim());
+    });
+    const alvo = professores.length > 0 ? professores : funcionariosBase;
+    setFuncionariosSelecionados(prev => {
+      const map = new Map<string, FuncionarioItem>();
+      prev.forEach(f => map.set(f.email || f.id, f));
+      alvo.forEach(f => map.set(f.email || f.id, f));
+      return Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    });
+  };
+
+  const selecionarTodosFuncionarios = () => {
+    setFuncionariosSelecionados([...funcionariosBase]);
   };
 
   const handleEstruturarComIA = async () => {
@@ -293,16 +330,21 @@ export default function GeradorAtas() {
         tipoAta,
         dataAta,
         horarioAta,
-        estudantes: estudantesSelecionados.map(e => ({
-          ra: e.ra,
-          nome: e.nome,
-          turma: e.turma
-        })),
-        funcionarios: funcionariosSelecionados.map(f => ({
-          nome: f.nome,
-          cargo: f.cargo
-        })),
-        outrosParticipantes,
+        localAta: tipoConfig.defaultLocal,
+        estudantes: tipoConfig.showEstudantes
+          ? estudantesSelecionados.map(e => ({
+              ra: e.ra,
+              nome: e.nome,
+              turma: e.turma
+            }))
+          : [],
+        funcionarios: tipoConfig.showFuncionarios
+          ? funcionariosSelecionados.map(f => ({
+              nome: f.nome,
+              cargo: f.cargo
+            }))
+          : [],
+        outrosParticipantes: tipoConfig.showOutros ? outrosParticipantes : '',
         notasBrutas
       };
 
@@ -483,19 +525,23 @@ export default function GeradorAtas() {
           tipoAta,
           dataAta,
           horarioAta,
-          estudantes: estudantesSelecionados.map(e => ({
-            id: e.id,
-            ra: e.ra,
-            nome: e.nome,
-            turma: e.turma
-          })),
-          funcionarios: funcionariosSelecionados.map(f => ({
-            id: f.id,
-            email: f.email,
-            nome: f.nome,
-            cargo: f.cargo
-          })),
-          outrosParticipantes,
+          estudantes: tipoConfig.showEstudantes
+            ? estudantesSelecionados.map(e => ({
+                id: e.id,
+                ra: e.ra,
+                nome: e.nome,
+                turma: e.turma
+              }))
+            : [],
+          funcionarios: tipoConfig.showFuncionarios
+            ? funcionariosSelecionados.map(f => ({
+                id: f.id,
+                email: f.email,
+                nome: f.nome,
+                cargo: f.cargo
+              }))
+            : [],
+          outrosParticipantes: tipoConfig.showOutros ? outrosParticipantes : '',
           notasBrutas,
           textoAta,
           resumoDossie
@@ -639,9 +685,13 @@ export default function GeradorAtas() {
       dataBR: formatarDataBR(dataAta),
       horarioAta,
       textoAta,
-      estudantes: estudantesSelecionados.map(e => ({ nome: e.nome, turma: e.turma, ra: e.ra })),
-      funcionarios: funcionariosSelecionados.map(f => ({ nome: f.nome, cargo: f.cargo })),
-      outrosParticipantes
+      estudantes: tipoConfig.showEstudantes
+        ? estudantesSelecionados.map(e => ({ nome: e.nome, turma: e.turma, ra: e.ra }))
+        : [],
+      funcionarios: tipoConfig.showFuncionarios
+        ? funcionariosSelecionados.map(f => ({ nome: f.nome, cargo: f.cargo }))
+        : [],
+      outrosParticipantes: tipoConfig.showOutros ? outrosParticipantes : ''
     };
   };
 
@@ -671,12 +721,37 @@ export default function GeradorAtas() {
   };
 
   const handleCarregarNoEditor = (ataItem: AtaSalva) => {
-    setTipoAta(ataItem.tipoAta || 'Outros');
+    const tipoSalvo = ataItem.tipoAta || 'Outros';
+    const cfgSalvo = getTipoAtaConfig(tipoSalvo);
+    const tipoResolvido = TIPOS_ATA.includes(tipoSalvo) ? tipoSalvo : cfgSalvo.value;
+    setTipoAta(tipoResolvido);
     setDataAta(ataItem.dataAta || obterDataAtualISO());
     setHorarioAta(ataItem.horarioAta || obterHorarioAtual());
-    setOutrosParticipantes(ataItem.outrosParticipantes || '');
+    setOutrosParticipantes(cfgSalvo.showOutros ? ataItem.outrosParticipantes || '' : '');
     setNotasBrutas(ataItem.notasBrutas || '');
     setTextoAta(ataItem.textoAta || '');
+    setResumoDossie(ataItem.resumoDossie || '');
+    setEstudantesSelecionados(
+      cfgSalvo.showEstudantes && Array.isArray(ataItem.estudantes)
+        ? ataItem.estudantes.map(e => ({
+            id: e.ra || e.nome,
+            ra: e.ra || '',
+            nome: e.nome || '',
+            turma: e.turma || '',
+            status: 'ATIVO'
+          }))
+        : []
+    );
+    setFuncionariosSelecionados(
+      cfgSalvo.showFuncionarios && Array.isArray(ataItem.funcionarios)
+        ? ataItem.funcionarios.map(f => ({
+            id: f.email || f.nome,
+            nome: f.nome || '',
+            email: f.email || '',
+            cargo: f.cargo || ''
+          }))
+        : []
+    );
     setErroMensagem(null);
     setSucessoInfo(null);
     setSubAba('nova');
@@ -788,8 +863,9 @@ export default function GeradorAtas() {
               <div className="font-bold">Ata lavrada e integrada ao histórico escolar com sucesso.</div>
               <div className="text-xs text-emerald-800 mt-0.5 tabular-nums">
                 Anotação registrada em <span className="font-mono font-semibold">acoes_2026</span>:{' '}
-                <span className="font-semibold">"{sucessoInfo.anotacaoCurta}"</span> · {sucessoInfo.qtdAlunos} estudante(s) e{' '}
-                {sucessoInfo.qtdFuncionarios} funcionário(s) atualizado(s).
+                <span className="font-semibold">"{sucessoInfo.anotacaoCurta}"</span>
+                {sucessoInfo.qtdAlunos > 0 ? ` · ${sucessoInfo.qtdAlunos} estudante(s)` : ''}
+                {sucessoInfo.qtdFuncionarios > 0 ? ` · ${sucessoInfo.qtdFuncionarios} funcionário(s) atualizado(s)` : ''}
               </div>
             </div>
           </div>
@@ -818,15 +894,33 @@ export default function GeradorAtas() {
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">Tipo de Ata</label>
                 <select
                   value={tipoAta}
-                  onChange={e => setTipoAta(e.target.value)}
+                  onChange={e => handleChangeTipoAta(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-indigo-600 focus:outline-none"
                 >
-                  {TIPOS_ATA.map(tipo => (
-                    <option key={tipo} value={tipo}>
-                      {tipo}
+                  {ATA_TIPOS_CONFIG.map(cfg => (
+                    <option key={cfg.value} value={cfg.value}>
+                      {cfg.label}
                     </option>
                   ))}
                 </select>
+                <div className="mt-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">{tipoConfig.categoriaLabel}</span>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {[
+                        tipoConfig.showEstudantes ? 'Estudantes' : null,
+                        tipoConfig.showFuncionarios ? 'Equipe' : null,
+                        tipoConfig.showOutros ? 'Externos/Família' : null
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">{tipoConfig.resumoRegra}</p>
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Reuniões de Pais não necessitam ata; Conselho de Classe utiliza o módulo Especial.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -851,175 +945,225 @@ export default function GeradorAtas() {
               </div>
             </div>
 
-            {/* Bloco 2: Seleção Múltipla de Estudantes */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-bold text-slate-900">2. Estudantes Envolvidos</label>
-                <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                  {estudantesSelecionados.length} selecionado(s)
-                </span>
-              </div>
-
-              {estudantesSelecionados.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
-                  {estudantesSelecionados.map(est => (
-                    <span
-                      key={est.ra || est.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-800"
-                    >
-                      <span className="truncate max-w-[180px]">{est.nome}</span>
-                      {est.turma && <span className="text-[11px] text-slate-500">· {est.turma}</span>}
-                      <button
-                        type="button"
-                        onClick={() => toggleEstudante(est)}
-                        className="text-slate-400 hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                        title="Remover estudante"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
+            {/* Bloco 2: Seleção Múltipla de Estudantes (exibido somente quando pertinente ao tipo de ata) */}
+            {tipoConfig.showEstudantes && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label className="text-sm font-bold text-slate-900">{tipoConfig.estudantesLabel}</label>
+                    {tipoConfig.estudantesHint && (
+                      <p className="text-[11px] text-slate-500 mt-0.5">{tipoConfig.estudantesHint}</p>
+                    )}
+                  </div>
+                  <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                    {estudantesSelecionados.length} selecionado(s)
+                  </span>
                 </div>
-              )}
 
-              <div className="relative">
-                <i className="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3 top-1/2 -translate-y-1/2"></i>
-                <input
-                  type="text"
-                  value={buscaEstudante}
-                  onChange={e => setBuscaEstudante(e.target.value)}
-                  placeholder="Buscar aluno por nome, RA ou turma..."
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
-                />
-              </div>
-
-              <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
-                {carregandoBases ? (
-                  <div className="p-3 text-xs text-slate-500 text-center">Carregando base de estudantes...</div>
-                ) : alunosFiltrados.length === 0 ? (
-                  <div className="p-3 text-xs text-slate-500 text-center">Nenhum estudante encontrado.</div>
-                ) : (
-                  alunosFiltrados.map(est => {
-                    const key = est.ra || est.id;
-                    const marcado = estudantesSelecionados.some(s => (s.ra || s.id) === key);
-                    return (
-                      <label
-                        key={key}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer transition ${
-                          marcado ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
-                        }`}
+                {estudantesSelecionados.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
+                    {estudantesSelecionados.map(est => (
+                      <span
+                        key={est.ra || est.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-800"
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={marcado}
-                            onChange={() => toggleEstudante(est)}
-                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span className="font-semibold text-slate-800 truncate">{est.nome}</span>
-                        </div>
-                        <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
-                          {est.turma || 'S/T'}{est.ra ? ` · ${est.ra}` : ''}
-                        </span>
-                      </label>
-                    );
-                  })
+                        <span className="truncate max-w-[180px]">{est.nome}</span>
+                        {est.turma && <span className="text-[11px] text-slate-500">· {est.turma}</span>}
+                        <button
+                          type="button"
+                          onClick={() => toggleEstudante(est)}
+                          className="text-slate-400 hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
+                          title="Remover estudante"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 )}
+
+                <div className="relative">
+                  <i className="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3 top-1/2 -translate-y-1/2"></i>
+                  <input
+                    type="text"
+                    value={buscaEstudante}
+                    onChange={e => setBuscaEstudante(e.target.value)}
+                    placeholder="Buscar aluno por nome, RA ou turma..."
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
+                  {carregandoBases ? (
+                    <div className="p-3 text-xs text-slate-500 text-center">Carregando base de estudantes...</div>
+                  ) : alunosFiltrados.length === 0 ? (
+                    <div className="p-3 text-xs text-slate-500 text-center">Nenhum estudante encontrado.</div>
+                  ) : (
+                    alunosFiltrados.map(est => {
+                      const key = est.ra || est.id;
+                      const marcado = estudantesSelecionados.some(s => (s.ra || s.id) === key);
+                      return (
+                        <label
+                          key={key}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer transition ${
+                            marcado ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={marcado}
+                              onChange={() => toggleEstudante(est)}
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <span className="font-semibold text-slate-800 truncate">{est.nome}</span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
+                            {est.turma || 'S/T'}{est.ra ? ` · ${est.ra}` : ''}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Bloco 3: Seleção Múltipla de Funcionários Presentes + Outros Participantes */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-bold text-slate-900">3. Funcionários Presentes</label>
-                <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                  {funcionariosSelecionados.length} selecionado(s)
-                </span>
-              </div>
+            {(tipoConfig.showFuncionarios || tipoConfig.showOutros) && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
+                {tipoConfig.showFuncionarios && (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <label className="text-sm font-bold text-slate-900">{tipoConfig.funcionariosLabel}</label>
+                        {tipoConfig.funcionariosHint && (
+                          <p className="text-[11px] text-slate-500 mt-0.5">{tipoConfig.funcionariosHint}</p>
+                        )}
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        {funcionariosSelecionados.length} selecionado(s)
+                      </span>
+                    </div>
 
-              {funcionariosSelecionados.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
-                  {funcionariosSelecionados.map(func => (
-                    <span
-                      key={func.email || func.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-800"
-                    >
-                      <span className="truncate max-w-[180px]">{func.nome}</span>
-                      {func.cargo && <span className="text-[11px] text-slate-500">· {func.cargo}</span>}
-                      <button
-                        type="button"
-                        onClick={() => toggleFuncionario(func)}
-                        className="text-slate-400 hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                        title="Remover funcionário"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
+                    {tipoConfig.enableBulkStaffActions && funcionariosBase.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={selecionarProfessores}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                        >
+                          Selecionar Professores
+                        </button>
+                        <button
+                          type="button"
+                          onClick={selecionarTodosFuncionarios}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                        >
+                          Selecionar Toda Equipe ({funcionariosBase.length})
+                        </button>
+                        {funcionariosSelecionados.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setFuncionariosSelecionados([])}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
+                          >
+                            Limpar
+                          </button>
+                        )}
+                      </div>
+                    )}
 
-              <div className="relative">
-                <i className="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3 top-1/2 -translate-y-1/2"></i>
-                <input
-                  type="text"
-                  value={buscaFuncionario}
-                  onChange={e => setBuscaFuncionario(e.target.value)}
-                  placeholder="Filtrar equipe por nome ou cargo..."
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
-                />
-              </div>
+                    {funcionariosSelecionados.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
+                        {funcionariosSelecionados.map(func => (
+                          <span
+                            key={func.email || func.id}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-800"
+                          >
+                            <span className="truncate max-w-[180px]">{func.nome}</span>
+                            {func.cargo && <span className="text-[11px] text-slate-500">· {func.cargo}</span>}
+                            <button
+                              type="button"
+                              onClick={() => toggleFuncionario(func)}
+                              className="text-slate-400 hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
+                              title="Remover funcionário"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
-              <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
-                {carregandoBases ? (
-                  <div className="p-3 text-xs text-slate-500 text-center">Carregando equipe escolar...</div>
-                ) : funcionariosFiltrados.length === 0 ? (
-                  <div className="p-3 text-xs text-slate-500 text-center">Nenhum funcionário encontrado.</div>
-                ) : (
-                  funcionariosFiltrados.map(func => {
-                    const key = func.email || func.id;
-                    const marcado = funcionariosSelecionados.some(s => (s.email || s.id) === key);
-                    return (
-                      <label
-                        key={key}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer transition ${
-                          marcado ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={marcado}
-                            onChange={() => toggleFuncionario(func)}
-                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span className="font-semibold text-slate-800 truncate">{func.nome}</span>
-                        </div>
-                        <span className="text-[11px] text-slate-500 shrink-0">{func.cargo}</span>
-                      </label>
-                    );
-                  })
+                    <div className="relative">
+                      <i className="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3 top-1/2 -translate-y-1/2"></i>
+                      <input
+                        type="text"
+                        value={buscaFuncionario}
+                        onChange={e => setBuscaFuncionario(e.target.value)}
+                        placeholder="Filtrar equipe por nome ou cargo..."
+                        className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
+                      {carregandoBases ? (
+                        <div className="p-3 text-xs text-slate-500 text-center">Carregando equipe escolar...</div>
+                      ) : funcionariosFiltrados.length === 0 ? (
+                        <div className="p-3 text-xs text-slate-500 text-center">Nenhum funcionário encontrado.</div>
+                      ) : (
+                        funcionariosFiltrados.map(func => {
+                          const key = func.email || func.id;
+                          const marcado = funcionariosSelecionados.some(s => (s.email || s.id) === key);
+                          return (
+                            <label
+                              key={key}
+                              className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer transition ${
+                                marcado ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={marcado}
+                                  onChange={() => toggleFuncionario(func)}
+                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span className="font-semibold text-slate-800 truncate">{func.nome}</span>
+                              </div>
+                              <span className="text-[11px] text-slate-500 shrink-0">{func.cargo}</span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {tipoConfig.showOutros && (
+                  <div className="pt-1">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      {tipoConfig.outrosLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={outrosParticipantes}
+                      onChange={e => setOutrosParticipantes(e.target.value)}
+                      placeholder={tipoConfig.outrosPlaceholder}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
                 )}
               </div>
+            )}
 
-              <div className="pt-1">
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Outros Participantes Presentes (Responsáveis, Conselho, Convidados)
-                </label>
-                <input
-                  type="text"
-                  value={outrosParticipantes}
-                  onChange={e => setOutrosParticipantes(e.target.value)}
-                  placeholder="Ex.: Maria Souza (mãe do aluno), Representante do Grêmio..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Bloco 4: Notas Brutas e Botão de IA */}
+            {/* Bloco Notas Brutas e Botão de IA */}
             <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
               <div className="flex items-center justify-between">
-                <label className="text-sm font-bold text-slate-900">4. Notas Brutas (Rascunho Rápido)</label>
+                <label className="text-sm font-bold text-slate-900">
+                  {tipoConfig.showEstudantes ? '4' : '3'}. Notas Brutas (Rascunho Rápido)
+                </label>
                 <span className="text-[11px] text-slate-500">Uso interno · Não vai direto sem revisão</span>
               </div>
 
@@ -1027,7 +1171,7 @@ export default function GeradorAtas() {
                 rows={6}
                 value={notasBrutas}
                 onChange={e => setNotasBrutas(e.target.value)}
-                placeholder="Anote de forma rápida e informal o que foi tratado, combinados feitos, orientações à família/estudante ou encaminhamentos da reunião..."
+                placeholder={tipoConfig.notasPlaceholder}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none leading-relaxed"
               />
 
@@ -1086,7 +1230,9 @@ export default function GeradorAtas() {
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-bold text-slate-800">
-                  Registro resumido da conversa para o Dossiê dos envolvidos
+                  {tipoConfig.showEstudantes
+                    ? 'Registro resumido da conversa para o Dossiê dos envolvidos'
+                    : 'Registro resumido da reunião para o histórico da equipe'}
                 </label>
                 <span className="text-[11px] text-slate-500">
                   Gerado automaticamente ao salvar se deixado em branco
@@ -1096,7 +1242,11 @@ export default function GeradorAtas() {
                 rows={2}
                 value={resumoDossie}
                 onChange={e => setResumoDossie(e.target.value)}
-                placeholder="Opcional: personalize em 1–2 frases o resumo objetivo da conversa que aparecerá no Dossiê do Estudante e da Equipe..."
+                placeholder={
+                  tipoConfig.showEstudantes
+                    ? 'Opcional: personalize em 1–2 frases o resumo objetivo que aparecerá no Dossiê dos envolvidos...'
+                    : 'Opcional: personalize em 1–2 frases o resumo objetivo que aparecerá no histórico da equipe...'
+                }
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
               />
             </div>
@@ -1139,7 +1289,7 @@ export default function GeradorAtas() {
                 ) : (
                   <>
                     <i className="fa-solid fa-floppy-disk"></i>
-                    Salvar Ata &amp; Registrar nos Dossiês
+                    {tipoConfig.showEstudantes ? 'Salvar Ata & Registrar nos Dossiês' : 'Salvar Ata & Registrar na Equipe'}
                   </>
                 )}
               </button>
@@ -1167,7 +1317,7 @@ export default function GeradorAtas() {
                 className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus:border-indigo-600 focus:outline-none"
               >
                 <option value="TODOS">Todos os Tipos</option>
-                {TIPOS_ATA.map(t => (
+                {tiposHistoricoDisponiveis.map(t => (
                   <option key={t} value={t}>
                     {t}
                   </option>
@@ -1205,7 +1355,9 @@ export default function GeradorAtas() {
                           </span>
                           <span>·</span>
                           <span>
-                            {qtdEst} estudante(s) · {qtdFunc} funcionário(s)
+                            {getTipoAtaConfig(ata.tipoAta).showEstudantes || qtdEst > 0
+                              ? `${qtdEst} estudante(s) · ${qtdFunc} funcionário(s)`
+                              : `${qtdFunc} funcionário(s)`}
                           </span>
                           {ata.autorNome && (
                             <>

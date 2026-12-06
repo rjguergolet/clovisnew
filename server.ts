@@ -9,6 +9,37 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 import * as pdfParseModule from 'pdf-parse';
 const pdfParse = (pdfParseModule as any).default || pdfParseModule;
+
+const PDF_STANDARD_FONT_DATA_URL = (() => {
+  const dir = path.join(process.cwd(), 'node_modules', 'pdfjs-dist', 'standard_fonts');
+  return fs.existsSync(dir) ? `${dir}${path.sep}` : undefined;
+})();
+
+async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
+  const uint8 = new Uint8Array(buffer);
+  const PDFClass = (pdfParseModule as any).PDFParse || (pdfParseModule as any).default?.PDFParse;
+  if (PDFClass) {
+    const parser = new PDFClass({
+      data: uint8,
+      ...(PDF_STANDARD_FONT_DATA_URL ? { standardFontDataUrl: PDF_STANDARD_FONT_DATA_URL } : {}),
+      useSystemFonts: true
+    });
+    try {
+      await parser.load();
+      const pdfData = await parser.getText();
+      return typeof pdfData === 'string' ? pdfData : (pdfData?.text || '');
+    } finally {
+      if (typeof parser.destroy === 'function') {
+        await parser.destroy().catch(() => {});
+      }
+    }
+  }
+  if (typeof pdfParse === 'function') {
+    const pdfData = await pdfParse(buffer);
+    return pdfData?.text || '';
+  }
+  return '';
+}
 import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, buildDocumentQuery, invalidateCollectionCache, isCollectionCached } from './src/server/mongodb.ts';
 import { parseBoletimSEDText, limparNomeDisciplina } from './src/modules/boletimPdfParser.ts';
 import { parseRelatorioFrequenciaSED, normalizarNomeTurmaSED, normalizarRaSED } from './src/modules/frequenciaSedPdfParser.ts';
@@ -21,6 +52,7 @@ import {
   DELIBERACAO_LABELS,
   RESULTADO_FINAL_LABELS
 } from './src/modules/mapaoConselhoParser.ts';
+import { getTipoAtaConfig } from './src/modules/atasTiposConfig.ts';
 
 const AUTH_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'clovis-lucca-2026-hmac-auth-secret-shield';
 
@@ -108,7 +140,7 @@ function normalizarRoleBackend(rawRole?: any): string {
   if (str.includes('VICE') || str === 'VICE_DIRETOR' || str === 'VICE-DIRETOR') return 'VICE_DIRETOR';
   if (str.includes('CGPG') || str.includes('COORDENA') || str.includes('CGPCG')) return 'CGPG';
   if (str.includes('SECRETARIA')) return 'SECRETARIA';
-  if (str === 'PAAC' || str === 'PROFESSOR_PAAC' || (str.includes('PAAC') && !str.includes('PROFESSOR'))) return 'PAAC';
+  if (str === 'PAAC' || str === 'PROFESSOR_PAAC' || str.includes('PAAC')) return 'PAAC';
   if (str.includes('PROFESSOR') || str.includes('TUTOR') || str.includes('DOCENTE')) return 'PROFESSOR';
   if (str.includes('DIRETOR')) return 'DIRETOR';
   return 'PROFESSOR';
@@ -948,6 +980,7 @@ async function authorizeDbOperation(
     realCol === 'config_escola' ||
     realCol === 'atas_escolares' ||
     realCol === 'conselhos_bimestre' ||
+    realCol === 'professores_anotacoes' ||
     realCol === 'alunos';
 
   if (requiresAuth && !realUser) {
@@ -1039,11 +1072,11 @@ async function authorizeDbOperation(
   }
 
   if (realCol === 'atas_escolares') {
-    if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(role)) {
+    if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(role)) {
       return {
         allowed: false,
         status: 403,
-        message: `Acesso negado: O Gerador de Atas é exclusivo para Direção, Vice-Direção e CGPG (perfil real: ${role}).`
+        message: `Acesso negado: O Gerador de Atas é exclusivo para Direção, Vice-Direção, CGPG, PAAC e GOE (perfil real: ${role}).`
       };
     }
   }
@@ -1054,6 +1087,16 @@ async function authorizeDbOperation(
         allowed: false,
         status: 403,
         message: `Acesso negado: O Módulo Especial de Conselho de Bimestre é restrito à Direção, Vice-Direção e CGPG (perfil real: ${role}).`
+      };
+    }
+  }
+
+  if (realCol === 'professores_anotacoes') {
+    if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'].includes(role)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Acesso negado: Apenas Gestão, CGPG, PAAC e Secretaria podem registrar ou gerenciar anotações no módulo Professores (perfil real: ${role}).`
       };
     }
   }
@@ -1156,13 +1199,45 @@ async function authorizeDbOperation(
           message: `Acesso negado: Perfil real "${role}" não tem permissão para excluir estudantes.`
         };
       }
-    } else if (['ocorrencias', 'busca_ativa', 'registros', 'atas_escolares', 'notificacoes_tutor'].includes(realCol)) {
+    } else if (realCol === 'atas_escolares') {
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(role)) {
+        if (role === 'PAAC') {
+          const existingAta = op.id ? await getDocFresh<any>('atas_escolares', op.id) : null;
+          const autorEmail = String(existingAta?.autorEmail || '').trim().toLowerCase();
+          if (!existingAta || !autorEmail || autorEmail !== realUser!.email) {
+            return {
+              allowed: false,
+              status: 403,
+              message: `Acesso negado: PAAC pode excluir apenas atas registradas por si mesmo.`
+            };
+          }
+        } else {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Perfil real "${role}" não tem permissão para excluir atas.`
+          };
+        }
+      }
+    } else if (['ocorrencias', 'busca_ativa', 'registros', 'notificacoes_tutor'].includes(realCol)) {
       if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(role)) {
         return {
           allowed: false,
           status: 403,
-          message: `Acesso negado: Perfil real "${role}" não tem permissão para excluir ocorrências, atas ou registros de busca ativa.`
+          message: `Acesso negado: Perfil real "${role}" não tem permissão para excluir ocorrências ou registros de busca ativa.`
         };
+      }
+    } else if (realCol === 'professores_anotacoes') {
+      if (!['DIRETOR', 'SENIOR_GOE'].includes(role)) {
+        const existingAnot = op.id ? await getDocFresh<any>('professores_anotacoes', op.id) : null;
+        const autorEmail = String(existingAnot?.autorEmail || '').trim().toLowerCase();
+        if (!existingAnot || !autorEmail || autorEmail !== realUser!.email) {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Apenas a Direção ou o próprio autor pode excluir esta anotação do módulo Professores.`
+          };
+        }
       }
     } else {
       if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SECRETARIA'].includes(role)) {
@@ -1376,6 +1451,15 @@ async function startServer() {
         if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(realUserGet.realRole)) {
           return res.status(403).json({
             error: 'Acesso restrito: apenas Direção, Vice-Direção e CGPG podem consultar dados do Conselho de Bimestre Especial.'
+          });
+        }
+      }
+
+      if (realColGet === 'atas_escolares') {
+        const realUserGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUserGet.realRole)) {
+          return res.status(403).json({
+            error: 'Acesso restrito: apenas Direção, Vice-Direção, CGPG, PAAC e GOE podem consultar atas escolares.'
           });
         }
       }
@@ -2084,8 +2168,7 @@ async function startServer() {
       if (fileBase64) {
         const cleanBase64 = String(fileBase64).replace(/^data:application\/pdf;base64,/, '');
         const buffer = Buffer.from(cleanBase64, 'base64');
-        const pdfData = await pdfParse(buffer);
-        extractedText = pdfData.text || '';
+        extractedText = await extractPdfTextFromBuffer(buffer);
       } else if (textParam) {
         extractedText = String(textParam);
       } else {
@@ -2245,20 +2328,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       }
 
       // Função auxiliar para extrair texto de um buffer
-      const extractTextFromBuffer = async (buffer: Buffer): Promise<string> => {
-        const uint8 = new Uint8Array(buffer);
-        const PDFClass = (pdfParseModule as any).PDFParse || (pdfParseModule as any).default?.PDFParse;
-        if (PDFClass) {
-          const parser = new PDFClass(uint8);
-          await parser.load();
-          const pdfData = await parser.getText();
-          return typeof pdfData === 'string' ? pdfData : (pdfData.text || '');
-        } else if (typeof pdfParse === 'function') {
-          const pdfData = await pdfParse(buffer);
-          return pdfData.text || '';
-        }
-        return '';
-      };
+      const extractTextFromBuffer = extractPdfTextFromBuffer;
 
       const turmasProcessadas: any[] = [];
 
@@ -2384,20 +2454,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       const { files, fileBase64, fileName, text: textParam } = req.body || {};
 
-      const extractTextFromBuffer = async (buffer: Buffer): Promise<string> => {
-        const uint8 = new Uint8Array(buffer);
-        const PDFClass = (pdfParseModule as any).PDFParse || (pdfParseModule as any).default?.PDFParse;
-        if (PDFClass) {
-          const parser = new PDFClass(uint8);
-          await parser.load();
-          const pdfData = await parser.getText();
-          return typeof pdfData === 'string' ? pdfData : (pdfData.text || '');
-        } else if (typeof pdfParse === 'function') {
-          const pdfData = await pdfParse(buffer);
-          return pdfData.text || '';
-        }
-        return '';
-      };
+      const extractTextFromBuffer = extractPdfTextFromBuffer;
 
       const itens = Array.isArray(files) && files.length > 0
         ? files
@@ -4501,6 +4558,18 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
   // ==========================================
   app.post('/api/ai/gravar-ata', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({
+          error: 'Autenticação obrigatória para utilizar o Gerador de Atas por Voz.'
+        });
+      }
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: `Acesso restrito: O Gerador de Atas é exclusivo para Direção, Vice-Direção, CGPG, PAAC e GOE (perfil: "${realUser.realRole}").`
+        });
+      }
+
       const { audioBase64, mimeType, tipoDocumento, tituloContexto, participantesIniciais } = req.body;
 
       if (!audioBase64) {
@@ -4642,9 +4711,9 @@ Processe o áudio em anexo, diferencie todas as vozes e retorne o JSON estrutura
           error: 'Autenticação obrigatória para utilizar o Gerador de Atas Inteligentes.'
         });
       }
-      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(realUser.realRole)) {
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUser.realRole)) {
         return res.status(403).json({
-          error: `Acesso restrito: O Gerador de Atas é exclusivo para Direção, Vice-Direção e CGPG (perfil: "${realUser.realRole}").`
+          error: `Acesso restrito: O Gerador de Atas é exclusivo para Direção, Vice-Direção, CGPG, PAAC e GOE (perfil: "${realUser.realRole}").`
         });
       }
 
@@ -4697,30 +4766,46 @@ Processe o áudio em anexo, diferencie todas as vozes e retorne o JSON estrutura
       const anoNum = refDate.getFullYear();
       const horarioStr = String(horarioAta || '').trim() || agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
-      const listaEstudantesTxt = Array.isArray(estudantes) && estudantes.length > 0
-        ? estudantes.map((e: any) => `${String(e.nome || '').trim()}${e.turma ? ` (${e.turma})` : ''}${e.ra ? ` - RA ${e.ra}` : ''}`).join('; ')
+      const ataCfg = getTipoAtaConfig(tipoAta);
+      const localEfetivo = String(localAta || '').trim() || ataCfg.defaultLocal;
+      const estudantesEfetivos = ataCfg.showEstudantes && Array.isArray(estudantes) ? estudantes : [];
+      const funcionariosEfetivos = ataCfg.showFuncionarios && Array.isArray(funcionarios) ? funcionarios : [];
+      const outrosEfetivo = ataCfg.showOutros ? String(outrosParticipantes || '').trim() : '';
+
+      const listaEstudantesTxt = estudantesEfetivos.length > 0
+        ? estudantesEfetivos.map((e: any) => `${String(e.nome || '').trim()}${e.turma ? ` (${e.turma})` : ''}${e.ra ? ` - RA ${e.ra}` : ''}`).join('; ')
         : 'Nenhum estudante vinculado.';
 
-      const listaFuncionariosTxt = Array.isArray(funcionarios) && funcionarios.length > 0
-        ? funcionarios.map((f: any) => `${String(f.nome || '').trim()}${f.cargo ? ` (${f.cargo})` : ''}`).join('; ')
+      const listaFuncionariosTxt = funcionariosEfetivos.length > 0
+        ? funcionariosEfetivos.map((f: any) => `${String(f.nome || '').trim()}${f.cargo ? ` (${f.cargo})` : ''}`).join('; ')
         : 'Nenhum funcionário selecionado.';
 
-      const outrosTxt = String(outrosParticipantes || '').trim() || 'Nenhum outro participante.';
+      const outrosTxt = outrosEfetivo || 'Nenhum outro participante.';
+
+      const participantesLinhas: string[] = [];
+      if (ataCfg.showFuncionarios) {
+        participantesLinhas.push(`Funcionários: ${listaFuncionariosTxt}`);
+      }
+      if (ataCfg.showEstudantes) {
+        participantesLinhas.push(`Estudantes: ${listaEstudantesTxt}`);
+      }
+      if (ataCfg.showOutros) {
+        participantesLinhas.push(`Outros Presentes: ${outrosTxt}`);
+      }
 
       const systemInstruction = `Você é o Redator Oficial da E.E. Clóvis de Lucca (PEI / SEDUC-SP). Transforme as notas brutas em ATA FORMAL no padrão tradicional do Estado de São Paulo para Livro Ata físico.
 
 REGRAS:
-1. Abertura obrigatória: "Aos ${diaPorExtenso} dias do mês de ${mesPorExtenso} do ano de ${anoNum}, às ${horarioStr}, nas ${localAta}, reuniram-se..." citando o tipo ("${tipoAta}") e todos os presentes.
-2. Redija de 3 a 4 parágrafos longos, coesos e impessoais (3ª pessoa: "registrou-se", "esclareceu-se", "pactuou-se").
-3. Linguagem estritamente técnica, polida, diplomática e juridicamente segura: elimine gírias, juízos de valor, rótulos clínicos ou termos que exponham a equipe escolar ou estudantes, mantendo fidelidade aos fatos e encaminhamentos.
-4. SAÍDA SOMENTE EM TEXTO SIMPLES (plain text): proibido Markdown (**, *, #, -, •) ou títulos. Separe parágrafos apenas com uma linha em branco (\\n\\n).
-5. Encerre no molde clássico: "Nada mais havendo a tratar, deu-se por encerrada a presente reunião, da qual, para constar, eu, na qualidade de responsável pela lavratura, redigi a presente ata que, lida e achada conforme, segue assinada pelos presentes."
-6. Logo após o encerramento, adicione exatamente uma linha contendo apenas "---RESUMO_DOSSIE---" seguida de 1 a 2 frases curtas, impessoais e objetivas resumindo o que foi tratado e decidido para constar no Dossiê do estudante.`;
+1. Abertura obrigatória: "Aos ${diaPorExtenso} dias do mês de ${mesPorExtenso} do ano de ${anoNum}, às ${horarioStr}, nas ${localEfetivo}, reuniram-se..." citando o tipo ("${tipoAta}") e exclusivamente os participantes pertinentes a esta natureza de reunião.
+2. Natureza específica deste tipo de ata (${tipoAta}): ${ataCfg.promptContexto}
+3. Redija de 3 a 4 parágrafos longos, coesos e impessoais (3ª pessoa: "registrou-se", "esclareceu-se", "pactuou-se").
+4. Linguagem estritamente técnica, polida, diplomática e juridicamente segura: elimine gírias, juízos de valor, rótulos clínicos ou termos que exponham a equipe escolar ou estudantes, mantendo fidelidade aos fatos e encaminhamentos.
+5. SAÍDA SOMENTE EM TEXTO SIMPLES (plain text): proibido Markdown (**, *, #, -, •) ou títulos. Separe parágrafos apenas com uma linha em branco (\\n\\n).
+6. Encerre no molde clássico: "Nada mais havendo a tratar, deu-se por encerrada a presente reunião, da qual, para constar, eu, na qualidade de responsável pela lavratura, redigi a presente ata que, lida e achada conforme, segue assinada pelos presentes."
+7. Logo após o encerramento, adicione exatamente uma linha contendo apenas "---RESUMO_DOSSIE---" seguida de 1 a 2 frases curtas, impessoais e objetivas resumindo o que foi tratado e decidido para constar no ${ataCfg.showEstudantes ? 'Dossiê dos envolvidos e histórico da equipe' : 'histórico funcional da equipe escolar'}.`;
 
-      const promptUser = `Tipo: ${tipoAta} | Data/Hora: ${refDate.toLocaleDateString('pt-BR')} às ${horarioStr}
-Funcionários: ${listaFuncionariosTxt}
-Estudantes: ${listaEstudantesTxt}
-Outros Presentes: ${outrosTxt}
+      const promptUser = `Tipo: ${tipoAta} | Categoria: ${ataCfg.categoriaLabel} | Data/Hora: ${refDate.toLocaleDateString('pt-BR')} às ${horarioStr}
+${participantesLinhas.join('\n')}
 Notas Brutas:
 ${String(notasBrutas).trim()}`;
 
@@ -5048,9 +5133,9 @@ ${String(notasBrutas).trim()}`;
           error: 'Autenticação obrigatória para salvar atas e registrar histórico nos dossiês.'
         });
       }
-      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(realUser.realRole)) {
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUser.realRole)) {
         return res.status(403).json({
-          error: `Acesso negado: O Gerador de Atas é exclusivo para Direção, Vice-Direção e CGPG (perfil real: "${realUser.realRole}").`
+          error: `Acesso negado: O Gerador de Atas é exclusivo para Direção, Vice-Direção, CGPG, PAAC e GOE (perfil real: "${realUser.realRole}").`
         });
       }
 
@@ -5080,6 +5165,11 @@ ${String(notasBrutas).trim()}`;
       const anotacaoCurta = `[${dataBR}] - Ata de ${tipoAta} registrada`;
       const nowIso = new Date().toISOString();
 
+      const ataCfg = getTipoAtaConfig(tipoAta);
+      const estudantesEfetivos = ataCfg.showEstudantes && Array.isArray(estudantes) ? estudantes : [];
+      const funcionariosEfetivos = ataCfg.showFuncionarios && Array.isArray(funcionarios) ? funcionarios : [];
+      const outrosEfetivo = ataCfg.showOutros ? String(outrosParticipantes || '').trim() : '';
+
       // Gera resumo objetivo e diplomático da conversa (1 a 2 frases) para o Dossiê dos envolvidos se não veio pré-preenchido
       let resumoConversa = String(resumoDossie || '').trim();
       if (!resumoConversa) {
@@ -5094,9 +5184,9 @@ ${String(notasBrutas).trim()}`;
               const sumResp = await withGeminiTimeout(
                 aiResumo.models.generateContent({
                   model: rc.model,
-                  contents: `Resuma em no máximo 2 frases curtas e objetivas (texto simples, sem Markdown, linguagem técnica e diplomática) o assunto principal tratado e os encaminhamentos desta ata (${tipoAta}) para constar no histórico do dossiê escolar:\n\n${textoFinal.slice(0, 3500)}`,
+                  contents: `Resuma em no máximo 2 frases curtas e objetivas (texto simples, sem Markdown, linguagem técnica e diplomática) o assunto principal tratado e os encaminhamentos desta ata (${tipoAta}) para constar no ${ataCfg.showEstudantes ? 'histórico do dossiê escolar' : 'histórico funcional da equipe'}:\n\n${textoFinal.slice(0, 3500)}`,
                   config: {
-                    systemInstruction: 'Você sintetiza atas escolares em 1 a 2 frases impessoais, objetivas e seguras para registro em dossiê estudantil/docente. Retorne apenas texto simples, sem asteriscos ou marcadores.',
+                    systemInstruction: `Você sintetiza atas escolares em 1 a 2 frases impessoais, objetivas e seguras para registro em ${ataCfg.showEstudantes ? 'dossiê estudantil/docente' : 'histórico da equipe escolar'}. Retorne apenas texto simples, sem asteriscos ou marcadores.`,
                     ...(rc.thinkingLevel ? { thinkingConfig: { thinkingLevel: rc.thinkingLevel } } : {})
                   }
                 }),
@@ -5133,21 +5223,17 @@ ${String(notasBrutas).trim()}`;
         dataAta: hojeIso,
         dataBR,
         horarioAta: String(horarioAta || ''),
-        estudantes: Array.isArray(estudantes)
-          ? estudantes.map((e: any) => ({
-              ra: String(e.ra || '').trim(),
-              nome: String(e.nome || '').trim(),
-              turma: String(e.turma || '').trim()
-            }))
-          : [],
-        funcionarios: Array.isArray(funcionarios)
-          ? funcionarios.map((f: any) => ({
-              nome: String(f.nome || '').trim(),
-              email: String(f.email || '').trim(),
-              cargo: String(f.cargo || '').trim()
-            }))
-          : [],
-        outrosParticipantes: String(outrosParticipantes || '').trim(),
+        estudantes: estudantesEfetivos.map((e: any) => ({
+          ra: String(e.ra || '').trim(),
+          nome: String(e.nome || '').trim(),
+          turma: String(e.turma || '').trim()
+        })),
+        funcionarios: funcionariosEfetivos.map((f: any) => ({
+          nome: String(f.nome || '').trim(),
+          email: String(f.email || '').trim(),
+          cargo: String(f.cargo || '').trim()
+        })),
+        outrosParticipantes: outrosEfetivo,
         notasBrutas: String(notasBrutas || '').trim(),
         textoAta: textoFinal,
         resumoDossie: resumoConversa,
@@ -5164,9 +5250,9 @@ ${String(notasBrutas).trim()}`;
       // 1. Integração Automática no Dossiê de cada estudante envolvido (coleção ocorrencias + aluno.ocorrencias + acoes_2026)
       const alunosAtualizados: Array<{ ra: string; acoes_2026: string; novaOcorrencia: any }> = [];
       const ocorrenciasCriadas: any[] = [];
-      if (Array.isArray(estudantes) && estudantes.length > 0) {
+      if (estudantesEfetivos.length > 0) {
         const colAlunos = db.collection('alunos');
-        for (const est of estudantes) {
+        for (const est of estudantesEfetivos) {
           const raStr = String(est?.ra || '').trim();
           const estId = String(est?.id || '').trim();
           const estNome = String(est?.nome || '').trim();
@@ -5262,9 +5348,9 @@ ${String(notasBrutas).trim()}`;
       };
       const autorNivel = nivelMap[realUser.realRole] || 4;
 
-      if (Array.isArray(funcionarios) && funcionarios.length > 0) {
+      if (funcionariosEfetivos.length > 0) {
         const colUsuarios = db.collection('usuarios');
-        for (const func of funcionarios) {
+        for (const func of funcionariosEfetivos) {
           const funcId = String(func?.id || '').trim();
           const funcEmail = String(func?.email || '').trim().toLowerCase();
           const funcNome = String(func?.nome || '').trim();
@@ -6344,6 +6430,287 @@ REGRAS ESTRITAS (INVIOLÁVEIS):
         success: true,
         origem: 'fallback',
         mensagem: fallback
+      });
+    }
+  });
+
+  // POST: Leitura e resumo automático de PDF(s) de Apoio Presencial via Gemini 4 Hydrogen
+  app.post('/api/ai/resumir-apoio-presencial', async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({
+          error: 'Autenticação obrigatória para analisar PDFs de Apoio Presencial.'
+        });
+      }
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: `Acesso negado: Perfil "${realUser.realRole}" não tem permissão para importar Apoio Presencial no módulo Professores.`
+        });
+      }
+
+      const ai = getSharedGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'Chave da API Gemini não configurada no servidor (GEMINI_API_KEY).'
+        });
+      }
+
+      const bodyFiles = Array.isArray(req.body?.files) && req.body.files.length > 0
+        ? req.body.files
+        : (req.body?.fileBase64 ? [{ fileName: req.body.fileName || 'apoio_presencial.pdf', fileBase64: req.body.fileBase64 }] : []);
+
+      if (bodyFiles.length === 0) {
+        return res.status(400).json({ error: 'Envie ao menos um arquivo PDF de Apoio Presencial.' });
+      }
+
+      if (bodyFiles.length > 10) {
+        return res.status(400).json({ error: 'Envie no máximo 10 arquivos por requisição para análise.' });
+      }
+
+      let usuariosDb: any[] = [];
+      try {
+        usuariosDb = await getDocs('usuarios');
+      } catch (dbErr: any) {
+        console.warn('[API Apoio Presencial] Aviso ao carregar lista de usuários:', dbErr?.message);
+      }
+
+      const normalizarNomeBusca = (s: string) =>
+        String(s || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+          .replace(/[^A-Z0-9\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      const encontrarProfessorCorrespondente = (nomeExtraido: string) => {
+        const alvoNorm = normalizarNomeBusca(nomeExtraido);
+        if (!alvoNorm) return null;
+        const alvoSemEspacos = alvoNorm.replace(/\s+/g, '');
+        const stopWords = new Set(['DE', 'DA', 'DO', 'DOS', 'DAS', 'E']);
+        const tokensAlvo = alvoNorm.split(' ').filter(t => t.length > 1 && !stopWords.has(t));
+
+        let melhor: { user: any; score: number } | null = null;
+        for (const u of usuariosDb) {
+          const uNorm = normalizarNomeBusca(u?.nome || '');
+          if (!uNorm) continue;
+          const uSemEspacos = uNorm.replace(/\s+/g, '');
+
+          if (uNorm === alvoNorm || uSemEspacos === alvoSemEspacos) {
+            return u;
+          }
+          if (uSemEspacos.includes(alvoSemEspacos) || alvoSemEspacos.includes(uSemEspacos)) {
+            if (!melhor || 0.95 > melhor.score) {
+              melhor = { user: u, score: 0.95 };
+            }
+            continue;
+          }
+
+          const tokensUser = uNorm.split(' ').filter(t => t.length > 1 && !stopWords.has(t));
+          if (tokensAlvo.length === 0 || tokensUser.length === 0) continue;
+          const inter = tokensAlvo.filter(t => tokensUser.some(tu => tu === t || uSemEspacos.includes(t)));
+          const ratio = inter.length / Math.max(tokensAlvo.length, tokensUser.length);
+          const primeiroBate = tokensAlvo[0] === tokensUser[0] || uSemEspacos.startsWith(tokensAlvo[0]);
+          const ultimoBate = tokensAlvo[tokensAlvo.length - 1] === tokensUser[tokensUser.length - 1];
+          const score = ratio + (primeiroBate ? 0.15 : 0) + (ultimoBate ? 0.15 : 0);
+
+          if (score >= 0.65 && (!melhor || score > melhor.score)) {
+            melhor = { user: u, score };
+          }
+        }
+        return melhor ? melhor.user : null;
+      };
+
+      const extractPdfTextSafe = async (buffer: Buffer): Promise<string> => {
+        try {
+          return await extractPdfTextFromBuffer(buffer);
+        } catch (pdfErr: any) {
+          console.warn('[API Apoio Presencial] Extração textual fallback:', pdfErr?.message);
+          return '';
+        }
+      };
+
+      const normalizarDataIso = (rawIso: string, rawBr: string): { iso: string; br: string } => {
+        const sIso = String(rawIso || '').trim();
+        const sBr = String(rawBr || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(sIso)) {
+          const [y, m, d] = sIso.split('-');
+          return { iso: sIso, br: /^\d{2}\/\d{2}\/\d{4}$/.test(sBr) ? sBr : `${d}/${m}/${y}` };
+        }
+        const mBr = sBr.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        if (mBr) {
+          return { iso: `${mBr[3]}-${mBr[2]}-${mBr[1]}`, br: sBr };
+        }
+        const hoje = new Date().toISOString().split('T')[0];
+        const [y, m, d] = hoje.split('-');
+        return { iso: hoje, br: `${d}/${m}/${y}` };
+      };
+
+      const systemInstruction = `Você é um Coordenador Pedagógico da E.E. Clóvis de Lucca (Programa Ensino Integral - SEDUC/SP).
+Analise o PDF de "Apoio Presencial" (observação de aula e feedback formativo docente) e devolva um JSON estruturado estritamente fiel ao documento.
+
+REGRAS PARA O RESUMINHO ("resumo"):
+1. Escreva em português claro, profissional e direto (texto simples, sem Markdown como **, *, # ou listas com marcadores).
+2. Em 1 a 2 parágrafos curtos (cerca de 350 a 700 caracteres no total), sintetize: o que foi observado sobre o objetivo da aula, uso/adaptação de recursos pedagógicos, estratégias de verificação da aprendizagem, engajamento/gestão da turma e os principais aspectos positivos observados.
+3. Não invente dados ausentes no PDF. Se algum campo do cabeçalho estiver em branco ou com "-", retorne string vazia "".
+4. Em "pontosAtencaoECombinados", sintetize de forma objetiva os "Pontos de Atenção para a Qualificação da Prática Docente" e os "Combinados para as próximas semanas" para registro no Dossiê do Professor.
+5. Converta datas brasileiras DD/MM/AAAA para ISO AAAA-MM-DD em "dataApoio", "dataFeedback" e "dataConclusaoCiclo".`;
+
+      const processarArquivoPdf = async (item: { fileName?: string; fileBase64?: string }) => {
+        const fileName = String(item?.fileName || 'apoio_presencial.pdf').trim();
+        const rawB64 = String(item?.fileBase64 || '').trim();
+        const cleanBase64 = rawB64.replace(/^data:application\/pdf;base64,/i, '').replace(/\s+/g, '');
+
+        if (!cleanBase64) {
+          throw new Error(`Arquivo "${fileName}" sem conteúdo PDF válido.`);
+        }
+
+        const buffer = Buffer.from(cleanBase64, 'base64');
+        if (buffer.length < 100 || buffer.length > 14 * 1024 * 1024) {
+          throw new Error(`Arquivo "${fileName}" possui tamanho inválido (${buffer.length} bytes).`);
+        }
+        if (buffer.subarray(0, 4).toString('latin1') !== '%PDF') {
+          throw new Error(`O arquivo "${fileName}" não é um PDF válido.`);
+        }
+
+        const extractedText = await extractPdfTextSafe(buffer);
+        const userTextPart = extractedText.trim()
+          ? `Extraia os metadados e gere o resuminho fiel deste documento de Apoio Presencial (arquivo: ${fileName}).\n\nTexto extraído auxiliar:\n${extractedText.slice(0, 12000)}`
+          : `Analise o documento PDF anexo de Apoio Presencial (arquivo: ${fileName}), extraia os metadados e gere o resuminho fiel.`;
+
+        let aiResponse: any = null;
+        let lastErr: any = null;
+        for (let tentativa = 1; tentativa <= 2; tentativa++) {
+          try {
+            aiResponse = await withGeminiTimeout(
+              ai.models.generateContent({
+                model: 'gemini-4-hydrogen',
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { inlineData: { mimeType: 'application/pdf', data: cleanBase64 } },
+                      { text: userTextPart }
+                    ]
+                  }
+                ],
+                config: {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                  responseMimeType: 'application/json',
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                      nomeDocente: { type: Type.STRING, description: 'Nome completo do docente observado.' },
+                      componenteCurricular: { type: Type.STRING, description: 'Disciplina ou componente curricular.' },
+                      turma: { type: Type.STRING, description: 'Turma observada.' },
+                      nomeGestor: { type: Type.STRING, description: 'Nome do gestor que realizou o apoio.' },
+                      cargoGestor: { type: Type.STRING, description: 'Cargo do gestor, se informado.' },
+                      dataApoio: { type: Type.STRING, description: 'Data do apoio no formato YYYY-MM-DD.' },
+                      dataApoioBR: { type: Type.STRING, description: 'Data do apoio no formato DD/MM/YYYY.' },
+                      dataFeedback: { type: Type.STRING, description: 'Data do feedback no formato YYYY-MM-DD, ou vazio.' },
+                      dataConclusaoCiclo: { type: Type.STRING, description: 'Data de conclusão do ciclo no formato YYYY-MM-DD, ou vazio.' },
+                      tituloSugerido: { type: Type.STRING, description: 'Título objetivo para o registro no Dossiê do Professor.' },
+                      resumo: { type: Type.STRING, description: 'Resuminho claro e objetivo da aula observada e aspectos positivos.' },
+                      pontosAtencaoECombinados: { type: Type.STRING, description: 'Síntese dos pontos de atenção e combinados para as próximas semanas.' }
+                    },
+                    required: ['nomeDocente', 'componenteCurricular', 'turma', 'dataApoio', 'tituloSugerido', 'resumo']
+                  }
+                }
+              }),
+              45000,
+              'gemini-4-hydrogen'
+            );
+            lastErr = null;
+            break;
+          } catch (err: any) {
+            lastErr = err;
+            if (tentativa < 2 && isTransientGeminiError(err)) {
+              await new Promise(r => setTimeout(r, 900));
+              continue;
+            }
+            throw err;
+          }
+        }
+
+        if (lastErr || !aiResponse) {
+          throw lastErr || new Error('Resposta vazia do serviço de IA.');
+        }
+
+        const rawJson = String(aiResponse.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+        const parsed = JSON.parse(rawJson || '{}');
+        const datas = normalizarDataIso(parsed.dataApoio, parsed.dataApoioBR);
+        const nomeDocente = String(parsed.nomeDocente || '').trim();
+        const componenteCurricular = String(parsed.componenteCurricular || '').trim();
+        const turma = String(parsed.turma || '').trim();
+        const nomeGestor = String(parsed.nomeGestor || '').trim();
+        const cargoGestor = String(parsed.cargoGestor || '').replace(/^-$|^\s*$/g, '').trim();
+        const matchedProf = nomeDocente ? encontrarProfessorCorrespondente(nomeDocente) : null;
+
+        const tituloPadrao = [
+          `Apoio Presencial (${datas.br})`,
+          componenteCurricular || null,
+          turma ? `(${turma})` : null
+        ].filter(Boolean).join(' — ');
+
+        return {
+          fileName,
+          nomeDocente,
+          componenteCurricular,
+          turma,
+          nomeGestor,
+          cargoGestor,
+          dataApoio: datas.iso,
+          dataApoioBR: datas.br,
+          dataFeedback: String(parsed.dataFeedback || '').trim(),
+          dataConclusaoCiclo: String(parsed.dataConclusaoCiclo || '').trim(),
+          tituloSugerido: String(parsed.tituloSugerido || '').trim() || tituloPadrao,
+          resumo: String(parsed.resumo || '').trim(),
+          pontosAtencaoECombinados: String(parsed.pontosAtencaoECombinados || '').trim(),
+          professorSugeridoId: matchedProf ? String(matchedProf.id || matchedProf.email || '') : '',
+          professorSugeridoNome: matchedProf ? String(matchedProf.nome || '') : ''
+        };
+      };
+
+      if (!Array.isArray(req.body?.files)) {
+        const item = await processarArquivoPdf(bodyFiles[0]);
+        return res.json({ success: true, item });
+      }
+
+      const items = [];
+      for (const f of bodyFiles) {
+        try {
+          const parsedItem = await processarArquivoPdf(f);
+          items.push({ success: true, ...parsedItem });
+        } catch (fileErr: any) {
+          items.push({
+            success: false,
+            fileName: String(f?.fileName || 'arquivo.pdf'),
+            error: fileErr?.message || 'Falha ao processar PDF'
+          });
+        }
+      }
+
+      return res.json({ success: true, items });
+    } catch (err: any) {
+      console.error('[API Apoio Presencial IA] Erro:', err?.message || err);
+      const status = Number(err?.status || 0);
+      if (status === 403 || status === 400) {
+        return res.status(status).json({
+          error: 'Não foi possível validar a chamada da API Gemini. Verifique a chave configurada em Settings > Secrets.',
+          details: err?.message
+        });
+      }
+      if (status === 429) {
+        return res.status(429).json({
+          error: 'Limite de requisições da IA atingido temporariamente. Aguarde alguns segundos e tente novamente.',
+          details: err?.message
+        });
+      }
+      return res.status(500).json({
+        error: err?.message || 'Erro interno ao resumir o PDF de Apoio Presencial.',
+        details: err?.message
       });
     }
   });

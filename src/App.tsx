@@ -109,8 +109,10 @@ export default function App() {
   const isAuthorizedSubstituicaoPEI = !isProfessorComum;
   const isAuthorizedPresencaDiaria = !isProfessorComum;
   const isAuthorizedGeradorAtas = !isProfessorComum && (
-    ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG'].includes(roleNorm) ||
-    roleNorm.includes('VICE')
+    ['DIRETOR', 'SENIOR_GOE', 'GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC'].includes(roleNorm) ||
+    roleNorm.includes('VICE') ||
+    roleNorm.includes('GOE') ||
+    roleNorm.includes('PAAC')
   );
   const isAuthorizedConselhoEspecial = !isProfessorComum && (
     ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG'].includes(roleNorm) ||
@@ -206,7 +208,7 @@ export default function App() {
         ) : (
           <div className="p-8 text-center text-rose-700 font-bold bg-white rounded-2xl border border-rose-200 m-4 shadow-xs">
             <i className="fa-solid fa-lock text-2xl mb-2 block"></i>
-            Acesso Restrito: O Gerador de Atas é exclusivo para Direção, Vice-Direção e CGPG.
+            Acesso Restrito: O Gerador de Atas é exclusivo para Direção, Vice-Direção, CGPG, PAAC e GOE.
           </div>
         );
       case 'conselho-especial':

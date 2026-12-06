@@ -293,69 +293,62 @@ export default function ConselhoAtaEditor({
   // Preenche uma estrutura inicial fiel aos números reais da turma para acelerar a redação da ata
   const preencherBaseAutomatica = () => {
     const ativos = alunos.filter(a => a.isAtivo);
+    const isFinal = metadata.bimestreKey === 'FINAL';
     const reprovFaltas = ativos.filter(a => a.reprovandoPorFaltasGlobal);
     const crit4 = ativos.filter(a => a.criticoNotas4Mais);
-    const aeeLista = ativos.filter(a => a.isAEE);
-    const discLista = ativos.filter(a => a.possuiOcorrenciaDisciplinar);
-    const discCriticos = ativos.filter(a => a.alertaDisciplinar);
+    const comVermelha = ativos.filter(a => a.comNotaVermelhaBimestre);
+    const pauta = ativos.filter(a => a.precisaConversaConselho);
     const baLista = ativos.filter(a => a.possuiBuscaAtiva);
-    const baCT = ativos.filter(a => a.statusBuscaAtiva === 'CONSELHO_TUTELAR');
-    const baSemRetorno = ativos.filter(a => a.statusBuscaAtiva === 'AGUARDANDO_RETORNO');
     const faltandoBa = ativos.filter(a => a.faltandoBuscaAtivaCritica);
     const deliberados = ativos.filter(a => a.deliberacao.status !== 'PENDENTE');
 
-    const abertura = `A sessão iniciou com a leitura dos indicadores oficiais do Mapão da turma ${metadata.turmaNormalizada} (${stats.totalAtivos} estudantes ativos e ${stats.totalTransferidos} transferidos/inativos), registrando frequência média global anual de ${stats.mediaFreqAnual ?? '—'}% e média geral de notas em ${stats.mediaNotasTurma !== null ? stats.mediaNotasTurma.toFixed(1) : '—'}, bem como o levantamento de ocorrências disciplinares (${stats.totalOcorrenciasDisciplinaresTurma} registro(s) envolvendo ${stats.casosDisciplinaresCount} estudante(s)) e acompanhamentos de Busca Ativa (${stats.casosBuscaAtivaCount} estudante(s)).`;
+    const criterioPautaTexto = isFinal
+      ? `Critério de discussão do Conselho Final (Retenção ou Aprovação): estudantes com 4 ou mais notas vermelhas (${crit4.length}) ou menos de 75% de presença anual no mapão (${reprovFaltas.length}), totalizando ${pauta.length} caso(s) em pauta.`
+      : `Critério de discussão do Conselho Bimestral: estudantes com nota vermelha no bimestre (${comVermelha.length}) ou estourados em faltas no mapão global anual <75% (${reprovFaltas.length}), totalizando ${pauta.length} caso(s) em pauta.`;
+
+    const abertura = `A sessão iniciou com a leitura dos indicadores oficiais do Mapão da turma ${metadata.turmaNormalizada} (${stats.totalAtivos} estudantes ativos e ${stats.totalTransferidos} transferidos/inativos), registrando frequência média global anual de ${stats.mediaFreqAnual ?? '—'}% e média geral de notas em ${stats.mediaNotasTurma !== null ? stats.mediaNotasTurma.toFixed(1) : '—'}. ${criterioPautaTexto}`;
 
     const partesFalado: string[] = [];
     if (reprovFaltas.length > 0) {
       partesFalado.push(
-        `Foram analisados individualmente os ${reprovFaltas.length} estudante(s) abaixo do mínimo legal de 75% na frequência global anual (${reprovFaltas.map(a => `${a.nome} (${a.freqAnualStr})`).slice(0, 6).join(', ')}${reprovFaltas.length > 6 ? ' e outros' : ''}), verificando justificativas familiares, atestados e necessidade de compensação de ausências.`
+        `Foram analisados os ${reprovFaltas.length} estudante(s) estourado(s) em faltas no mapão global anual (< 75% de presença): ${reprovFaltas.map(a => `${a.nome} (${a.freqAnualStr})`).slice(0, 8).join(', ')}${reprovFaltas.length > 8 ? ' e outros' : ''}, verificando justificativas familiares, atestados e necessidade de compensação de ausências.${isFinal ? ' Casos avaliados para deliberação de retenção ou aprovação.' : ''}`
       );
     }
-    if (crit4.length > 0) {
-      partesFalado.push(
-        `Os docentes comentaram o desempenho dos ${crit4.length} estudante(s) com 4 ou mais notas abaixo de 5,0 (${crit4.map(a => `${a.nome} (${a.qtdNotasVermelhas} verm.)`).slice(0, 6).join(', ')}${crit4.length > 6 ? ' e outros' : ''}), apontando dificuldades de engajamento, entrega de atividades e pontualidade.`
-      );
-    }
-    if (aeeLista.length > 0) {
-      partesFalado.push(
-        `Foi dedicada atenção especial aos ${aeeLista.length} estudante(s) público-alvo da Educação Especial (AEE): ${aeeLista.map(a => a.nome).join(', ')}, avaliando o alcance das adaptações curriculares e participação com o professor auxiliar/sala de recursos.`
-      );
-    }
-    if (discLista.length > 0) {
-      const focoDisc = discCriticos.length > 0 ? discCriticos : discLista;
-      partesFalado.push(
-        `No âmbito da convivência e questões disciplinares, foram considerados os registros do ano letivo (${stats.totalOcorrenciasDisciplinaresTurma} ocorrência(s)${stats.ocorrenciasGravesTurma > 0 ? `, sendo ${stats.ocorrenciasGravesTurma} grave/Conviva` : ''}), com destaque para: ${focoDisc.map(a => `${a.nome} (${a.totalOcorrenciasDisciplinares} ocorr.)`).slice(0, 6).join(', ')}${focoDisc.length > 6 ? ' e outros' : ''}.`
-      );
-    }
-    if (baLista.length > 0 || faltandoBa.length > 0) {
-      const detalhesBa: string[] = [];
-      if (baCT.length > 0) {
-        detalhesBa.push(`${baCT.length} encaminhado(s) ao Conselho Tutelar (${baCT.map(a => a.nome).slice(0, 4).join(', ')})`);
+    if (isFinal) {
+      if (crit4.length > 0) {
+        partesFalado.push(
+          `Em discussão de retenção ou aprovação, foram analisados os ${crit4.length} estudante(s) com 4 ou mais notas vermelhas (< 5,0): ${crit4.map(a => `${a.nome} (${a.qtdNotasVermelhas} verm.)`).slice(0, 8).join(', ')}${crit4.length > 8 ? ' e outros' : ''}. Estudantes com menos de 4 notas vermelhas e frequência anual igual ou superior a 75% seguem aprovados.`
+        );
       }
-      if (baSemRetorno.length > 0) {
-        detalhesBa.push(`${baSemRetorno.length} aguardando retorno da família`);
-      }
-      if (faltandoBa.length > 0) {
-        detalhesBa.push(`${faltandoBa.length} abaixo de 75% ainda sem registro formal de Busca Ativa (${faltandoBa.map(a => a.nome).slice(0, 4).join(', ')})`);
-      }
+    } else if (comVermelha.length > 0) {
+      const verm1a3Count = comVermelha.filter(a => a.alertaNotas1a3).length;
       partesFalado.push(
-        `Quanto à Busca Ativa, foram avaliados os acompanhamentos registrados para ${baLista.length} estudante(s)${detalhesBa.length > 0 ? `, destacando: ${detalhesBa.join('; ')}` : ''}.`
+        `No rendimento bimestral, foram discutidos os ${comVermelha.length} estudante(s) com nota vermelha (< 5,0) no bimestre (${crit4.length} com 4+ vermelhas e ${verm1a3Count} com 1 a 3 vermelhas): ${comVermelha.map(a => `${a.nome} (${a.qtdNotasVermelhas} verm.)`).slice(0, 8).join(', ')}${comVermelha.length > 8 ? ' e outros' : ''}.`
+      );
+    }
+    if (reprovFaltas.length > 0 && (baLista.length > 0 || faltandoBa.length > 0)) {
+      partesFalado.push(
+        `Como apoio informativo de Busca Ativa para os casos abaixo de 75% anual, constam ${baLista.length} estudante(s) com acompanhamento registrado e ${faltandoBa.length} abaixo de 75% ainda pendente(s) de registro formal.`
       );
     }
     if (partesFalado.length === 0) {
       partesFalado.push(
-        'O grupo docente apresentou diagnóstico positivo de convivência, frequência e avanço de aprendizagem da turma no período analisado, destacando pontos pontuais de apoio pedagógico.'
+        isFinal
+          ? 'Não houve estudantes enquadrados nos critérios de retenção no Conselho Final (4 ou mais notas vermelhas ou menos de 75% de presença anual), confirmando a aprovação regular da turma.'
+          : 'Não houve estudantes com nota vermelha no bimestre nem abaixo de 75% de presença anual no mapão global nesta turma.'
       );
     }
 
-    const pensado =
-      'Como estratégias pedagógicas e de convivência pensadas pelo coletivo: (1) intensificar o acompanhamento pela Tutoria PEI, Busca Ativa e contato imediato com os responsáveis dos casos em alerta; (2) aplicar roteiros de compensação de ausências (AC) e recuperação contínua/intensiva nas disciplinas com maior índice de retenção; (3) alinhar adaptações avaliativas e flexibilização de tempo/suporte visual para os estudantes AEE; (4) realizar mediação de conflitos, acompanhamento Conviva SP e assinatura de ciência pelos responsáveis nos casos disciplinares reincidentes.';
+    const pensado = isFinal
+      ? 'Deliberou-se a análise individual dos casos enquadrados em 4 ou mais notas vermelhas ou frequência anual inferior a 75%, definindo os encaminhamentos de aprovação pelo conselho ou retenção e a enturmação para o próximo ano letivo.'
+      : 'Como estratégias pedagógicas definidas pelo coletivo: (1) convocar responsáveis e intensificar Busca Ativa e compensação de ausências (AC) para estudantes abaixo de 75% no mapão global anual; (2) aplicar recuperação contínua/intensiva e acompanhamento pela Tutoria PEI para estudantes com notas vermelhas no bimestre.';
 
     const decisoes =
       deliberados.length > 0
-        ? `Foram registradas ${deliberados.length} deliberações individuais em pauta (${Array.from(new Set(deliberados.map(d => DELIBERACAO_LABELS[d.deliberacao.status]))).join('; ')}).${metadata.bimestreKey === 'FINAL' ? ` No Conselho Final, apurou-se até o momento: ${stats.aprovadosCount} aprovado(s), ${stats.aprovadosConselhoCount} aprovado(s) pelo Conselho e ${stats.reprovadosCount} retido(s), com respectiva definição de enturmação para ${metadata.anoLetivo + 1}.` : ''}`
-        : 'Ficou deliberado o encaminhamento dos casos críticos à busca ativa, convocação formal de responsáveis com assinatura de termo de ciência, acompanhamento disciplinar/Conviva quando aplicável e monitoramento semanal pela CGPG e Vice-Direção.';
+        ? `Foram registradas ${deliberados.length} deliberação(ões) individuais em pauta (${Array.from(new Set(deliberados.map(d => DELIBERACAO_LABELS[d.deliberacao.status]))).join('; ')}).${isFinal ? ` No Conselho Final, apurou-se até o momento: ${stats.aprovadosCount} aprovado(s), ${stats.aprovadosConselhoCount} aprovado(s) pelo Conselho e ${stats.reprovadosCount} retido(s), com respectiva definição de enturmação para ${metadata.anoLetivo + 1}.` : ''}`
+        : isFinal
+        ? 'Ficaram registradas as definições de aprovação regular, aprovação pelo conselho ou retenção dos casos avaliados em pauta e a respectiva enturmação para o ano seguinte.'
+        : 'Ficou deliberado o encaminhamento dos casos abaixo de 75% anual para Busca Ativa e compensação de ausências, bem como a convocação formal de responsáveis e acompanhamento de recuperação dos estudantes com notas vermelhas no bimestre.';
 
     setAta(prev => ({
       ...prev,
@@ -590,26 +583,30 @@ export default function ConselhoAtaEditor({
 
           <div>
             <label className="block text-xs font-semibold text-slate-900 mb-1">
-              II. O que foi Falado e Discutido no Conselho (fala dos docentes, gestão, alunos e AEE)
+              II. O que foi Falado e Discutido no Conselho (notas vermelhas e faltas globais)
             </label>
             <textarea
               rows={4}
               value={ata.oqueFoiFaladoDiscurso}
               onChange={e => setAta(prev => ({ ...prev, oqueFoiFaladoDiscurso: e.target.value }))}
-              placeholder="Registre os pontos levantados pelos professores sobre aprendizagem, comportamento, frequência, alunos críticos em faltas ou notas vermelhas e observações sobre estudantes AEE..."
+              placeholder={
+                metadata.bimestreKey === 'FINAL'
+                  ? 'Registre a discussão de retenção ou aprovação dos estudantes com 4 ou mais notas vermelhas ou menos de 75% de presença anual...'
+                  : 'Registre os apontamentos sobre os estudantes com nota vermelha no bimestre e sobre os casos estourados em faltas no mapão global (<75% anual)...'
+              }
               className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400 resize-y"
             />
           </div>
 
           <div>
             <label className="block text-xs font-semibold text-slate-900 mb-1">
-              III. O que foi Pensado e Proposto (ideias, estratégias pedagógicas, compensação de ausências e recuperação)
+              III. O que foi Pensado e Proposto (estratégias pedagógicas, compensação de ausências e recuperação)
             </label>
             <textarea
               rows={4}
               value={ata.oqueFoiPensadoEstrategias}
               onChange={e => setAta(prev => ({ ...prev, oqueFoiPensadoEstrategias: e.target.value }))}
-              placeholder="Registre as hipóteses, adaptações de atividades, intervenções da tutoria PEI, planos de compensação de faltas (AC), recuperação intensiva e apoios ao AEE pensados pelo grupo..."
+              placeholder="Registre as estratégias definidas pelo conselho para recuperação de notas vermelhas, compensação de faltas (AC) e acompanhamento familiar..."
               className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400 resize-y"
             />
           </div>
@@ -789,7 +786,7 @@ export default function ConselhoAtaEditor({
                 type="text"
                 value={novoProfDisc}
                 onChange={e => setNovoProfDisc(e.target.value)}
-                placeholder="Disciplina (ex: Matemática)"
+                placeholder="Disciplina / Componente Curricular"
                 className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
               />
               <button
@@ -895,7 +892,7 @@ export default function ConselhoAtaEditor({
                   type="text"
                   value={novoAlunoDet}
                   onChange={e => setNovoAlunoDet(e.target.value)}
-                  placeholder="Função (ex: Líder de Turma)"
+                  placeholder="Função / Representação"
                   className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
                 />
                 <button
@@ -972,7 +969,7 @@ export default function ConselhoAtaEditor({
                   type="text"
                   value={novoConvFunc}
                   onChange={e => setNovoConvFunc(e.target.value)}
-                  placeholder="Função (ex: Prof. AEE, Grêmio, Pais)"
+                  placeholder="Função ou vínculo"
                   className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
                 />
                 <button

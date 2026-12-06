@@ -14,7 +14,6 @@ import {
   Trash2,
   Download,
   RefreshCw,
-  BookOpen,
   CalendarClock,
   Eye,
   Save,
@@ -58,6 +57,7 @@ import { obterAnoLetivoVigente, sincronizarAnoLetivoComServidor } from '../modul
 
 type FiltroConselho =
   | 'PAUTA'
+  | 'COM_VERMELHA'
   | 'REPROVANDO_FALTAS'
   | 'NOTAS_4_MAIS'
   | 'AEE'
@@ -84,9 +84,6 @@ const BIMESTRES_OPCOES: Array<{ key: BimestreConselhoKey; label: string }> = [
   { key: '4B', label: '4º Bim' },
   { key: 'FINAL', label: 'Final' }
 ];
-
-const MODELO_MAPAO_URL =
-  '/assets/aistudio/MAPAO_CLOVIS_DE_LUCCA_PROFESSOR_6__ANO_A_INTEGRAL_7H_T1_ANUAL_CONSELHO_TERCEIRO_BIMESTRE_22112026_1928_edbc302c.pdf';
 
 function fileToBase64(file: File | Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -133,6 +130,7 @@ export default function ConselhoBimestreEspecial() {
   const [chaveTurmaSelecionada, setChaveTurmaSelecionada] = useState<string>('');
 
   const [filtroAtivo, setFiltroAtivo] = useState<FiltroConselho>('PAUTA');
+  const [filtroFinalModo, setFiltroFinalModo] = useState<'PAUTA_RETENCAO' | 'TODOS'>('PAUTA_RETENCAO');
   const [buscaAluno, setBuscaAluno] = useState('');
   const [ordenacao, setOrdenacao] = useState<OrdenacaoConselho>('criticidade');
   const [filtroDisciplinaVermelha, setFiltroDisciplinaVermelha] = useState<string>('TODAS');
@@ -302,10 +300,12 @@ export default function ConselhoBimestreEspecial() {
     }
   }, [turmasDoBimestre, chaveTurmaSelecionada]);
 
-  // Ao trocar para Conselho Final, abrir diretamente a sub-aba adequada se usuário preferir, ou manter estado
+  // Ao trocar para Conselho Final, ajusta sub-aba e filtros para foco em retenção/aprovação
   useEffect(() => {
     if (bimestreAtivo === 'FINAL') {
       setSubAbaTurma(prev => (prev === 'ATA' ? 'ATA' : 'RESULTADO_FINAL'));
+      setFiltroAtivo(prev => (prev === 'COM_VERMELHA' ? 'PAUTA' : prev));
+      setFiltroFinalModo('PAUTA_RETENCAO');
     } else if (subAbaTurma === 'RESULTADO_FINAL') {
       setSubAbaTurma('TRIAGEM');
     }
@@ -363,8 +363,9 @@ export default function ConselhoBimestreEspecial() {
 
   // Persistir Mapões parseados no MongoDB (e sincronizar boletim escolar em 'alunos')
   const persistirMapoesParsed = useCallback(
-    async (parsedList: MapaoConselhoParsed[]) => {
+    async (parsedList: MapaoConselhoParsed[], errosAnteriores: string[] = []) => {
       const salvos: ConselhoTurmaDoc[] = [];
+      const errosPersist: string[] = [...errosAnteriores];
       let ultimoBimestre: BimestreConselhoKey | null = null;
       let ultimaChave: string | null = null;
       let totalAlunosSync = 0;
@@ -373,26 +374,31 @@ export default function ConselhoBimestreEspecial() {
         const mp = parsedList[i];
         setProgressoUpload(`Salvando ${mp.metadata.turmaNormalizada} (${i + 1}/${parsedList.length})...`);
 
-        const res = await fetch('/api/conselho-especial/salvar-turma', {
-          method: 'POST',
-          headers: getAuthHeaders(),
-          body: JSON.stringify({
-            metadata: mp.metadata,
-            alunosRaw: mp.alunos,
-            sincronizarBoletimAlunos: true
-          })
-        });
+        try {
+          const res = await fetch('/api/conselho-especial/salvar-turma', {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({
+              metadata: mp.metadata,
+              alunosRaw: mp.alunos,
+              sincronizarBoletimAlunos: true
+            })
+          });
 
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `Falha ao salvar ${mp.metadata.turmaNormalizada}.`);
-        }
-        const data = await res.json();
-        if (data.turma) {
-          salvos.push(data.turma);
-          ultimoBimestre = mp.metadata.bimestreKey;
-          ultimaChave = data.turma.chaveTurmaBimestre;
-          totalAlunosSync += Number(data.alunosBoletimSincronizados || 0);
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            errosPersist.push(`${mp.metadata.turmaNormalizada}: ${err.error || `HTTP ${res.status}`}`);
+            continue;
+          }
+          const data = await res.json();
+          if (data.turma) {
+            salvos.push(data.turma);
+            ultimoBimestre = mp.metadata.bimestreKey;
+            ultimaChave = data.turma.chaveTurmaBimestre;
+            totalAlunosSync += Number(data.alunosBoletimSincronizados || 0);
+          }
+        } catch (saveErr: any) {
+          errosPersist.push(`${mp.metadata.turmaNormalizada}: ${saveErr?.message || 'falha de rede.'}`);
         }
       }
 
@@ -413,9 +419,15 @@ export default function ConselhoBimestreEspecial() {
         showFeedback(
           salvos.length === 1
             ? `Mapão de ${salvos[0].metadata.turmaNormalizada} importado e classificado${msgSync}.`
-            : `${salvos.length} mapões importados e classificados${msgSync}.`,
-          'success'
+            : `${salvos.length} mapões importados juntos e classificados${msgSync}.`,
+          errosPersist.length > 0 ? 'warning' : 'success'
         );
+      } else if (errosPersist.length > 0) {
+        throw new Error(errosPersist[0]);
+      }
+
+      if (errosPersist.length > 0 && salvos.length > 0) {
+        showFeedback(`Atenção em ${errosPersist.length} arquivo(s): ${errosPersist[0]}`, 'warning');
       }
     },
     [carregarBaseAlunos]
@@ -468,7 +480,7 @@ export default function ConselhoBimestreEspecial() {
         setSubAbaTurma('RESULTADO_FINAL');
         setMostrarPainelUpload(false);
         showFeedback(
-          `Conselho Final iniciado com ${salvos.length} turmas a partir do ${turmasBaseUltimoBimestre.bimKey}. Você já pode marcar Aprovados/Reprovados, Turma ${anoLetivo + 1} e gerar a Ata em PDF.`,
+          `Conselho Final iniciado com ${salvos.length} turmas a partir do ${turmasBaseUltimoBimestre.bimKey}.`,
           'success'
         );
       }
@@ -478,9 +490,9 @@ export default function ConselhoBimestreEspecial() {
       setProcessandoUpload(false);
       setProgressoUpload('');
     }
-  }, [turmasBaseUltimoBimestre, anoLetivo]);
+  }, [turmasBaseUltimoBimestre]);
 
-  // Processar arquivos selecionados ou arrastados (PDF e/ou Excel)
+  // Processar vários arquivos selecionados ou arrastados juntos (PDF e/ou Excel) com envio em lotes seguros
   const processarArquivosMapao = useCallback(
     async (fileList: FileList | File[]) => {
       const files = Array.from(fileList || []);
@@ -494,9 +506,11 @@ export default function ConselhoBimestreEspecial() {
         const parsedResults: MapaoConselhoParsed[] = [];
         const errosLocais: string[] = [];
 
-        for (const f of files) {
+        for (let idx = 0; idx < files.length; idx++) {
+          const f = files[idx];
           const lower = f.name.toLowerCase();
           if (lower.endsWith('.pdf')) {
+            setProgressoUpload(`Preparando PDF ${idx + 1}/${files.length} (${f.name})...`);
             const b64 = await fileToBase64(f);
             pdfPayload.push({ fileName: f.name, fileBase64: b64 });
           } else if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
@@ -520,21 +534,62 @@ export default function ConselhoBimestreEspecial() {
         }
 
         if (pdfPayload.length > 0) {
-          setProgressoUpload(`Extraindo notas, faltas e reposições (AC) de ${pdfPayload.length} PDF(s)...`);
-          const res = await fetch('/api/conselho-especial/parse-mapao', {
-            method: 'POST',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({ files: pdfPayload })
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            throw new Error(data.error || `Erro HTTP ${res.status} ao extrair PDF.`);
+          // Agrupa PDFs em lotes de no máximo ~4,5MB de base64 (ou 2 arquivos) para evitar estouro de payload ao subir toda a escola junta
+          const MAX_BATCH_CHARS = 4.5 * 1024 * 1024;
+          const MAX_BATCH_FILES = 2;
+          const batches: Array<Array<{ fileName: string; fileBase64: string }>> = [];
+          let currentBatch: Array<{ fileName: string; fileBase64: string }> = [];
+          let currentSize = 0;
+
+          for (const item of pdfPayload) {
+            const len = item.fileBase64.length;
+            if (
+              currentBatch.length > 0 &&
+              (currentBatch.length >= MAX_BATCH_FILES || currentSize + len > MAX_BATCH_CHARS)
+            ) {
+              batches.push(currentBatch);
+              currentBatch = [];
+              currentSize = 0;
+            }
+            currentBatch.push(item);
+            currentSize += len;
           }
-          if (Array.isArray(data.mapoes)) {
-            parsedResults.push(...data.mapoes);
+          if (currentBatch.length > 0) {
+            batches.push(currentBatch);
           }
-          if (Array.isArray(data.erros) && data.erros.length > 0) {
-            errosLocais.push(...data.erros);
+
+          for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+            const batch = batches[bIdx];
+            setProgressoUpload(
+              `Extraindo lote ${bIdx + 1}/${batches.length} (${batch.map(x => x.fileName).join(', ')})...`
+            );
+            try {
+              const res = await fetch('/api/conselho-especial/parse-mapao', {
+                method: 'POST',
+                headers: getAuthHeaders(),
+                body: JSON.stringify({ files: batch })
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                const msgErr = data.error || `Erro HTTP ${res.status}`;
+                if (Array.isArray(data.erros) && data.erros.length > 0) {
+                  errosLocais.push(...data.erros);
+                } else {
+                  errosLocais.push(`${batch.map(x => x.fileName).join(', ')}: ${msgErr}`);
+                }
+                continue;
+              }
+              if (Array.isArray(data.mapoes)) {
+                parsedResults.push(...data.mapoes);
+              }
+              if (Array.isArray(data.erros) && data.erros.length > 0) {
+                errosLocais.push(...data.erros);
+              }
+            } catch (batchErr: any) {
+              errosLocais.push(
+                `${batch.map(x => x.fileName).join(', ')}: ${batchErr?.message || 'falha ao enviar lote.'}`
+              );
+            }
           }
         }
 
@@ -542,13 +597,9 @@ export default function ConselhoBimestreEspecial() {
           throw new Error(errosLocais[0] || 'Nenhum Mapão válido encontrado nos arquivos enviados.');
         }
 
-        await persistirMapoesParsed(parsedResults);
-
-        if (errosLocais.length > 0) {
-          showFeedback(`Importação parcial: ${errosLocais[0]}`, 'warning');
-        }
+        await persistirMapoesParsed(parsedResults, errosLocais);
       } catch (err: any) {
-        showFeedback(err?.message || 'Erro ao processar Mapão.', 'error');
+        showFeedback(err?.message || 'Erro ao processar Mapões.', 'error');
       } finally {
         setProcessandoUpload(false);
         setProgressoUpload('');
@@ -557,37 +608,6 @@ export default function ConselhoBimestreEspecial() {
     },
     [persistirMapoesParsed]
   );
-
-  // Carregar o Mapão real do 6º Ano A (3º Bimestre) enviado como modelo
-  const carregarMapaoModelo = useCallback(async () => {
-    setProcessandoUpload(true);
-    setProgressoUpload('Carregando Mapão oficial modelo (6º Ano A · 3º Bimestre)...');
-    try {
-      const resp = await fetch(MODELO_MAPAO_URL);
-      if (!resp.ok) throw new Error('Arquivo modelo não localizado.');
-      const blob = await resp.blob();
-      const b64 = await fileToBase64(blob);
-
-      const parseRes = await fetch('/api/conselho-especial/parse-mapao', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          files: [{ fileName: 'MAPAO_6_ANO_A_3_BIMESTRE_2026.pdf', fileBase64: b64 }]
-        })
-      });
-      const parseData = await parseRes.json().catch(() => ({}));
-      if (!parseRes.ok || !Array.isArray(parseData.mapoes) || parseData.mapoes.length === 0) {
-        throw new Error(parseData.error || 'Falha ao processar o Mapão modelo.');
-      }
-
-      await persistirMapoesParsed(parseData.mapoes);
-    } catch (err: any) {
-      showFeedback(err?.message || 'Erro ao carregar o Mapão modelo.', 'error');
-    } finally {
-      setProcessandoUpload(false);
-      setProgressoUpload('');
-    }
-  }, [persistirMapoesParsed]);
 
   // Atualizar deliberação, resultado final, turma seguinte ou AEE de um estudante (com upsert para turmas vindas dos Boletins)
   const salvarDeliberacaoAluno = useCallback(
@@ -683,7 +703,7 @@ export default function ConselhoBimestreEspecial() {
 
   // Salvar lote de deliberações/resultados finais e turma do ano seguinte
   const salvarDeliberacoesLote = useCallback(
-    async (modo: 'PREENCHER_INTELIGENTE' | 'APROVAR_TODOS_ATIVOS') => {
+    async (modo: 'PREENCHER_INTELIGENTE' | 'APROVAR_REGULARES') => {
       if (!turmaAtualObj) return;
       const docAlvo = turmaAtualObj.doc;
       const updates: Record<string, Partial<DeliberacaoAlunoConselho>> = {};
@@ -696,12 +716,14 @@ export default function ConselhoBimestreEspecial() {
           };
           return;
         }
-        if (modo === 'APROVAR_TODOS_ATIVOS') {
-          const sug = sugerirTurmasAnoSeguinte(docAlvo.metadata.turmaNormalizada, 'APROVADO');
-          updates[a.chaveAluno] = {
-            resultadoFinal: 'APROVADO',
-            turmaAnoSeguinte: sug.sugestaoPrincipal
-          };
+        if (modo === 'APROVAR_REGULARES') {
+          if (!a.precisaConversaConselho) {
+            const sug = sugerirTurmasAnoSeguinte(docAlvo.metadata.turmaNormalizada, 'APROVADO');
+            updates[a.chaveAluno] = {
+              resultadoFinal: 'APROVADO',
+              turmaAnoSeguinte: sug.sugestaoPrincipal
+            };
+          }
           return;
         }
         // PREENCHER_INTELIGENTE: não sobrescreve quem já foi definido manualmente (diferente de PENDENTE)
@@ -732,18 +754,11 @@ export default function ConselhoBimestreEspecial() {
             resultadoFinal: 'REPROVADO_NOTA',
             turmaAnoSeguinte: sug.sugestaoPrincipal
           };
-        } else {
-          // Foco AEE ou 1-3 vermelhas -> sugere turma seguinte mas deixa PENDENTE para decisão do conselho
-          const sug = sugerirTurmasAnoSeguinte(docAlvo.metadata.turmaNormalizada, 'PENDENTE');
-          updates[a.chaveAluno] = {
-            resultadoFinal: 'PENDENTE',
-            turmaAnoSeguinte: a.deliberacao.turmaAnoSeguinte || sug.sugestaoPrincipal
-          };
         }
       });
 
       if (Object.keys(updates).length === 0) {
-        showFeedback('Todos os estudantes desta turma já possuem resultado final definido.', 'info');
+        showFeedback('Nenhum estudante elegível para atualização automática neste filtro.', 'info');
         return;
       }
 
@@ -779,9 +794,9 @@ export default function ConselhoBimestreEspecial() {
           carregarBaseAlunos(true);
         }
         showFeedback(
-          modo === 'APROVAR_TODOS_ATIVOS'
-            ? 'Todos os estudantes ativos marcados como Aprovados para a próxima turma e sincronizados com o Dossiê.'
-            : 'Sugestões inteligentes aplicadas e sincronizadas com o Dossiê.',
+          modo === 'APROVAR_REGULARES'
+            ? 'Estudantes regulares (<4 vermelhas e >=75% anual) aprovados para a próxima turma.'
+            : 'Sugestões aplicadas conforme critério do Conselho Final (4+ vermelhas ou <75% anual).',
           'success'
         );
       } catch (err: any) {
@@ -971,6 +986,9 @@ export default function ConselhoBimestreEspecial() {
       case 'PAUTA':
         list = list.filter(a => a.isAtivo && a.precisaConversaConselho);
         break;
+      case 'COM_VERMELHA':
+        list = list.filter(a => a.isAtivo && a.comNotaVermelhaBimestre);
+        break;
       case 'REPROVANDO_FALTAS':
         list = list.filter(a => a.isAtivo && a.reprovandoPorFaltasGlobal);
         break;
@@ -1057,6 +1075,7 @@ export default function ConselhoBimestreEspecial() {
         acc.turmas += 1;
         acc.ativos += item.stats.totalAtivos;
         acc.reprovandoFaltas += item.stats.reprovandoFaltasCount;
+        acc.comNotaVermelha += item.stats.comNotaVermelhaBimestreCount;
         acc.criticos4Mais += item.stats.criticosNotas4MaisCount;
         acc.casosAEE += item.stats.casosAEECount;
         acc.casosDisciplinares += item.stats.casosDisciplinaresCount;
@@ -1070,6 +1089,7 @@ export default function ConselhoBimestreEspecial() {
         turmas: 0,
         ativos: 0,
         reprovandoFaltas: 0,
+        comNotaVermelha: 0,
         criticos4Mais: 0,
         casosAEE: 0,
         casosDisciplinares: 0,
@@ -1273,7 +1293,7 @@ export default function ConselhoBimestreEspecial() {
               className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Subir Mapão</span>
+              <span>Subir Mapões (Juntos)</span>
             </button>
           </div>
         </div>
@@ -1314,17 +1334,18 @@ export default function ConselhoBimestreEspecial() {
             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
               <div className="space-y-1.5 max-w-2xl">
                 <h2 className="text-base font-bold text-slate-900">
-                  Importar Mapão Oficial da SED (PDF ou Excel)
+                  Subir Mapões Juntos da SED (PDF ou Excel — Todas as Turmas)
                 </h2>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Envie um ou vários arquivos do Mapão ("Registro e Controle do Rendimento Escolar") de uma só vez.
-                  O sistema lê notas, faltas, ausências compensadas (AC), frequência do bimestre e frequência global anual,
-                  cruza automaticamente com o cadastro de AEE e separa os casos críticos para o Conselho.
+                  Selecione ou arraste todos os arquivos do Mapão ("Registro e Controle do Rendimento Escolar") de uma só vez.
+                  {bimestreAtivo === 'FINAL'
+                    ? ' No Conselho Final, a pauta separa apenas estudantes com 4+ notas vermelhas ou abaixo de 75% de presença anual para discussão de retenção ou aprovação.'
+                    : ' No Conselho de Bimestre, a pauta separa apenas estudantes com nota vermelha no bimestre ou estourados em faltas no mapão global (ano todo < 75%).'}
                 </p>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-slate-500">
-                  <span>Aceita envio em lote (várias turmas)</span>
+                  <span>Envio conjunto em lotes automáticos (todas as turmas)</span>
                   <span aria-hidden="true">·</span>
-                  <span>Preserva pareceres já registrados ao reenviar a turma</span>
+                  <span>Preserva pareceres já registrados ao reenviar</span>
                   <span aria-hidden="true">·</span>
                   <span>Separa automaticamente alunos Transferidos</span>
                 </div>
@@ -1342,17 +1363,7 @@ export default function ConselhoBimestreEspecial() {
                   ) : (
                     <Upload className="w-4 h-4" />
                   )}
-                  <span>{processandoUpload ? progressoUpload || 'Processando...' : 'Selecionar PDF / Excel'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={processandoUpload}
-                  onClick={carregarMapaoModelo}
-                  className="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
-                >
-                  <BookOpen className="w-4 h-4" />
-                  <span>Carregar Modelo (6º Ano A · 3º Bim)</span>
+                  <span>{processandoUpload ? progressoUpload || 'Processando...' : 'Selecionar Todos os Mapões'}</span>
                 </button>
 
                 {bimestreAtivo === 'FINAL' &&
@@ -1366,7 +1377,7 @@ export default function ConselhoBimestreEspecial() {
                     >
                       <Award className="w-4 h-4 text-indigo-700" />
                       <span>
-                        Iniciar Final com Base no {turmasBaseUltimoBimestre.bimKey} ({turmasBaseUltimoBimestre.turmas.length} turmas)
+                        Usar Base Real do {turmasBaseUltimoBimestre.bimKey} ({turmasBaseUltimoBimestre.turmas.length} turmas)
                       </span>
                     </button>
                   )}
@@ -1427,23 +1438,21 @@ export default function ConselhoBimestreEspecial() {
                 </span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span className="font-mono tabular-nums text-rose-700">
-                  {resumoEscolaBimestre.reprovandoFaltas} reprovando faltas
+                  {resumoEscolaBimestre.reprovandoFaltas} estourados faltas (&lt;75%)
                 </span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="font-mono tabular-nums text-orange-700">
-                  {resumoEscolaBimestre.criticos4Mais} com 4+ vermelhas
-                </span>
+                {bimestreAtivo === 'FINAL' ? (
+                  <span className="font-mono tabular-nums text-orange-700">
+                    {resumoEscolaBimestre.criticos4Mais} com 4+ vermelhas
+                  </span>
+                ) : (
+                  <span className="font-mono tabular-nums text-orange-700">
+                    {resumoEscolaBimestre.comNotaVermelha} com nota vermelha
+                  </span>
+                )}
                 <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="font-mono tabular-nums text-indigo-700">
-                  {resumoEscolaBimestre.casosAEE} AEE
-                </span>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="font-mono tabular-nums text-purple-700">
-                  {resumoEscolaBimestre.casosDisciplinares} disciplinar
-                </span>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="font-mono tabular-nums text-teal-700">
-                  {resumoEscolaBimestre.casosBuscaAtiva} busca ativa
+                <span className="font-mono tabular-nums text-slate-900 font-bold">
+                  {resumoEscolaBimestre.pautaTotal} em pauta
                 </span>
               </div>
 
@@ -1473,7 +1482,7 @@ export default function ConselhoBimestreEspecial() {
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 {turmasClassificadas.map(({ doc, stats }) => {
                   const selected = turmaAtualObj?.doc.chaveTurmaBimestre === doc.chaveTurmaBimestre;
-                  const temCritico = stats.reprovandoFaltasCount > 0 || stats.criticosNotas4MaisCount > 0;
+                  const temCritico = stats.pautaConselhoCount > 0;
                   return (
                     <button
                       key={doc.chaveTurmaBimestre}
@@ -1502,15 +1511,13 @@ export default function ConselhoBimestreEspecial() {
                       >
                         <span>{stats.reprovandoFaltasCount} falt.</span>
                         <span aria-hidden="true">·</span>
-                        <span>{stats.criticosNotas4MaisCount} 4+v</span>
+                        <span>
+                          {bimestreAtivo === 'FINAL'
+                            ? `${stats.criticosNotas4MaisCount} 4+v`
+                            : `${stats.comNotaVermelhaBimestreCount} verm.`}
+                        </span>
                         <span aria-hidden="true">·</span>
-                        <span>{stats.casosAEECount} AEE</span>
-                        {(stats.casosDisciplinaresCount > 0 || stats.casosBuscaAtivaCount > 0) && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{stats.casosDisciplinaresCount}D/{stats.casosBuscaAtivaCount}BA</span>
-                          </>
-                        )}
+                        <span>{stats.pautaConselhoCount} pauta</span>
                       </div>
                     </button>
                   );
@@ -1531,7 +1538,9 @@ export default function ConselhoBimestreEspecial() {
                   Panorama Geral da Escola — {BIMESTRES_OPCOES.find(b => b.key === bimestreAtivo)?.label} ({anoLetivo})
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Clique em qualquer turma para abrir a pauta detalhada de estudantes e registrar deliberações.
+                  {bimestreAtivo === 'FINAL'
+                    ? 'Conselho Final (Retenção ou Aprovação): apenas estudantes com 4+ notas vermelhas ou <75% de presença anual.'
+                    : 'Conselho de Classe: apenas estudantes com nota vermelha no bimestre ou <75% de presença global anual.'}
                 </p>
               </div>
               <div className="text-xs font-mono tabular-nums text-slate-600">
@@ -1545,11 +1554,11 @@ export default function ConselhoBimestreEspecial() {
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Turma</th>
                     <th className="py-3 px-3 text-right">Ativos</th>
-                    <th className="py-3 px-3 text-right">Reprov. Faltas (&lt;75%)</th>
-                    <th className="py-3 px-3 text-right">4+ Notas Vermelhas</th>
-                    <th className="py-3 px-3 text-right">Casos AEE</th>
-                    <th className="py-3 px-3 text-right">Disciplinar</th>
-                    <th className="py-3 px-3 text-right">Busca Ativa</th>
+                    <th className="py-3 px-3 text-right">Faltas (&lt;75% Anual)</th>
+                    <th className="py-3 px-3 text-right">
+                      {bimestreAtivo === 'FINAL' ? '4+ Notas Vermelhas' : 'Com Nota Vermelha'}
+                    </th>
+                    <th className="py-3 px-3 text-right">4+ Vermelhas</th>
                     <th className="py-3 px-3 text-right">Pauta Conselho</th>
                     <th className="py-3 px-3 text-right">Freq. Anual Média</th>
                     <th className="py-3 px-3 text-right">Média Notas</th>
@@ -1581,34 +1590,24 @@ export default function ConselhoBimestreEspecial() {
                         </span>
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <span
+                          className={
+                            (bimestreAtivo === 'FINAL'
+                              ? stats.criticosNotas4MaisCount
+                              : stats.comNotaVermelhaBimestreCount) > 0
+                              ? 'font-bold text-orange-700'
+                              : 'text-slate-400'
+                          }
+                        >
+                          {bimestreAtivo === 'FINAL'
+                            ? stats.criticosNotas4MaisCount
+                            : stats.comNotaVermelhaBimestreCount}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
                         <span className={stats.criticosNotas4MaisCount > 0 ? 'font-bold text-orange-700' : 'text-slate-400'}>
                           {stats.criticosNotas4MaisCount}
                         </span>
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <span className={stats.casosAEECount > 0 ? 'font-bold text-indigo-700' : 'text-slate-400'}>
-                          {stats.casosAEECount}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <span className={stats.casosDisciplinaresCount > 0 ? 'font-bold text-purple-700' : 'text-slate-400'}>
-                          {stats.casosDisciplinaresCount}
-                        </span>
-                        {stats.ocorrenciasGravesTurma > 0 && (
-                          <span className="text-[11px] font-semibold text-rose-700 ml-1">
-                            ({stats.ocorrenciasGravesTurma}g)
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <span className={stats.casosBuscaAtivaCount > 0 ? 'font-bold text-teal-700' : 'text-slate-400'}>
-                          {stats.casosBuscaAtivaCount}
-                        </span>
-                        {stats.conselhoTutelarCount > 0 && (
-                          <span className="text-[11px] font-semibold text-rose-700 ml-1">
-                            ({stats.conselhoTutelarCount} CT)
-                          </span>
-                        )}
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
                         {stats.pautaConselhoCount}
@@ -1790,10 +1789,10 @@ export default function ConselhoBimestreEspecial() {
                 <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                   <div className="space-y-1">
                     <h3 className="text-base font-bold text-slate-900">
-                      Conselho Final — Deliberação de Promoção, Retenção e Turma {anoLetivo + 1}
+                      Conselho Final — Discussão de Retenção ou Aprovação e Turma {anoLetivo + 1}
                     </h3>
                     <p className="text-xs text-slate-600">
-                      Defina quem foi Aprovado, Aprovado pelo Conselho ou Reprovado e selecione a turma de destino no ano seguinte ({anoLetivo + 1}). Os dados entram automaticamente na Ata Oficial em PDF e no Excel.
+                      A discussão de retenção ou aprovação aplica-se exclusivamente a estudantes com 4 ou mais notas vermelhas ou menos de 75% de presença anual no mapão.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1804,16 +1803,16 @@ export default function ConselhoBimestreEspecial() {
                       className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>Sugerir Automaticamente (Pendentes)</span>
+                      <span>Sugerir pelos Critérios do Mapão</span>
                     </button>
                     <button
                       type="button"
                       disabled={salvandoLote}
-                      onClick={() => salvarDeliberacoesLote('APROVAR_TODOS_ATIVOS')}
+                      onClick={() => salvarDeliberacoesLote('APROVAR_REGULARES')}
                       className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Aprovar Todos os Ativos → Próxima Turma</span>
+                      <span>Aprovar Regulares (&lt;4 verm. e &ge;75%)</span>
                     </button>
                     <button
                       type="button"
@@ -1833,6 +1832,43 @@ export default function ConselhoBimestreEspecial() {
                       <span>Ir para Ata PDF</span>
                     </button>
                   </div>
+                </div>
+
+                {/* Alternador de Foco no Conselho Final: Apenas Casos de Retenção/Aprovação vs Todos da Turma */}
+                <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setFiltroFinalModo('PAUTA_RETENCAO')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                        filtroFinalModo === 'PAUTA_RETENCAO'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>Em Discussão: Retenção ou Aprovação (4+ verm. ou &lt;75%)</span>
+                      <span className="font-mono tabular-nums text-[11px] text-rose-700 font-bold">
+                        {turmaAtualObj.stats.pautaConselhoCount}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFiltroFinalModo('TODOS')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                        filtroFinalModo === 'TODOS'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>Todos da Turma e Enturmação {anoLetivo + 1}</span>
+                      <span className="font-mono tabular-nums text-[11px] text-slate-500">
+                        {turmaAtualObj.alunos.length}
+                      </span>
+                    </button>
+                  </div>
+                  <span className="text-xs text-slate-500">
+                    Regulares: &lt; 4 vermelhas e &ge; 75% de presença anual
+                  </span>
                 </div>
 
                 {/* Resumo Quantitativo do Conselho Final + Mapa de Destinos */}
@@ -1893,9 +1929,36 @@ export default function ConselhoBimestreEspecial() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 text-sm">
-                        {[...turmaAtualObj.alunos]
-                          .sort((a, b) => a.numChamada - b.numChamada)
-                          .map(aluno => {
+                        {(() => {
+                          const listaFinalExibida = [...turmaAtualObj.alunos]
+                            .filter(a => (filtroFinalModo === 'PAUTA_RETENCAO' ? a.isAtivo && a.precisaConversaConselho : true))
+                            .sort((a, b) =>
+                              filtroFinalModo === 'PAUTA_RETENCAO'
+                                ? b.scoreGravidade - a.scoreGravidade || a.numChamada - b.numChamada
+                                : a.numChamada - b.numChamada
+                            );
+
+                          if (listaFinalExibida.length === 0) {
+                            return (
+                              <tr>
+                                <td colSpan={8} className="p-8 text-center space-y-2">
+                                  <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />
+                                  <div className="text-sm font-bold text-slate-900">
+                                    Nenhum estudante com 4+ notas vermelhas ou menos de 75% de presença anual nesta turma.
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setFiltroFinalModo('TODOS')}
+                                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                                  >
+                                    Exibir todos os estudantes para enturmação
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return listaFinalExibida.map(aluno => {
                             const resFinal = aluno.isAtivo
                               ? aluno.deliberacao.resultadoFinal || 'PENDENTE'
                               : 'TRANSFERIDO_BAIXA';
@@ -1960,7 +2023,7 @@ export default function ConselhoBimestreEspecial() {
                                     )}
                                     {!aluno.isAtivo && <span>{aluno.situacao}</span>}
                                     {aluno.isAtivo && aluno.precisaConversaConselho && (
-                                      <span className="text-amber-800 font-medium">Caso em pauta</span>
+                                      <span className="text-rose-800 font-semibold">Discussão: Retenção ou Aprovação</span>
                                     )}
                                     {aluno.boletimHistorico.length > 0 && (
                                       <span className="font-mono">
@@ -2040,7 +2103,7 @@ export default function ConselhoBimestreEspecial() {
                                         <input
                                           type="text"
                                           value={customTurmasDraft[aluno.chaveAluno] ?? valorTurmaSeg}
-                                          placeholder={`Ex: ${sugestaoObj.sugestaoPrincipal}`}
+                                          placeholder={sugestaoObj.sugestaoPrincipal}
                                           onChange={e =>
                                             setCustomTurmasDraft(prev => ({
                                               ...prev,
@@ -2126,7 +2189,8 @@ export default function ConselhoBimestreEspecial() {
                                 </td>
                               </tr>
                             );
-                          })}
+                          });
+                        })()}
                       </tbody>
                     </table>
                   </div>
@@ -2153,7 +2217,7 @@ export default function ConselhoBimestreEspecial() {
               <>
             {/* 6 INDICADORES PRINCIPAIS DA TURMA (CLICÁVEIS PARA FILTRAR) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
-              {/* KPI 1: REPROVANDO POR FALTAS GLOBAL */}
+              {/* KPI 1: ESTOURADO EM FALTAS GLOBAL ANUAL (< 75%) */}
               <button
                 type="button"
                 onClick={() => setFiltroAtivo('REPROVANDO_FALTAS')}
@@ -2164,7 +2228,7 @@ export default function ConselhoBimestreEspecial() {
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-rose-700">
-                  <span>Reprov. Faltas</span>
+                  <span>Faltas (&lt;75% Anual)</span>
                   <CalendarClock className="w-4 h-4 shrink-0" />
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -2176,40 +2240,68 @@ export default function ConselhoBimestreEspecial() {
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-                  Global anual abaixo de 75%
+                  Estourado no mapão global (ano todo)
                 </p>
               </button>
 
-              {/* KPI 2: CRÍTICOS 4+ NOTAS VERMELHAS */}
-              <button
-                type="button"
-                onClick={() => setFiltroAtivo('NOTAS_4_MAIS')}
-                className={`text-left bg-white border rounded-xl p-3.5 transition-colors cursor-pointer ${
-                  filtroAtivo === 'NOTAS_4_MAIS'
-                    ? 'border-orange-600 ring-1 ring-orange-600'
-                    : 'border-slate-200 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-center justify-between text-xs font-semibold text-orange-700">
-                  <span>4+ Vermelhas</span>
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                </div>
-                <div className="mt-1.5 flex items-baseline gap-1.5">
-                  <span className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-                    {turmaAtualObj.stats.criticosNotas4MaisCount}
-                  </span>
-                  {turmaAtualObj.stats.duplosCriticosCount > 0 && (
-                    <span className="text-[11px] font-semibold text-rose-700 font-mono tabular-nums">
-                      ({turmaAtualObj.stats.duplosCriticosCount} duplo)
+              {/* KPI 2: NOTA VERMELHA NO BIMESTRE (1+) OU 4+ NO FINAL */}
+              {bimestreAtivo !== 'FINAL' ? (
+                <button
+                  type="button"
+                  onClick={() => setFiltroAtivo('COM_VERMELHA')}
+                  className={`text-left bg-white border rounded-xl p-3.5 transition-colors cursor-pointer ${
+                    filtroAtivo === 'COM_VERMELHA'
+                      ? 'border-orange-600 ring-1 ring-orange-600'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-semibold text-orange-700">
+                    <span>Nota Vermelha (1+)</span>
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-1.5">
+                    <span className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {turmaAtualObj.stats.comNotaVermelhaBimestreCount}
                     </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-                  4 ou mais notas &lt; 5,0
-                </p>
-              </button>
+                    <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+                      ({turmaAtualObj.stats.criticosNotas4MaisCount} c/ 4+)
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                    1 ou mais notas &lt; 5,0 no bimestre
+                  </p>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setFiltroAtivo('NOTAS_4_MAIS')}
+                  className={`text-left bg-white border rounded-xl p-3.5 transition-colors cursor-pointer ${
+                    filtroAtivo === 'NOTAS_4_MAIS'
+                      ? 'border-orange-600 ring-1 ring-orange-600'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-semibold text-orange-700">
+                    <span>4+ Vermelhas</span>
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-1.5">
+                    <span className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {turmaAtualObj.stats.criticosNotas4MaisCount}
+                    </span>
+                    {turmaAtualObj.stats.duplosCriticosCount > 0 && (
+                      <span className="text-[11px] font-semibold text-rose-700 font-mono tabular-nums">
+                        ({turmaAtualObj.stats.duplosCriticosCount} duplo)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                    Retenção/aprovação (4+ notas &lt; 5,0)
+                  </p>
+                </button>
+              )}
 
-              {/* KPI 3: FOCO AEE */}
+              {/* KPI 3: FOCO AEE (INFORMATIVO) */}
               <button
                 type="button"
                 onClick={() => setFiltroAtivo('AEE')}
@@ -2220,7 +2312,7 @@ export default function ConselhoBimestreEspecial() {
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-indigo-700">
-                  <span>Foco AEE</span>
+                  <span>AEE (Apoio)</span>
                   <Accessibility className="w-4 h-4 shrink-0" />
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -2228,7 +2320,7 @@ export default function ConselhoBimestreEspecial() {
                     {turmaAtualObj.stats.casosAEECount}
                   </span>
                   <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                    {turmaAtualObj.stats.casosAEEComAlertaCount} alerta
+                    informativo
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1 leading-snug">
@@ -2236,7 +2328,7 @@ export default function ConselhoBimestreEspecial() {
                 </p>
               </button>
 
-              {/* KPI 4: QUESTÕES DISCIPLINARES */}
+              {/* KPI 4: QUESTÕES DISCIPLINARES (INFORMATIVO) */}
               <button
                 type="button"
                 onClick={() => setFiltroAtivo('DISCIPLINAR')}
@@ -2261,11 +2353,11 @@ export default function ConselhoBimestreEspecial() {
                 <p className="text-[11px] text-slate-500 mt-1 leading-snug">
                   {turmaAtualObj.stats.ocorrenciasGravesTurma > 0
                     ? `${turmaAtualObj.stats.ocorrenciasGravesTurma} grave/Conviva no ano`
-                    : 'Ocorrências de convivência'}
+                    : 'Histórico informativo do ano'}
                 </p>
               </button>
 
-              {/* KPI 5: BUSCA ATIVA */}
+              {/* KPI 5: BUSCA ATIVA (INFORMATIVO) */}
               <button
                 type="button"
                 onClick={() => setFiltroAtivo('BUSCA_ATIVA')}
@@ -2302,7 +2394,7 @@ export default function ConselhoBimestreEspecial() {
                 </p>
               </button>
 
-              {/* KPI 6: PAUTA COMPLETA DO CONSELHO */}
+              {/* KPI 6: PAUTA DO CONSELHO */}
               <button
                 type="button"
                 onClick={() => setFiltroAtivo('PAUTA')}
@@ -2313,7 +2405,7 @@ export default function ConselhoBimestreEspecial() {
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
-                  <span>Pauta Conselho</span>
+                  <span>{bimestreAtivo === 'FINAL' ? 'Retenção / Aprovação' : 'Pauta Conselho'}</span>
                   <Users className="w-4 h-4 shrink-0" />
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -2325,7 +2417,9 @@ export default function ConselhoBimestreEspecial() {
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-                  Faltas, notas, AEE, disc. e BA
+                  {bimestreAtivo === 'FINAL'
+                    ? '4+ vermelhas ou <75% anual'
+                    : 'Nota vermelha ou <75% anual'}
                 </p>
               </button>
             </div>
@@ -2337,10 +2431,23 @@ export default function ConselhoBimestreEspecial() {
                 <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
                   {(
                     [
-                      { key: 'PAUTA', label: 'Pauta do Conselho', count: turmaAtualObj.stats.pautaConselhoCount },
-                      { key: 'REPROVANDO_FALTAS', label: 'Reprovando Faltas', count: turmaAtualObj.stats.reprovandoFaltasCount },
+                      {
+                        key: 'PAUTA',
+                        label: bimestreAtivo === 'FINAL' ? 'Retenção / Aprovação' : 'Pauta do Conselho',
+                        count: turmaAtualObj.stats.pautaConselhoCount
+                      },
+                      ...(bimestreAtivo !== 'FINAL'
+                        ? [
+                            {
+                              key: 'COM_VERMELHA' as FiltroConselho,
+                              label: 'Nota Vermelha (1+)',
+                              count: turmaAtualObj.stats.comNotaVermelhaBimestreCount
+                            }
+                          ]
+                        : []),
+                      { key: 'REPROVANDO_FALTAS', label: 'Faltas (<75% Anual)', count: turmaAtualObj.stats.reprovandoFaltasCount },
                       { key: 'NOTAS_4_MAIS', label: '4+ Vermelhas', count: turmaAtualObj.stats.criticosNotas4MaisCount },
-                      { key: 'AEE', label: 'Casos AEE', count: turmaAtualObj.stats.casosAEECount },
+                      { key: 'AEE', label: 'AEE', count: turmaAtualObj.stats.casosAEECount },
                       { key: 'DISCIPLINAR', label: 'Disciplinar', count: turmaAtualObj.stats.casosDisciplinaresCount },
                       {
                         key: 'BUSCA_ATIVA',
@@ -2505,39 +2612,33 @@ export default function ConselhoBimestreEspecial() {
                                 {aluno.duploCritico ? (
                                   <div className="text-xs font-bold text-rose-800 flex items-center gap-1.5">
                                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Crítico Duplo (Faltas + 4+ Verm.)</span>
+                                    <span>
+                                      Crítico Duplo (Faltas &lt;75% + 4+ Verm.)
+                                      {bimestreAtivo === 'FINAL' ? ' · Retenção/Aprovação' : ''}
+                                    </span>
                                   </div>
                                 ) : aluno.reprovandoPorFaltasGlobal ? (
                                   <div className="text-xs font-bold text-rose-700 flex items-center gap-1.5">
                                     <CalendarClock className="w-3.5 h-3.5 shrink-0" />
                                     <span>
                                       {aluno.perdidoEmFaltasExtremo
-                                        ? 'Perdido em Faltas (< 70%)'
-                                        : 'Reprovando por Faltas (< 75%)'}
+                                        ? 'Estourado em Faltas (< 70% anual)'
+                                        : 'Estourado em Faltas (< 75% anual)'}
                                     </span>
                                   </div>
                                 ) : aluno.criticoNotas4Mais ? (
                                   <div className="text-xs font-bold text-orange-700 flex items-center gap-1.5">
                                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Crítico: {aluno.qtdNotasVermelhas} notas vermelhas</span>
+                                    <span>
+                                      {aluno.qtdNotasVermelhas} notas vermelhas
+                                      {bimestreAtivo === 'FINAL' ? ' · Retenção/Aprovação' : ''}
+                                    </span>
                                   </div>
-                                ) : aluno.isAEE ? (
-                                  <div className="text-xs font-bold text-indigo-700 flex items-center gap-1.5">
-                                    <Accessibility className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Foco AEE — Pauta Obrigatória</span>
-                                  </div>
-                                ) : aluno.precisaConversaConselho ? (
+                                ) : bimestreAtivo !== 'FINAL' && aluno.comNotaVermelhaBimestre ? (
                                   <div className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
                                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                     <span>
-                                      {aluno.riscoLimiteFaltas
-                                        ? 'Zona Limite de Faltas'
-                                        : aluno.alertaDisciplinar
-                                        ? 'Atenção Disciplinar / Convivência'
-                                        : aluno.statusBuscaAtiva === 'CONSELHO_TUTELAR' ||
-                                          aluno.statusBuscaAtiva === 'AGUARDANDO_RETORNO'
-                                        ? `Busca Ativa: ${aluno.statusBuscaAtivaLabel}`
-                                        : 'Atenção em Rendimento'}
+                                      {aluno.qtdNotasVermelhas} nota{aluno.qtdNotasVermelhas > 1 ? 's' : ''} vermelha{aluno.qtdNotasVermelhas > 1 ? 's' : ''} no bimestre
                                     </span>
                                   </div>
                                 ) : !aluno.isAtivo ? (
@@ -2545,18 +2646,15 @@ export default function ConselhoBimestreEspecial() {
                                 ) : (
                                   <div className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
                                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Situação Regular</span>
+                                    <span>
+                                      {bimestreAtivo === 'FINAL' ? 'Regular (Sem risco de retenção)' : 'Situação Regular'}
+                                    </span>
                                   </div>
                                 )}
 
                                 {aluno.reprovandoPorFaltasGlobal && aluno.aulasCompensacaoEstimadas > 0 && (
                                   <div className="text-[11px] text-rose-600 font-mono tabular-nums">
                                     Est. ~{aluno.aulasCompensacaoEstimadas} AC p/ atingir 75%
-                                  </div>
-                                )}
-                                {!aluno.reprovandoPorFaltasGlobal && aluno.riscoLimiteFaltas && (
-                                  <div className="text-[11px] text-amber-700">
-                                    Risco de cair abaixo de 75%
                                   </div>
                                 )}
                               </div>
@@ -2779,7 +2877,7 @@ export default function ConselhoBimestreEspecial() {
                 rows={3}
                 value={obsTurmaDraft}
                 onChange={e => setObsTurmaDraft(e.target.value)}
-                placeholder="Ex: Priorizar convocação das famílias dos 3 alunos abaixo de 75% anual para plano de compensação de ausências; acompanhar casos AEE junto à sala de recursos..."
+                placeholder="Registre os encaminhamentos coletivos e pareceres gerais deliberados pelo conselho para esta turma..."
                 className="w-full p-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-slate-400 resize-y"
               />
             </div>
@@ -3204,7 +3302,7 @@ export default function ConselhoBimestreEspecial() {
                             list="opcoes-turma-seguinte-drawer"
                             value={turmaSeguinteDraft}
                             onChange={e => setTurmaSeguinteDraft(e.target.value)}
-                            placeholder={`Ex: ${sugerirTurmasAnoSeguinte(turmaAtualObj.doc.metadata.turmaNormalizada, resultadoFinalDraft).sugestaoPrincipal}`}
+                            placeholder={sugerirTurmasAnoSeguinte(turmaAtualObj.doc.metadata.turmaNormalizada, resultadoFinalDraft).sugestaoPrincipal}
                             className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
                           />
                           <datalist id="opcoes-turma-seguinte-drawer">
@@ -3293,8 +3391,8 @@ export default function ConselhoBimestreEspecial() {
                       onChange={e => setParecerDraft(e.target.value)}
                       placeholder={
                         turmaAtualObj.doc.metadata.bimestreKey === 'FINAL'
-                          ? `Descreva os pontos pedagógicos, de frequência e recomendações para ${anoLetivo + 1} (ex: atenção em Matemática, acompanhamento AEE, tutoria sugerida)...`
-                          : 'Registre o acordo do conselho, plano de compensação de ausências, adaptação AEE ou encaminhamento para família/Conselho Tutelar...'
+                          ? `Descreva a decisão de retenção ou aprovação e as recomendações pedagógicas para ${anoLetivo + 1}...`
+                          : 'Registre o acordo do conselho, plano de compensação de ausências ou encaminhamento para família/recuperação...'
                       }
                       className="w-full p-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-slate-400 resize-y"
                     />

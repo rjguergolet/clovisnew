@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { getTipoAtaConfig } from '../modules/atasTiposConfig';
 
 export interface AtaExportData {
   tipoAta: string;
@@ -7,9 +8,18 @@ export interface AtaExportData {
   horarioAta?: string;
   textoAta: string;
   estudantes?: Array<{ nome: string; turma?: string; ra?: string }>;
-  funcionarios?: Array<{ nome: string; cargo?: string }>;
+  funcionarios?: Array<{ nome: string; cargo?: string; email?: string }>;
   outrosParticipantes?: string;
   autorNome?: string;
+}
+
+function obterTituloOficialAta(tipoAta?: string): string {
+  const raw = String(tipoAta || '').trim();
+  const cfg = getTipoAtaConfig(raw);
+  if (cfg.value === 'Outros' && raw && raw.toLowerCase() !== 'outros') {
+    return `ATA DE ${raw.toUpperCase()}`;
+  }
+  return cfg.tituloOficial;
 }
 
 async function carregarLogoPngDataUrl(url: string): Promise<string | null> {
@@ -115,7 +125,7 @@ export async function gerarLivroAtaPdf(ata: AtaExportData): Promise<string> {
   doc.setFont('times', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(15, 23, 42);
-  doc.text(`ATA DE ${String(ata.tipoAta || 'REUNIÃO').toUpperCase()}`, pageWidth / 2, cursorY, {
+  doc.text(obterTituloOficialAta(ata.tipoAta), pageWidth / 2, cursorY, {
     align: 'center'
   });
   cursorY += 9;
@@ -356,7 +366,7 @@ export function imprimirLivroAta(ata: AtaExportData): void {
     <div class="school">ESCOLA ESTADUAL CLÓVIS DE LUCCA · PROGRAMA ENSINO INTEGRAL (PEI)</div>
     <div class="meta">Livro de Atas Oficial · ${escapeHtml(ata.tipoAta)} · Data: ${escapeHtml(dataExibicao)}${ata.horarioAta ? ` às ${escapeHtml(ata.horarioAta)}` : ''}</div>
   </div>
-  <h2 class="title">ATA DE ${escapeHtml(String(ata.tipoAta || 'REUNIÃO').toUpperCase())}</h2>
+  <h2 class="title">${escapeHtml(obterTituloOficialAta(ata.tipoAta))}</h2>
   <div class="body-content">${paragrafosHtml}</div>
   ${assinaturasHtml}
 </body>

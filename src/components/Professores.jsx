@@ -14,6 +14,7 @@ import {
 } from '../lib/database';
 import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
 import { registrarLogAuditoria } from '../modules/auditLogger';
+import { getAuthHeaders } from '../lib/mongoAuthBridge';
 
 /**
  * MÓDULO PROFESSORES & EQUIPE ESCOLAR
@@ -66,6 +67,7 @@ export const HIERARQUIA_CONFIG = {
 };
 
 export const CATEGORIAS_ANOTACAO = [
+  { id: 'apoio_presencial', nome: 'Apoio Presencial (IA)', icone: 'fa-file-pdf', cor: 'indigo' },
   { id: 'alinhamento', nome: 'Alinhamento Pedagógico', icone: 'fa-graduation-cap', cor: 'cyan' },
   { id: 'observacao', nome: 'Acompanhamento em Sala de Aula', icone: 'fa-chalkboard-user', cor: 'blue' },
   { id: 'feedback', nome: 'Feedback Formativo / Devolutiva', icone: 'fa-comments', cor: 'emerald' },
@@ -76,6 +78,67 @@ export const CATEGORIAS_ANOTACAO = [
   { id: 'reuniao', nome: 'Reunião Individual (1 on 1)', icone: 'fa-handshake', cor: 'indigo' },
   { id: 'outros', nome: 'Outros Assuntos / Observação Geral', icone: 'fa-file-lines', cor: 'slate' }
 ];
+
+function normalizarNomeComparacaoLocal(texto) {
+  return String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchProfessorLocal(nomeExtraido, listaProfessores, professorSugeridoId = '') {
+  if (!Array.isArray(listaProfessores) || listaProfessores.length === 0) return null;
+  if (professorSugeridoId) {
+    const direto = listaProfessores.find(
+      p => String(p.id || '') === String(professorSugeridoId) || String(p.email || '') === String(professorSugeridoId)
+    );
+    if (direto) return direto;
+  }
+  const alvoNorm = normalizarNomeComparacaoLocal(nomeExtraido);
+  if (!alvoNorm) return null;
+  const alvoSemEspacos = alvoNorm.replace(/\s+/g, '');
+  const stopWords = new Set(['DE', 'DA', 'DO', 'DOS', 'DAS', 'E']);
+  const tokensAlvo = alvoNorm.split(' ').filter(t => t.length > 1 && !stopWords.has(t));
+
+  let melhor = null;
+  for (const p of listaProfessores) {
+    const pNorm = normalizarNomeComparacaoLocal(p?.nome || '');
+    if (!pNorm) continue;
+    const pSemEspacos = pNorm.replace(/\s+/g, '');
+    if (pNorm === alvoNorm || pSemEspacos === alvoSemEspacos) {
+      return p;
+    }
+    if (pSemEspacos.includes(alvoSemEspacos) || alvoSemEspacos.includes(pSemEspacos)) {
+      if (!melhor || 0.95 > melhor.score) {
+        melhor = { prof: p, score: 0.95 };
+      }
+      continue;
+    }
+    const tokensP = pNorm.split(' ').filter(t => t.length > 1 && !stopWords.has(t));
+    if (tokensAlvo.length === 0 || tokensP.length === 0) continue;
+    const inter = tokensAlvo.filter(t => tokensP.some(tp => tp === t || pSemEspacos.includes(t)));
+    const ratio = inter.length / Math.max(tokensAlvo.length, tokensP.length);
+    const primeiroBate = tokensAlvo[0] === tokensP[0] || pSemEspacos.startsWith(tokensAlvo[0]);
+    const ultimoBate = tokensAlvo[tokensAlvo.length - 1] === tokensP[tokensP.length - 1];
+    const score = ratio + (primeiroBate ? 0.15 : 0) + (ultimoBate ? 0.15 : 0);
+    if (score >= 0.65 && (!melhor || score > melhor.score)) {
+      melhor = { prof: p, score };
+    }
+  }
+  return melhor ? melhor.prof : null;
+}
+
+function lerArquivoComoDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Não foi possível ler o arquivo "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function getHierarchyInfo(cargoRaw) {
   const c = String(cargoRaw || '').toUpperCase().trim();
@@ -123,6 +186,12 @@ export default function Professores({ userRole }) {
   const [modalCadastro, setModalCadastro] = useState(false);
   const [modalEditarAcesso, setModalEditarAcesso] = useState(null); // user object
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [modalApoioPdf, setModalApoioPdf] = useState(false);
+  const [apoioContextProf, setApoioContextProf] = useState(null);
+  const [apoioItens, setApoioItens] = useState([]);
+  const [processandoApoios, setProcessandoApoios] = useState(false);
+  const [salvandoApoios, setSalvandoApoios] = useState(false);
+  const [dragOverApoio, setDragOverApoio] = useState(false);
 
   // Form State Nova Anotação
   const [formAnotacao, setFormAnotacao] = useState({
@@ -429,7 +498,9 @@ export default function Professores({ userRole }) {
     const totalEquipe = professores.length;
     const totalVisiveis = anotacoesPermitidas.length;
     const totalAlinhamentos = anotacoesPermitidas.filter(a => a.categoria === 'alinhamento' || a.categoria === 'feedback').length;
-    const totalObservacoes = anotacoesPermitidas.filter(a => a.categoria === 'observacao' || a.categoria === 'ocorrencia').length;
+    const totalObservacoes = anotacoesPermitidas.filter(
+      a => a.categoria === 'observacao' || a.categoria === 'ocorrencia' || a.categoria === 'apoio_presencial'
+    ).length;
     return { totalEquipe, totalVisiveis, totalAlinhamentos, totalObservacoes };
   }, [professores, anotacoesPermitidas]);
 
@@ -447,6 +518,278 @@ export default function Professores({ userRole }) {
       status: 'Concluído'
     });
     setModalNovaAnotacao(true);
+  };
+
+  // Abrir Modal de Importação de Apoio Presencial (1 ou mais PDFs com IA)
+  const handleAbrirImportarApoio = (prof = null) => {
+    setApoioContextProf(prof || null);
+    setApoioItens([]);
+    setProcessandoApoios(false);
+    setSalvandoApoios(false);
+    setDragOverApoio(false);
+    setModalApoioPdf(true);
+  };
+
+  // Analisar um item de PDF via API Gemini no servidor
+  const analisarItemApoioPdf = async (itemAlvo, contextProfSnapshot) => {
+    setApoioItens(prev =>
+      prev.map(it => (it.localId === itemAlvo.localId ? { ...it, status: 'analyzing', error: '' } : it))
+    );
+
+    try {
+      const res = await fetch('/api/ai/resumir-apoio-presencial', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          fileName: itemAlvo.fileName,
+          fileBase64: itemAlvo.fileBase64
+        })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.item) {
+        throw new Error(data?.error || data?.details || `Falha ao analisar "${itemAlvo.fileName}" (HTTP ${res.status}).`);
+      }
+
+      const parsed = data.item;
+      const matched = matchProfessorLocal(parsed.nomeDocente, professores, parsed.professorSugeridoId);
+      const fallbackProf = !matched && contextProfSnapshot ? contextProfSnapshot : null;
+      const profFinal = matched || fallbackProf;
+
+      setApoioItens(prev =>
+        prev.map(it =>
+          it.localId === itemAlvo.localId
+            ? {
+                ...it,
+                status: 'ready',
+                error: '',
+                selecionado: true,
+                professorId: profFinal ? String(profFinal.id || profFinal.email || '') : '',
+                matchAutomatico: Boolean(matched),
+                nomeDocenteExtraido: parsed.nomeDocente || '',
+                componenteCurricular: parsed.componenteCurricular || '',
+                turma: parsed.turma || '',
+                nomeGestor: parsed.nomeGestor || '',
+                cargoGestor: parsed.cargoGestor || '',
+                dataOcorrencia: parsed.dataApoio || new Date().toISOString().split('T')[0],
+                dataApoioBR: parsed.dataApoioBR || '',
+                dataFeedback: parsed.dataFeedback || '',
+                dataConclusaoCiclo: parsed.dataConclusaoCiclo || '',
+                titulo: parsed.tituloSugerido || `Apoio Presencial — ${itemAlvo.fileName}`,
+                conteudo: parsed.resumo || '',
+                encaminhamentos: parsed.pontosAtencaoECombinados || ''
+              }
+            : it
+        )
+      );
+    } catch (err) {
+      setApoioItens(prev =>
+        prev.map(it =>
+          it.localId === itemAlvo.localId
+            ? {
+                ...it,
+                status: 'error',
+                error: err?.message || 'Erro ao analisar PDF.'
+              }
+            : it
+        )
+      );
+    }
+  };
+
+  // Adicionar 1 ou vários PDFs e iniciar resumo automático com IA
+  const handleSelecionarPdfsApoio = async (fileList) => {
+    const files = Array.from(fileList || []).filter(f => {
+      const nomeLower = String(f?.name || '').toLowerCase();
+      return f && (f.type === 'application/pdf' || nomeLower.endsWith('.pdf'));
+    });
+
+    if (files.length === 0) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Selecione apenas arquivos no formato PDF.', 'warning');
+      }
+      return;
+    }
+
+    const novosItens = [];
+    for (const file of files) {
+      if (file.size > 14 * 1024 * 1024) {
+        if (typeof window.showToast === 'function') {
+          window.showToast(`O arquivo "${file.name}" excede 14 MB.`, 'warning');
+        }
+        continue;
+      }
+      try {
+        const fileBase64 = await lerArquivoComoDataURL(file);
+        novosItens.push({
+          localId: `apoio_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          fileName: file.name,
+          fileBase64,
+          status: 'pending',
+          error: '',
+          selecionado: true,
+          professorId: apoioContextProf ? String(apoioContextProf.id || apoioContextProf.email || '') : '',
+          matchAutomatico: false,
+          nomeDocenteExtraido: '',
+          componenteCurricular: '',
+          turma: '',
+          nomeGestor: '',
+          cargoGestor: '',
+          dataOcorrencia: new Date().toISOString().split('T')[0],
+          dataApoioBR: '',
+          dataFeedback: '',
+          dataConclusaoCiclo: '',
+          titulo: '',
+          conteudo: '',
+          encaminhamentos: ''
+        });
+      } catch (readErr) {
+        if (typeof window.showToast === 'function') {
+          window.showToast(readErr?.message || `Erro ao ler "${file.name}".`, 'error');
+        }
+      }
+    }
+
+    if (novosItens.length === 0) return;
+
+    setApoioItens(prev => [...prev, ...novosItens]);
+    setProcessandoApoios(true);
+    try {
+      for (const item of novosItens) {
+        await analisarItemApoioPdf(item, apoioContextProf);
+      }
+    } finally {
+      setProcessandoApoios(false);
+    }
+  };
+
+  // Salvar todos os Apoios Presenciais revisados como registros no módulo Professores
+  const handleSalvarApoiosImportados = async (e) => {
+    e.preventDefault();
+    const selecionados = apoioItens.filter(it => it.status === 'ready' && it.selecionado);
+    if (selecionados.length === 0) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Selecione ao menos um Apoio Presencial analisado para registrar.', 'warning');
+      }
+      return;
+    }
+
+    const semProfessor = selecionados.find(it => !it.professorId);
+    if (semProfessor) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(`Selecione o professor correspondente ao arquivo "${semProfessor.fileName}".`, 'warning');
+      }
+      return;
+    }
+
+    const semTexto = selecionados.find(it => !String(it.titulo || '').trim() || !String(it.conteudo || '').trim());
+    if (semTexto) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(`Preencha título e resumo para "${semTexto.fileName}".`, 'warning');
+      }
+      return;
+    }
+
+    setSalvandoApoios(true);
+    const novasAnotacoesCriadas = [];
+    const erros = [];
+
+    try {
+      for (const item of selecionados) {
+        const profObj = professores.find(
+          p => String(p.id || '') === String(item.professorId) || String(p.email || '') === String(item.professorId)
+        );
+        const profNome = profObj ? profObj.nome : (item.nomeDocenteExtraido || 'Professor');
+        const profEmail = profObj ? (profObj.email || '') : '';
+        const profCargo = profObj ? (profObj.cargo || profObj.nivel || '') : '';
+        const profDisc = profObj ? (profObj.disciplina || item.componenteCurricular || '') : (item.componenteCurricular || '');
+        const agoraIso = new Date().toISOString();
+
+        const payload = {
+          professorId: item.professorId,
+          professorNome: profNome,
+          professorEmail: profEmail,
+          professorCargo: profCargo,
+          professorDisciplina: profDisc,
+          categoria: 'apoio_presencial',
+          titulo: item.titulo.trim(),
+          conteudo: item.conteudo.trim(),
+          encaminhamentos: String(item.encaminhamentos || '').trim(),
+          dataOcorrencia: item.dataOcorrencia || agoraIso.split('T')[0],
+          horario: '',
+          status: 'Concluído',
+          origem: 'APOIO_PRESENCIAL_IA',
+          geradoPorIA: true,
+          arquivoPdfNome: item.fileName,
+          apoioMetadata: {
+            nomeDocenteExtraido: item.nomeDocenteExtraido || profNome,
+            componenteCurricular: item.componenteCurricular || '',
+            turma: item.turma || '',
+            nomeGestor: item.nomeGestor || '',
+            cargoGestor: item.cargoGestor || '',
+            dataApoioBR: item.dataApoioBR || '',
+            dataFeedback: item.dataFeedback || '',
+            dataConclusaoCiclo: item.dataConclusaoCiclo || ''
+          },
+          autorId: activeUser.email,
+          autorNome: activeUser.nome,
+          autorEmail: activeUser.email,
+          autorCargo: hierarquiaAtual.cargo,
+          autorNivel: hierarquiaAtual.nivel,
+          criadoEm: agoraIso,
+          atualizadoEm: agoraIso
+        };
+
+        try {
+          const docRef = await addDoc(collection(db, 'professores_anotacoes'), payload);
+          novasAnotacoesCriadas.push({ id: docRef.id, ...payload });
+          try {
+            registrarLogAuditoria({
+              modulo: 'Professores',
+              acao: 'Registro de Apoio Presencial (PDF + IA)',
+              detalhes: {
+                professor: profNome,
+                arquivo: item.fileName,
+                componente: item.componenteCurricular,
+                turma: item.turma,
+                dataApoio: item.dataOcorrencia,
+                autorNivel: hierarquiaAtual.nivel
+              }
+            });
+          } catch (logErr) {}
+        } catch (saveErr) {
+          erros.push(`${item.fileName}: ${saveErr?.message || 'Erro ao gravar'}`);
+        }
+      }
+
+      if (novasAnotacoesCriadas.length > 0) {
+        setAnotacoes(prev => {
+          const atualizado = [...novasAnotacoesCriadas, ...prev];
+          try {
+            localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado));
+          } catch (cacheErr) {}
+          return atualizado;
+        });
+
+        if (typeof window.showToast === 'function') {
+          window.showToast(
+            `${novasAnotacoesCriadas.length} registro(s) de Apoio Presencial gravado(s) com sucesso!`,
+            'success'
+          );
+        }
+      }
+
+      if (erros.length > 0) {
+        if (typeof window.showToast === 'function') {
+          window.showToast(`Falha em ${erros.length} arquivo(s): ${erros[0]}`, 'error');
+        }
+      } else if (novasAnotacoesCriadas.length > 0) {
+        setModalApoioPdf(false);
+        setApoioItens([]);
+      }
+    } finally {
+      setSalvandoApoios(false);
+    }
   };
 
   // Salvar Nova Anotação
@@ -710,14 +1053,15 @@ export default function Professores({ userRole }) {
           <div class="card">
             <div style="display: flex; justify-content: space-between; align-items: flex-start;">
               <div>
-                <span class="badge badge-cat">${a.categoria ? a.categoria.toUpperCase() : 'ANOTAÇÃO'}</span>
+                <span class="badge badge-cat">${a.categoria === 'apoio_presencial' ? 'APOIO PRESENCIAL (IA)' : (a.categoria ? a.categoria.toUpperCase() : 'ANOTAÇÃO')}</span>
                 <span class="badge badge-autor">Registrado por: ${a.autorCargo || 'Equipe'} (${a.autorNome || a.autorEmail || ''})</span>
               </div>
               <div class="data">${a.dataOcorrencia || ''} ${a.horario ? 'às ' + a.horario : ''}</div>
             </div>
+            ${a.apoioMetadata ? `<div style="margin-top: 6px; font-size: 11px; color: #475569;"><strong>Componente:</strong> ${a.apoioMetadata.componenteCurricular || '-'} &nbsp;|&nbsp; <strong>Turma:</strong> ${a.apoioMetadata.turma || '-'} &nbsp;|&nbsp; <strong>Gestor:</strong> ${a.apoioMetadata.nomeGestor || '-'}</div>` : ''}
             <div class="titulo">${a.titulo}</div>
             <div class="conteudo">${a.conteudo}</div>
-            ${a.encaminhamentos ? `<div class="encaminhamentos"><strong>Encaminhamentos / Prazos:</strong> ${a.encaminhamentos}</div>` : ''}
+            ${a.encaminhamentos ? `<div class="encaminhamentos"><strong>Encaminhamentos / Combinados:</strong> ${a.encaminhamentos}</div>` : ''}
           </div>
         `).join('')}
 
@@ -787,6 +1131,15 @@ export default function Professores({ userRole }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleAbrirImportarApoio()}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              title="Enviar um ou mais PDFs de Apoio Presencial para resumir com IA e registrar"
+            >
+              <i className="fa-solid fa-file-pdf text-xs"></i>
+              <span>Importar Apoio (PDF + IA)</span>
+            </button>
             <button
               type="button"
               onClick={() => handleAbrirNovaAnotacao()}
@@ -1233,8 +1586,31 @@ export default function Professores({ userRole }) {
                     </div>
 
                     <div>
-                      <h4 className="text-sm font-semibold text-slate-900 mb-1">
-                        {anot.titulo}
+                      {anot.apoioMetadata && (
+                        <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-indigo-900 bg-indigo-50/70 border border-indigo-200/60 rounded-xl px-3 py-1.5">
+                          {anot.apoioMetadata.componenteCurricular && (
+                            <span><strong className="font-semibold">Componente:</strong> {anot.apoioMetadata.componenteCurricular}</span>
+                          )}
+                          {anot.apoioMetadata.turma && (
+                            <span>&bull; <strong className="font-semibold">Turma:</strong> {anot.apoioMetadata.turma}</span>
+                          )}
+                          {anot.apoioMetadata.nomeGestor && (
+                            <span>&bull; <strong className="font-semibold">Gestor:</strong> {anot.apoioMetadata.nomeGestor}</span>
+                          )}
+                          {anot.arquivoPdfNome && (
+                            <span className="ml-auto font-mono text-[10px] text-indigo-700 truncate max-w-[200px]" title={anot.arquivoPdfNome}>
+                              <i className="fa-solid fa-paperclip mr-1"></i>{anot.arquivoPdfNome}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <h4 className="text-sm font-semibold text-slate-900 mb-1 flex items-center gap-2 flex-wrap">
+                        <span>{anot.titulo}</span>
+                        {anot.geradoPorIA && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                            <i className="fa-solid fa-wand-magic-sparkles mr-1"></i>Resumo IA
+                          </span>
+                        )}
                       </h4>
                       <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">
                         {anot.conteudo}
@@ -1244,7 +1620,7 @@ export default function Professores({ userRole }) {
                     {anot.encaminhamentos && (
                       <div className="p-3 bg-amber-50/80 border border-amber-200/60 border-l-4 border-l-amber-500 rounded-xl text-xs text-amber-950">
                         <strong className="block text-xs font-semibold text-amber-900 mb-0.5">
-                          <i className="fa-solid fa-bullseye mr-1.5"></i>Encaminhamentos &amp; Prazos Combinados
+                          <i className="fa-solid fa-bullseye mr-1.5"></i>Encaminhamentos &amp; Combinados
                         </strong>
                         <span className="whitespace-pre-wrap">{anot.encaminhamentos}</span>
                       </div>
@@ -1341,14 +1717,24 @@ export default function Professores({ userRole }) {
                 <h4 className="text-xs font-semibold text-slate-700">
                   Histórico de Registros Pedagógicos
                 </h4>
-                <button
-                  type="button"
-                  onClick={() => handleAbrirNovaAnotacao(modalDossie)}
-                  className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <i className="fa-solid fa-plus text-xs"></i>
-                  <span>Nova Anotação</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAbrirImportarApoio(modalDossie)}
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <i className="fa-solid fa-file-pdf text-xs"></i>
+                    <span>Importar Apoio (PDF)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAbrirNovaAnotacao(modalDossie)}
+                    className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <i className="fa-solid fa-plus text-xs"></i>
+                    <span>Nova Anotação</span>
+                  </button>
+                </div>
               </div>
 
               {modalDossie.acoes_2026 && (
@@ -1405,12 +1791,33 @@ export default function Professores({ userRole }) {
                             </span>
                           </div>
 
-                          <div className="text-xs sm:text-sm font-semibold text-slate-900">{anot.titulo}</div>
+                          {anot.apoioMetadata && (
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-indigo-900 bg-indigo-50/70 border border-indigo-200/60 rounded-xl px-2.5 py-1">
+                              {anot.apoioMetadata.componenteCurricular && (
+                                <span><strong>Componente:</strong> {anot.apoioMetadata.componenteCurricular}</span>
+                              )}
+                              {anot.apoioMetadata.turma && (
+                                <span>&bull; <strong>Turma:</strong> {anot.apoioMetadata.turma}</span>
+                              )}
+                              {anot.apoioMetadata.nomeGestor && (
+                                <span>&bull; <strong>Gestor:</strong> {anot.apoioMetadata.nomeGestor}</span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="text-xs sm:text-sm font-semibold text-slate-900 flex items-center gap-2 flex-wrap">
+                            <span>{anot.titulo}</span>
+                            {anot.geradoPorIA && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                                <i className="fa-solid fa-wand-magic-sparkles mr-1"></i>Resumo IA
+                              </span>
+                            )}
+                          </div>
                           <div className="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap">{anot.conteudo}</div>
 
                           {anot.encaminhamentos && (
                             <div className="p-2.5 bg-amber-50/80 border border-amber-200/60 border-l-4 border-l-amber-500 rounded-xl text-xs text-amber-950">
-                              <strong className="font-semibold">Encaminhamentos / Prazos:</strong> {anot.encaminhamentos}
+                              <strong className="font-semibold">Encaminhamentos / Combinados:</strong> {anot.encaminhamentos}
                             </div>
                           )}
                         </div>
@@ -1732,6 +2139,338 @@ export default function Professores({ userRole }) {
                   <i className="fa-solid fa-floppy-disk"></i>
                   <span>Salvar Dados</span>
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: IMPORTAR 1 OU MAIS PDFs DE APOIO PRESENCIAL COM RESUMO POR IA */}
+      {modalApoioPdf && (
+        <div className="fixed inset-0 bg-slate-900/55 backdrop-blur-xs z-[60] flex items-end sm:items-center justify-center sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200/80 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mt-2.5 sm:hidden shrink-0" />
+            <div className="px-5 sm:px-6 py-4 border-b border-slate-200/70 bg-white flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center shrink-0">
+                  <i className="fa-solid fa-wand-magic-sparkles"></i>
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                    Importar Apoio Presencial (PDF + Resumo IA)
+                  </h3>
+                  <p className="text-xs text-slate-500 truncate">
+                    Envie 1 ou vários PDFs de Apoio Presencial para resumir automaticamente e registrar no Dossiê{apoioContextProf ? ` (${apoioContextProf.nome})` : ''}.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !salvandoApoios && setModalApoioPdf(false)}
+                className="w-8 h-8 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+
+            <form onSubmit={handleSalvarApoiosImportados} className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
+              {/* Área de Drop / Seleção Múltipla de PDFs */}
+              <label
+                onDragOver={e => {
+                  e.preventDefault();
+                  setDragOverApoio(true);
+                }}
+                onDragLeave={() => setDragOverApoio(false)}
+                onDrop={e => {
+                  e.preventDefault();
+                  setDragOverApoio(false);
+                  if (!processandoApoios && !salvandoApoios) {
+                    handleSelecionarPdfsApoio(e.dataTransfer?.files);
+                  }
+                }}
+                className={`block border-2 border-dashed rounded-2xl p-5 sm:p-6 text-center transition-colors cursor-pointer ${
+                  dragOverApoio
+                    ? 'border-indigo-500 bg-indigo-50/70'
+                    : 'border-slate-300/90 bg-slate-50/60 hover:bg-slate-50 hover:border-indigo-400'
+                }`}
+              >
+                <input
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  multiple
+                  disabled={processandoApoios || salvandoApoios}
+                  onChange={e => {
+                    handleSelecionarPdfsApoio(e.target.files);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+                <div className="w-11 h-11 rounded-2xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center mx-auto mb-2.5 text-lg">
+                  <i className={`fa-solid ${processandoApoios ? 'fa-spinner animate-spin' : 'fa-cloud-arrow-up'}`}></i>
+                </div>
+                <div className="text-xs sm:text-sm font-semibold text-slate-800">
+                  {processandoApoios
+                    ? 'Lendo e resumindo os PDFs com Inteligência Artificial...'
+                    : 'Clique aqui ou arraste 1 ou mais PDFs de Apoio Presencial'}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  O sistema identifica o docente, componente curricular, turma, data e cria o resuminho pronto para salvar como registro.
+                </p>
+              </label>
+
+              {/* Progresso em lote */}
+              {apoioItens.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200/80 rounded-xl text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-slate-700 tabular-nums">
+                    <i className="fa-solid fa-layer-group text-indigo-600"></i>
+                    <span>
+                      {apoioItens.filter(i => i.status === 'ready').length} de {apoioItens.length} PDF(s) resumido(s)
+                    </span>
+                  </div>
+                  {processandoApoios && (
+                    <span className="text-indigo-700 font-medium flex items-center gap-1.5">
+                      <i className="fa-solid fa-spinner animate-spin"></i>
+                      <span>Processando arquivos em sequência...</span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Lista de Cartões Editáveis */}
+              <div className="space-y-4">
+                {apoioItens.map((item, idx) => (
+                  <div
+                    key={item.localId}
+                    className={`rounded-2xl border p-4 space-y-3 transition-colors ${
+                      item.status === 'error'
+                        ? 'bg-rose-50/40 border-rose-200'
+                        : item.status === 'analyzing' || item.status === 'pending'
+                        ? 'bg-slate-50/70 border-slate-200'
+                        : 'bg-white border-slate-200/90 shadow-2xs'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {item.status === 'ready' && (
+                          <input
+                            type="checkbox"
+                            checked={item.selecionado}
+                            onChange={e =>
+                              setApoioItens(prev =>
+                                prev.map(it => (it.localId === item.localId ? { ...it, selecionado: e.target.checked } : it))
+                              )
+                            }
+                            className="w-4 h-4 rounded accent-indigo-600 cursor-pointer shrink-0"
+                            title="Marcar para salvar como registro"
+                          />
+                        )}
+                        <i className="fa-solid fa-file-pdf text-rose-600 shrink-0"></i>
+                        <span className="text-xs font-semibold text-slate-800 truncate" title={item.fileName}>
+                          #{idx + 1} &middot; {item.fileName}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.status === 'analyzing' || item.status === 'pending' ? (
+                          <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/70 flex items-center gap-1.5">
+                            <i className="fa-solid fa-spinner animate-spin text-[10px]"></i>
+                            <span>{item.status === 'analyzing' ? 'Resumindo com IA...' : 'Na fila...'}</span>
+                          </span>
+                        ) : item.status === 'error' ? (
+                          <button
+                            type="button"
+                            disabled={processandoApoios}
+                            onClick={() => analisarItemApoioPdf(item, apoioContextProf)}
+                            className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-rose-100 hover:bg-rose-200 text-rose-800 cursor-pointer"
+                          >
+                            <i className="fa-solid fa-rotate-right mr-1"></i>Tentar novamente
+                          </button>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/70">
+                            <i className="fa-solid fa-check mr-1"></i>Resumo pronto
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={item.status === 'analyzing' || salvandoApoios}
+                          onClick={() => setApoioItens(prev => prev.filter(it => it.localId !== item.localId))}
+                          className="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer"
+                          title="Remover este PDF da lista"
+                        >
+                          <i className="fa-solid fa-trash-can text-xs"></i>
+                        </button>
+                      </div>
+                    </div>
+
+                    {item.status === 'error' && (
+                      <div className="text-xs text-rose-700 font-medium bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                        {item.error}
+                      </div>
+                    )}
+
+                    {item.status === 'ready' && (
+                      <div className="space-y-3">
+                        {/* Metadados extraídos do PDF */}
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2 text-slate-700">
+                          {item.nomeDocenteExtraido && (
+                            <span><strong className="font-semibold">Docente no PDF:</strong> {item.nomeDocenteExtraido}</span>
+                          )}
+                          {item.componenteCurricular && (
+                            <span>&bull; <strong className="font-semibold">Componente:</strong> {item.componenteCurricular}</span>
+                          )}
+                          {item.turma && (
+                            <span>&bull; <strong className="font-semibold">Turma:</strong> {item.turma}</span>
+                          )}
+                          {item.nomeGestor && (
+                            <span>&bull; <strong className="font-semibold">Gestor:</strong> {item.nomeGestor}</span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="sm:col-span-2">
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="text-[11px] font-semibold text-slate-700">
+                                Professor / Docente no Sistema <span className="text-rose-500">*</span>
+                              </label>
+                              {item.matchAutomatico ? (
+                                <span className="text-[10px] font-semibold text-emerald-700">
+                                  <i className="fa-solid fa-link mr-1"></i>Vínculo automático
+                                </span>
+                              ) : !item.professorId ? (
+                                <span className="text-[10px] font-semibold text-amber-700">
+                                  <i className="fa-solid fa-triangle-exclamation mr-1"></i>Selecione o docente
+                                </span>
+                              ) : null}
+                            </div>
+                            <select
+                              value={item.professorId}
+                              onChange={e =>
+                                setApoioItens(prev =>
+                                  prev.map(it =>
+                                    it.localId === item.localId
+                                      ? { ...it, professorId: e.target.value, matchAutomatico: false }
+                                      : it
+                                  )
+                                )
+                              }
+                              className="w-full p-2 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 cursor-pointer"
+                              required={item.selecionado}
+                            >
+                              <option value="">-- Selecione o Professor --</option>
+                              {professores.map(p => (
+                                <option key={p.id || p.email} value={p.id || p.email}>
+                                  {p.nome} — {p.disciplina || p.cargo || 'Docente'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Data do Apoio <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="date"
+                              value={item.dataOcorrencia}
+                              onChange={e =>
+                                setApoioItens(prev =>
+                                  prev.map(it => (it.localId === item.localId ? { ...it, dataOcorrencia: e.target.value } : it))
+                                )
+                              }
+                              className="w-full p-2 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-medium text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+                              required={item.selecionado}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Título do Registro <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={item.titulo}
+                            onChange={e =>
+                              setApoioItens(prev =>
+                                prev.map(it => (it.localId === item.localId ? { ...it, titulo: e.target.value } : it))
+                              )
+                            }
+                            className="w-full p-2 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+                            required={item.selecionado}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Resuminho do Apoio Presencial (IA) <span className="text-rose-500">*</span>
+                          </label>
+                          <textarea
+                            rows={4}
+                            value={item.conteudo}
+                            onChange={e =>
+                              setApoioItens(prev =>
+                                prev.map(it => (it.localId === item.localId ? { ...it, conteudo: e.target.value } : it))
+                              )
+                            }
+                            className="w-full p-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-medium text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 leading-relaxed resize-y"
+                            required={item.selecionado}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Pontos de Atenção &amp; Combinados (Encaminhamentos)
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={item.encaminhamentos}
+                            onChange={e =>
+                              setApoioItens(prev =>
+                                prev.map(it => (it.localId === item.localId ? { ...it, encaminhamentos: e.target.value } : it))
+                              )
+                            }
+                            className="w-full p-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-medium text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 leading-relaxed resize-y"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                  <i className="fa-solid fa-shield-halved text-indigo-600"></i>
+                  <span>Registrado como <strong className="text-slate-700">Apoio Presencial (IA)</strong> no nível {hierarquiaConfig.nome}.</span>
+                </div>
+
+                <div className="flex items-center gap-2.5 ml-auto">
+                  <button
+                    type="button"
+                    disabled={salvandoApoios}
+                    onClick={() => setModalApoioPdf(false)}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200/80 text-slate-700 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      processandoApoios ||
+                      salvandoApoios ||
+                      apoioItens.filter(it => it.status === 'ready' && it.selecionado).length === 0
+                    }
+                    className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer"
+                  >
+                    <i className={`fa-solid ${salvandoApoios ? 'fa-spinner animate-spin' : 'fa-check-double'}`}></i>
+                    <span>
+                      {salvandoApoios
+                        ? 'Salvando Registros...'
+                        : `Marcar como Registro (${apoioItens.filter(it => it.status === 'ready' && it.selecionado).length})`}
+                    </span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>

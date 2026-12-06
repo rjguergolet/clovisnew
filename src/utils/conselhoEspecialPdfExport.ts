@@ -118,6 +118,7 @@ export function exportarPautaConselhoTurmaPDF(
   );
 
   // Faixa de Resumo Quantitativo (6 KPIs)
+  const isConselhoFinal = metadata.bimestreKey === 'FINAL';
   let curY = 29;
   const boxW = (pageWidth - marginX * 2 - 15) / 6;
   const kpis = [
@@ -128,29 +129,37 @@ export function exportarPautaConselhoTurmaPDF(
       border: [220, 38, 38] as [number, number, number],
       fill: [254, 242, 242] as [number, number, number]
     },
+    isConselhoFinal
+      ? {
+          label: 'CRÍTICOS 4+ VERMELHAS',
+          value: `${stats.criticosNotas4MaisCount}`,
+          sub: stats.duplosCriticosCount > 0 ? `${stats.duplosCriticosCount} duplo crítico` : 'Retenção / Aprovação',
+          border: [234, 88, 12] as [number, number, number],
+          fill: [255, 247, 237] as [number, number, number]
+        }
+      : {
+          label: 'NOTA VERMELHA (1+)',
+          value: `${stats.comNotaVermelhaBimestreCount}`,
+          sub: `${stats.criticosNotas4MaisCount} com 4+ verm.`,
+          border: [234, 88, 12] as [number, number, number],
+          fill: [255, 247, 237] as [number, number, number]
+        },
     {
-      label: 'CRÍTICOS 4+ VERMELHAS',
-      value: `${stats.criticosNotas4MaisCount}`,
-      sub: stats.duplosCriticosCount > 0 ? `${stats.duplosCriticosCount} duplo crítico` : '4+ notas < 5,0',
-      border: [234, 88, 12] as [number, number, number],
-      fill: [255, 247, 237] as [number, number, number]
-    },
-    {
-      label: 'ESTUDANTES AEE',
+      label: 'ESTUDANTES AEE (INFO)',
       value: `${stats.casosAEECount}`,
-      sub: `${stats.casosAEEComAlertaCount} com alerta`,
+      sub: `${stats.casosAEEComAlertaCount} em pauta`,
       border: [79, 70, 229] as [number, number, number],
       fill: [238, 242, 255] as [number, number, number]
     },
     {
-      label: 'DISCIPLINAR (ANO)',
+      label: 'DISCIPLINAR (INFO)',
       value: `${stats.casosDisciplinaresCount}`,
       sub: `${stats.totalOcorrenciasDisciplinaresTurma} ocorr.${stats.ocorrenciasGravesTurma > 0 ? ` (${stats.ocorrenciasGravesTurma}g)` : ''}`,
       border: [126, 34, 206] as [number, number, number],
       fill: [250, 245, 255] as [number, number, number]
     },
     {
-      label: 'BUSCA ATIVA',
+      label: 'BUSCA ATIVA (INFO)',
       value: `${stats.casosBuscaAtivaCount}`,
       sub:
         stats.conselhoTutelarCount > 0
@@ -162,9 +171,11 @@ export function exportarPautaConselhoTurmaPDF(
       fill: [240, 253, 250] as [number, number, number]
     },
     {
-      label: 'TOTAL EM PAUTA',
+      label: isConselhoFinal ? 'PAUTA RETENÇÃO/APROV.' : 'TOTAL EM PAUTA',
       value: `${stats.pautaConselhoCount}`,
-      sub: `${stats.deliberadosCount} delib. · ${stats.mediaFreqAnual ?? '—'}%`,
+      sub: isConselhoFinal
+        ? `4+ verm. ou <75% · ${stats.mediaFreqAnual ?? '—'}%`
+        : `Verm. ou <75% · ${stats.mediaFreqAnual ?? '—'}%`,
       border: [15, 23, 42] as [number, number, number],
       fill: [248, 250, 252] as [number, number, number]
     }
@@ -219,10 +230,10 @@ export function exportarPautaConselhoTurmaPDF(
 
     const body = lista.map(a => {
       const tags: string[] = [];
-      if (a.isAEE) tags.push('AEE');
-      if (a.reprovandoPorFaltasGlobal) tags.push('REPROV. FALTAS');
+      if (a.reprovandoPorFaltasGlobal) tags.push('FALTAS (<75% ANUAL)');
       if (a.criticoNotas4Mais) tags.push('4+ VERMELHAS');
-      if (a.riscoLimiteFaltas) tags.push('ZONA LIMITE');
+      else if (!isConselhoFinal && a.alertaNotas1a3) tags.push(`${a.qtdNotasVermelhas} VERM. BIM.`);
+      if (a.isAEE) tags.push('AEE');
       if (a.possuiOcorrenciaDisciplinar) {
         tags.push(
           `${a.totalOcorrenciasDisciplinares} OCORR.${a.ocorrenciasGravesCount > 0 ? ` (${a.ocorrenciasGravesCount}G)` : ''}`
@@ -309,44 +320,64 @@ export function exportarPautaConselhoTurmaPDF(
     curY = ((doc as any).lastAutoTable?.finalY || curY + 20) + 7;
   };
 
-  const listaAEE = ativos
-    .filter(a => a.isAEE)
-    .sort((a, b) => b.scoreGravidade - a.scoreGravidade || a.numChamada - b.numChamada);
-  renderSecaoTabela('1. FOCO PRIORITÁRIO — ESTUDANTES AEE (EDUCAÇÃO ESPECIAL)', [67, 56, 202], listaAEE);
+  if (isConselhoFinal) {
+    const listaFaltasFinal = pautaOrdenada
+      .filter(a => a.reprovandoPorFaltasGlobal)
+      .sort((a, b) => (a.freqAnualNum ?? 100) - (b.freqAnualNum ?? 100) || a.numChamada - b.numChamada);
+    renderSecaoTabela(
+      '1. DISCUSSÃO DE RETENÇÃO OU APROVAÇÃO — MENOS DE 75% DE PRESENÇA ANUAL NO MAPÃO',
+      [185, 28, 28],
+      listaFaltasFinal
+    );
 
-  const listaFaltas = ativos
-    .filter(a => a.reprovandoPorFaltasGlobal)
-    .sort((a, b) => (a.freqAnualNum ?? 100) - (b.freqAnualNum ?? 100));
-  renderSecaoTabela('2. ESTUDANTES REPROVANDO POR FALTAS NA MÉDIA GLOBAL (< 75% ANUAL)', [185, 28, 28], listaFaltas);
+    const lista4VermFinal = pautaOrdenada
+      .filter(a => !a.reprovandoPorFaltasGlobal && a.criticoNotas4Mais)
+      .sort((a, b) => b.qtdNotasVermelhas - a.qtdNotasVermelhas || a.numChamada - b.numChamada);
+    renderSecaoTabela(
+      '2. DISCUSSÃO DE RETENÇÃO OU APROVAÇÃO — 4 OU MAIS NOTAS VERMELHAS',
+      [194, 65, 12],
+      lista4VermFinal
+    );
+  } else {
+    const listaFaltas = pautaOrdenada
+      .filter(a => a.reprovandoPorFaltasGlobal)
+      .sort((a, b) => (a.freqAnualNum ?? 100) - (b.freqAnualNum ?? 100) || a.numChamada - b.numChamada);
+    renderSecaoTabela(
+      '1. ESTOURADOS EM FALTAS NO MAPÃO GLOBAL (< 75% ANUAL)',
+      [185, 28, 28],
+      listaFaltas
+    );
 
-  const lista4Verm = ativos
-    .filter(a => a.criticoNotas4Mais)
-    .sort((a, b) => b.qtdNotasVermelhas - a.qtdNotasVermelhas);
-  renderSecaoTabela('3. CASOS CRÍTICOS EM RENDIMENTO (4 OU MAIS NOTAS VERMELHAS)', [194, 65, 12], lista4Verm);
+    const lista4Verm = pautaOrdenada
+      .filter(a => !a.reprovandoPorFaltasGlobal && a.criticoNotas4Mais)
+      .sort((a, b) => b.qtdNotasVermelhas - a.qtdNotasVermelhas || a.numChamada - b.numChamada);
+    renderSecaoTabela(
+      '2. NOTAS VERMELHAS NO BIMESTRE — 4 OU MAIS DISCIPLINAS (< 5,0)',
+      [194, 65, 12],
+      lista4Verm
+    );
 
-  const listaDiscOuBa = ativos
-    .filter(a => a.alertaDisciplinar || a.statusBuscaAtiva === 'CONSELHO_TUTELAR' || a.statusBuscaAtiva === 'AGUARDANDO_RETORNO')
-    .sort((a, b) => b.scoreGravidade - a.scoreGravidade || a.numChamada - b.numChamada);
-  renderSecaoTabela(
-    '4. QUESTÕES DISCIPLINARES RELEVANTES E BUSCA ATIVA CRÍTICA / CONSELHO TUTELAR',
-    [126, 34, 206],
-    listaDiscOuBa
-  );
-
-  const jaListados = new Set<string>([
-    ...listaAEE.map(a => a.chaveAluno),
-    ...listaFaltas.map(a => a.chaveAluno),
-    ...lista4Verm.map(a => a.chaveAluno),
-    ...listaDiscOuBa.map(a => a.chaveAluno)
-  ]);
-  const demaisPauta = pautaOrdenada.filter(a => !jaListados.has(a.chaveAluno));
-  renderSecaoTabela('5. DEMAIS ESTUDANTES PARA CONVERSA NO CONSELHO (ZONA LIMITE / 1 A 3 VERMELHAS)', [51, 65, 85], demaisPauta);
+    const lista1a3Verm = pautaOrdenada
+      .filter(a => !a.reprovandoPorFaltasGlobal && a.alertaNotas1a3)
+      .sort((a, b) => b.qtdNotasVermelhas - a.qtdNotasVermelhas || a.numChamada - b.numChamada);
+    renderSecaoTabela(
+      '3. NOTAS VERMELHAS NO BIMESTRE — 1 A 3 DISCIPLINAS (< 5,0)',
+      [51, 65, 85],
+      lista1a3Verm
+    );
+  }
 
   if (pautaOrdenada.length === 0) {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(9.5);
     doc.setTextColor(71, 85, 105);
-    doc.text('Nenhum estudante ativo em alerta crítico ou de pauta obrigatória nesta turma segundo o Mapão oficial.', marginX, curY + 4);
+    doc.text(
+      isConselhoFinal
+        ? 'Nenhum estudante ativo com 4 ou mais notas vermelhas ou menos de 75% de presença anual nesta turma segundo o Mapão oficial.'
+        : 'Nenhum estudante ativo com nota vermelha no bimestre ou estourado em faltas (< 75% anual) nesta turma segundo o Mapão oficial.',
+      marginX,
+      curY + 4
+    );
     curY += 12;
   }
 
@@ -529,11 +560,14 @@ export async function exportarAtaConselhoOficialPDF(
     curY += 2;
   };
 
-  // Síntese numérica oficial do Mapão + Disciplinar + Busca Ativa
-  const resumoOficial = `Estudantes ativos apurados no Mapão: ${stats.totalAtivos} (${stats.totalTransferidos} transferidos/inativos). Frequência global anual média: ${stats.mediaFreqAnual ?? '—'}% · Média global de notas: ${stats.mediaNotasTurma !== null ? stats.mediaNotasTurma.toFixed(1) : '—'}. Casos prioritários mapeados: ${stats.reprovandoFaltasCount} estudante(s) abaixo de 75% na frequência global anual, ${stats.criticosNotas4MaisCount} com 4 ou mais notas abaixo de 5,0, ${stats.casosAEECount} estudante(s) atendido(s) pelo AEE, ${stats.casosDisciplinaresCount} com registro(s) disciplinar(es) (${stats.totalOcorrenciasDisciplinaresTurma} ocorrência(s)) e ${stats.casosBuscaAtivaCount} em acompanhamento de Busca Ativa${stats.conselhoTutelarCount > 0 ? ` (${stats.conselhoTutelarCount} encaminhado(s) ao Conselho Tutelar)` : ''}.`;
+  // Síntese numérica oficial do Mapão
+  const isFinalAta = metadata.bimestreKey === 'FINAL';
+  const resumoOficial = isFinalAta
+    ? `Estudantes ativos apurados no Mapão: ${stats.totalAtivos} (${stats.totalTransferidos} transferidos/inativos). Frequência global anual média: ${stats.mediaFreqAnual ?? '—'}% · Média global de notas: ${stats.mediaNotasTurma !== null ? stats.mediaNotasTurma.toFixed(1) : '—'}. Pauta de discussão de retenção ou aprovação (4+ notas vermelhas ou <75% de presença anual): ${stats.pautaConselhoCount} estudante(s), sendo ${stats.reprovandoFaltasCount} abaixo de 75% na frequência global anual e ${stats.criticosNotas4MaisCount} com 4 ou mais notas abaixo de 5,0.`
+    : `Estudantes ativos apurados no Mapão: ${stats.totalAtivos} (${stats.totalTransferidos} transferidos/inativos). Frequência global anual média: ${stats.mediaFreqAnual ?? '—'}% · Média global de notas: ${stats.mediaNotasTurma !== null ? stats.mediaNotasTurma.toFixed(1) : '—'}. Pauta do Conselho Bimestral (nota vermelha no bimestre ou <75% de presença global anual): ${stats.pautaConselhoCount} estudante(s), sendo ${stats.reprovandoFaltasCount} estourado(s) em faltas no mapão global (<75% anual) e ${stats.comNotaVermelhaBimestreCount} com nota vermelha no bimestre (${stats.criticosNotas4MaisCount} com 4+ vermelhas).`;
   renderSecaoTexto('I. PANORAMA OFICIAL DO MAPÃO E ABERTURA', [resumoOficial, ata.aberturaPanorama].filter(Boolean).join('\n'));
   renderSecaoTexto('II. O QUE FOI FALADO E DISCUTIDO PELO CONSELHO (ANÁLISE PEDAGÓGICA)', ata.oqueFoiFaladoDiscurso);
-  renderSecaoTexto('III. O QUE FOI PENSADO E PROPOSTO (ESTRATÉGIAS, RECUPERAÇÃO E FOCO AEE)', ata.oqueFoiPensadoEstrategias);
+  renderSecaoTexto('III. O QUE FOI PENSADO E PROPOSTO (ESTRATÉGIAS E RECUPERAÇÃO)', ata.oqueFoiPensadoEstrategias);
   renderSecaoTexto(
     'IV. DECISÕES COLETIVAS E ENCAMINHAMENTOS',
     [ata.decisoesEncaminhamentos, observacoesGeraisTurma].filter(Boolean).join('\n')
