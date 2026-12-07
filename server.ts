@@ -4197,7 +4197,10 @@ DIRETRIZ DE ESTÁGIO:
 ${estagioDesejado && estagioDesejado !== 'auto' ? `O operador solicitou explicitamente o estágio: "${estagioDesejado}". Ajuste a mensagem para atender com precisão esta etapa.` : 'Identifique AUTOMATICAMENTE o estágio ideal conforme a Resolução SEDUC nº 39/2023, avaliando o excesso de contatos sem resposta, histórico de reincidência, gravidade das ausências e se já esgotou as instâncias escolares para Conselho Tutelar ou Ministério Público.'}
 `;
 
-      const modelosDisponiveis = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const modelosDisponiveis = sortCandidatesByHealth([
+        { model: 'gemini-3.1-flash-lite' },
+        { model: 'gemini-4-hydrogen' }
+      ]).map(c => c.model);
       let jsonResult: any;
       let sucesso = false;
 
@@ -4610,7 +4613,10 @@ ${anotacoesExtras ? `\n5. REGISTROS HISTÓRICOS COMPLEMENTARES (2025/2026, OFÍC
 ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto}` : ''}
 --- FIM DO DOSSIÊ ---`;
 
-      const modelosDisponiveis = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const modelosDisponiveis = sortCandidatesByHealth([
+        { model: 'gemini-3.1-flash-lite' },
+        { model: 'gemini-4-hydrogen' }
+      ]).map(c => c.model);
       let textoGerado = '';
 
       if (ai) {
@@ -5986,7 +5992,10 @@ Você deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
 }
 `;
 
-      const modelosDisponiveis = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const modelosDisponiveis = sortCandidatesByHealth([
+        { model: 'gemini-3.1-flash-lite' },
+        { model: 'gemini-4-hydrogen' }
+      ]).map(c => c.model);
       let jsonResult: any;
       let sucesso = false;
 

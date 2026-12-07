@@ -69,6 +69,27 @@ function obterAuthHeaders(): Record<string, string> {
   return headers;
 }
 
+const DIAS_EXTENSO_ATA = [
+  '', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez',
+  'onze', 'doze', 'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove', 'vinte',
+  'vinte e um', 'vinte e dois', 'vinte e três', 'vinte e quatro', 'vinte e cinco', 'vinte e seis',
+  'vinte e sete', 'vinte e oito', 'vinte e nove', 'trinta', 'trinta e um'
+];
+
+const MESES_EXTENSO_ATA = [
+  'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+  'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'
+];
+
+function limparMarkdownSimples(txt: string): string {
+  return String(txt || '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/\*(.*?)\*/g, '$1')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .trim();
+}
+
 export default function GeradorAtas() {
   const [subAba, setSubAba] = useState<'nova' | 'historico'>('nova');
 
@@ -537,6 +558,89 @@ export default function GeradorAtas() {
     }
   };
 
+  // Montagem institucional manual (100% local, sem IA) no formato oficial do Livro Ata SEDUC-SP
+  const handleMontarModeloPadrao = () => {
+    setErroMensagem(null);
+    setSucessoInfo(null);
+
+    if (!notasBrutas.trim()) {
+      setErroMensagem('Informe os pontos principais no campo Notas Brutas antes de montar o modelo padrão.');
+      return;
+    }
+
+    const matchData = /^\d{4}-\d{2}-\d{2}$/.test(dataAta) ? dataAta.split('-').map(Number) : null;
+    const hoje = new Date();
+    const anoNum = matchData ? matchData[0] : hoje.getFullYear();
+    const mesIdx = matchData ? matchData[1] - 1 : hoje.getMonth();
+    const diaNum = matchData ? matchData[2] : hoje.getDate();
+    const diaExtenso = DIAS_EXTENSO_ATA[diaNum] || String(diaNum);
+    const mesExtenso = MESES_EXTENSO_ATA[mesIdx] || 'janeiro';
+    const horaFmt = horarioAta && /^\d{2}:\d{2}/.test(horarioAta) ? horarioAta.slice(0, 5) : obterHorarioAtual();
+    const localFmt = tipoConfig.defaultLocal || 'dependências da E.E. Clóvis de Lucca';
+
+    const partesParticipantes: string[] = [];
+    if (tipoConfig.showFuncionarios && funcionariosSelecionados.length > 0) {
+      const nomesFunc = funcionariosSelecionados
+        .map(f => `${f.nome}${f.cargo ? ` (${f.cargo})` : ''}`)
+        .join(', ');
+      partesParticipantes.push(`os profissionais da unidade escolar: ${nomesFunc}`);
+    }
+    if (tipoConfig.showEstudantes && estudantesSelecionados.length > 0) {
+      const nomesEst = estudantesSelecionados
+        .map(e => `${e.nome}${e.turma ? ` (${e.turma})` : ''}`)
+        .join(', ');
+      partesParticipantes.push(`com foco nos(as) estudantes: ${nomesEst}`);
+    }
+    if (tipoConfig.showOutros && outrosParticipantes.trim()) {
+      partesParticipantes.push(`estando também presentes ${outrosParticipantes.trim()}`);
+    }
+
+    const trechoParticipantes =
+      partesParticipantes.length > 0
+        ? partesParticipantes.join('; ')
+        : tipoConfig.showEstudantes
+          ? 'os representantes da equipe escolar e demais participantes envolvidos'
+          : 'os profissionais da equipe escolar convocados para a pauta';
+
+    const paragrafoAbertura = `Aos ${diaExtenso} dias do mês de ${mesExtenso} do ano de ${anoNum}, às ${horaFmt}, nas ${localFmt}, reuniram-se ${trechoParticipantes}, com a finalidade de realizar ${tipoAta}, conforme pauta institucional estabelecida pela unidade escolar.`;
+
+    const blocosBrutos = limparMarkdownSimples(notasBrutas)
+      .split(/\n+/)
+      .map(l => l.trim())
+      .filter(Boolean)
+      .map(l => (/[.!?]$/.test(l) ? l : `${l}.`));
+
+    const paragrafosDesenvolvimento: string[] = [];
+    if (blocosBrutos.length <= 2) {
+      paragrafosDesenvolvimento.push(
+        `Durante o desenvolvimento da reunião, registrou-se o tratamento dos seguintes pontos e encaminhamentos: ${blocosBrutos.join(' ')}`
+      );
+    } else {
+      const meio = Math.ceil(blocosBrutos.length / 2);
+      paragrafosDesenvolvimento.push(
+        `No decorrer dos trabalhos, foram apresentados e analisados os seguintes pontos da pauta: ${blocosBrutos.slice(0, meio).join(' ')}`
+      );
+      paragrafosDesenvolvimento.push(
+        `Dando continuidade às tratativas, registrou-se e pactuou-se os seguintes encaminhamentos e deliberações: ${blocosBrutos.slice(meio).join(' ')}`
+      );
+    }
+
+    const paragrafoEncerramento =
+      'Nada mais havendo a tratar, deu-se por encerrada a presente reunião, da qual, para constar, eu, na qualidade de responsável pela lavratura, redigi a presente ata que, lida e achada conforme, segue assinada pelos presentes.';
+
+    const ataMontada = [paragrafoAbertura, ...paragrafosDesenvolvimento, paragrafoEncerramento].join('\n\n');
+    setTextoAta(ataMontada);
+
+    const resumoCurto = blocosBrutos.join(' ').slice(0, 260);
+    setResumoDossie(
+      `Realizada ${tipoAta} em ${formatarDataBR(dataAta)} às ${horaFmt}. ${resumoCurto}${blocosBrutos.join(' ').length > 260 ? '...' : ''}`
+    );
+
+    if (typeof (window as any).showToast === 'function') {
+      (window as any).showToast('Modelo oficial SEDUC-SP montado sem IA. Revise e edite livremente antes de salvar.', 'success');
+    }
+  };
+
   const handleSalvarEIntegrar = async () => {
     setErroMensagem(null);
     setSucessoInfo(null);
@@ -875,7 +979,7 @@ export default function GeradorAtas() {
             <i className="fa-solid fa-circle-exclamation text-rose-600 mt-0.5"></i>
             <span>{erroMensagem}</span>
           </div>
-          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
             {notasBrutas.trim() && !estruturandoIA && /503|alta demanda|timeout|demorou|instável/i.test(erroMensagem) && (
               <button
                 type="button"
@@ -883,7 +987,17 @@ export default function GeradorAtas() {
                 className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold transition cursor-pointer"
               >
                 <i className="fa-solid fa-rotate-right mr-1.5"></i>
-                Tentar novamente
+                Tentar IA novamente
+              </button>
+            )}
+            {notasBrutas.trim() && !estruturandoIA && /503|429|alta demanda|cota|limite|timeout|demorou/i.test(erroMensagem) && (
+              <button
+                type="button"
+                onClick={handleMontarModeloPadrao}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition cursor-pointer"
+              >
+                <i className="fa-solid fa-file-lines mr-1.5"></i>
+                Usar Modelo Padrão (sem IA)
               </button>
             )}
             <button
@@ -1217,24 +1331,37 @@ export default function GeradorAtas() {
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none leading-relaxed"
               />
 
-              <button
-                type="button"
-                onClick={handleEstruturarComIA}
-                disabled={estruturandoIA || !notasBrutas.trim()}
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-indigo-900 disabled:bg-slate-300 text-white font-bold text-sm flex items-center justify-center gap-2 transition whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
-              >
-                {estruturandoIA ? (
-                  <>
-                    <i className="fa-solid fa-spinner fa-spin"></i>
-                    {statusIA || 'Estruturando Ata Oficial com IA...'}
-                  </>
-                ) : (
-                  <>
-                    <i className="fa-solid fa-wand-magic-sparkles text-amber-300"></i>
-                    Estruturar Ata com IA
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleEstruturarComIA}
+                  disabled={estruturandoIA || !notasBrutas.trim()}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-indigo-900 disabled:bg-slate-300 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {estruturandoIA ? (
+                    <>
+                      <i className="fa-solid fa-spinner fa-spin"></i>
+                      <span className="truncate">{statusIA || 'Estruturando com IA...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <i className="fa-solid fa-wand-magic-sparkles text-amber-300"></i>
+                      Estruturar Ata com IA
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleMontarModeloPadrao}
+                  disabled={estruturandoIA || !notasBrutas.trim()}
+                  className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+                  title="Monta imediatamente a ata no padrão oficial SEDUC-SP sem usar cota da IA"
+                >
+                  <i className="fa-solid fa-file-lines text-indigo-700"></i>
+                  Modelo Oficial (sem IA)
+                </button>
+              </div>
             </div>
           </div>
 
