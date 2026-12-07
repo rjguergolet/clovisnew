@@ -58,7 +58,8 @@ function invalidateClientCollectionCache(collectionName: string) {
   if (!collectionName) return;
   const prefix = `/api/db/${encodeURIComponent(collectionName)}`;
   for (const key of Array.from(shortGetDocsCache.keys())) {
-    if (key === prefix || key.startsWith(`${prefix}?`)) {
+    const urlPart = key.includes('::') ? key.split('::').slice(1).join('::') : key;
+    if (urlPart === prefix || urlPart.startsWith(`${prefix}?`)) {
       shortGetDocsCache.delete(key);
     }
   }
@@ -181,20 +182,22 @@ export async function getDocs<T = any>(queryOrCol: MongoCollectionRef | MongoQue
 
   const queryString = queryParams.toString();
   const url = `/api/db/${encodeURIComponent(colName)}${queryString ? `?${queryString}` : ''}`;
+  const authSessionKey = typeof window !== 'undefined' ? (localStorage.getItem('clovis_auth_token') || 'anon') : 'srv';
+  const cacheKey = `${authSessionKey}::${url}`;
 
-  const cachedShort = shortGetDocsCache.get(url);
+  const cachedShort = shortGetDocsCache.get(cacheKey);
   if (cachedShort && (Date.now() - cachedShort.ts < SHORT_CACHE_TTL_MS)) {
     return cachedShort.snap as MongoQuerySnapshot<T>;
   }
 
-  const existingPromise = inFlightGetDocs.get(url);
+  const existingPromise = inFlightGetDocs.get(cacheKey);
   if (existingPromise) {
     return existingPromise as Promise<MongoQuerySnapshot<T>>;
   }
 
   const execFetch = (async (): Promise<MongoQuerySnapshot<T>> => {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: getBridgeReadHeaders() });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} ao consultar ${colName}`);
       }
@@ -285,7 +288,7 @@ export async function getDocs<T = any>(queryOrCol: MongoCollectionRef | MongoQue
       empty: docs.length === 0,
       forEach: (cb) => docs.forEach(cb)
     };
-    shortGetDocsCache.set(url, { snap: snapshot, ts: Date.now() });
+    shortGetDocsCache.set(cacheKey, { snap: snapshot, ts: Date.now() });
     return snapshot;
   } catch (err: any) {
     console.warn(`[MongoDB Atlas] Aviso ao consultar '${colName}':`, err.message);
@@ -364,11 +367,11 @@ export async function getDocs<T = any>(queryOrCol: MongoCollectionRef | MongoQue
   }
   })();
 
-  inFlightGetDocs.set(url, execFetch);
+  inFlightGetDocs.set(cacheKey, execFetch);
   try {
     return await execFetch;
   } finally {
-    inFlightGetDocs.delete(url);
+    inFlightGetDocs.delete(cacheKey);
   }
 }
 
@@ -380,7 +383,7 @@ export async function getDoc<T = any>(docRef: MongoDocRef): Promise<MongoDocumen
   const url = `/api/db/${encodeURIComponent(colName)}/${encodeURIComponent(id)}`;
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { headers: getBridgeReadHeaders() });
     if (res.status === 404) {
       return {
         id,
@@ -407,6 +410,12 @@ export async function getDoc<T = any>(docRef: MongoDocRef): Promise<MongoDocumen
       data: () => undefined
     };
   }
+}
+
+function getBridgeReadHeaders(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  const token = localStorage.getItem('clovis_auth_token');
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 function getBridgeAuthHeaders(): Record<string, string> {
@@ -582,7 +591,7 @@ export function onSnapshot(
 export async function getCountFromServer(target: MongoCollectionRef | MongoQuery): Promise<{ data: () => { count: number } }> {
   const colName = target.type === 'collection' ? target.collection : target.collectionRef.collection;
   try {
-    const res = await fetch(`/api/db/${encodeURIComponent(colName)}/count`);
+    const res = await fetch(`/api/db/${encodeURIComponent(colName)}/count`, { headers: getBridgeReadHeaders() });
     if (res.ok) {
       const json = await res.json();
       return { data: () => ({ count: json.count || 0 }) };

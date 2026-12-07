@@ -21,8 +21,8 @@ import { getAuthHeaders } from '../lib/mongoAuthBridge';
  * Acesso exclusivo: Diretor, Vice-Diretor, CGPG e PAAC.
  *
  * HIERARQUIA DE VISIBILIDADE:
- * 1. Diretor: visualiza tudo (Diretor, Vice, CGPG, PAAC, Secretaria)
- * 2. Vice-Diretor: visualiza Vice, CGPG, PAAC, Secretaria (não visualiza anotações do Diretor)
+ * 1. Diretor / Sênior/GOE: visualiza tudo (Diretor, Vice, CGPG, PAAC, Secretaria)
+ * 2. Vice-Diretor: visualiza tudo (Diretor, Vice, CGPG, PAAC, Secretaria)
  * 3. CGPG: visualiza CGPG, PAAC, Secretaria (não visualiza anotações do Diretor e Vice)
  * 4. PAAC: visualiza PAAC e Secretaria (não visualiza anotações de Diretor, Vice e CGPG)
  * 5. Secretaria: visualiza apenas as anotações da Secretaria (nível mais baixo, sem ver anotações da gestão escolar)
@@ -41,7 +41,7 @@ export const HIERARQUIA_CONFIG = {
     codigo: 'VICE_DIRETOR',
     badgeClass: 'bg-blue-50/90 text-blue-900 border-blue-200/70',
     pillClass: 'bg-blue-50/90 text-blue-900 border-blue-200/70',
-    descricao: 'Nível 2 (Anotações de Vice-Diretor, CGPG, PAAC e Secretaria)'
+    descricao: 'Nível 2 (Acesso Total: anotações de Diretor, Vice-Diretor, CGPG, PAAC e Secretaria)'
   },
   3: {
     nome: 'CGPG',
@@ -411,15 +411,22 @@ export default function Professores({ userRole }) {
   }, [isAuthorized, carregarUsuarios]);
 
   // FILTRO HIERÁRQUICO FUNDAMENTAL:
-  // "abre o modulo professores para a secretária poder fazer anotações (sem ver as nossas, é o nivel mais baixo)"
-  // Viewer Nível 1 (Diretor) -> Vê autorNivel 1, 2, 3, 4, 5 (autorNivel >= 1)
-  // Viewer Nível 2 (Vice) -> Vê autorNivel 2, 3, 4, 5 (autorNivel >= 2)
+  // "deixa direção e vice ver tudo. O resto fica igual."
+  // Viewer Nível 1 (Diretor / Sênior/GOE) -> Vê tudo (1, 2, 3, 4, 5)
+  // Viewer Nível 2 (Vice-Diretor) -> Vê tudo (1, 2, 3, 4, 5)
   // Viewer Nível 3 (CGPG) -> Vê autorNivel 3, 4, 5 (autorNivel >= 3)
   // Viewer Nível 4 (PAAC) -> Vê autorNivel 4, 5 (autorNivel >= 4)
   // Viewer Nível 5 (Secretaria) -> Vê APENAS autorNivel 5 (anotações da própria secretaria, sem ver as da equipe gestora)
   const anotacoesPermitidas = useMemo(() => {
     return anotacoes.filter(item => {
-      const nivelItem = Number(item.autorNivel || 999);
+      if (viewerNivel <= 2) {
+        return true;
+      }
+      const nivelRaw = Number(item.autorNivel);
+      const nivelItem =
+        Number.isFinite(nivelRaw) && nivelRaw > 0
+          ? nivelRaw
+          : (item.autorCargo ? getHierarchyInfo(item.autorCargo).nivel : 999);
       if (viewerNivel === 5) {
         return nivelItem === 5 || (item.autorCargo && String(item.autorCargo).toUpperCase().includes('SECRETAR'));
       }
@@ -476,8 +483,15 @@ export default function Professores({ userRole }) {
       if (filtroCategoriaAnotacao && a.categoria !== filtroCategoriaAnotacao) {
         return false;
       }
-      if (filtroNivelAutor && String(a.autorNivel) !== String(filtroNivelAutor)) {
-        return false;
+      if (filtroNivelAutor) {
+        const nivelRaw = Number(a.autorNivel);
+        const nivelEfetivo =
+          Number.isFinite(nivelRaw) && nivelRaw > 0
+            ? nivelRaw
+            : (a.autorCargo ? getHierarchyInfo(a.autorCargo).nivel : 999);
+        if (String(nivelEfetivo) !== String(filtroNivelAutor)) {
+          return false;
+        }
       }
       if (buscaTextoAnotacao) {
         const t = buscaTextoAnotacao.toLowerCase();
@@ -1215,7 +1229,10 @@ export default function Professores({ userRole }) {
           <div className="flex items-center gap-2">
             <i className="fa-solid fa-circle-info text-indigo-600 text-sm shrink-0"></i>
             <span>
-              <strong className="font-semibold text-slate-700">Regra de visibilidade:</strong> Você visualiza anotações do seu nível e dos níveis inferiores.
+              <strong className="font-semibold text-slate-700">Regra de visibilidade:</strong>{' '}
+              {viewerNivel <= 2
+                ? 'Direção e Vice-Direção visualizam todas as anotações do módulo.'
+                : 'Você visualiza anotações do seu nível e dos níveis inferiores.'}
             </span>
           </div>
           <div className="flex items-center gap-1.5 text-[11px] overflow-x-auto no-scrollbar pb-0.5">
@@ -1533,7 +1550,7 @@ export default function Professores({ userRole }) {
                 className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer"
               >
                 <option value="">Todos os Autores</option>
-                {viewerNivel <= 1 && <option value="1">1. Diretor</option>}
+                {viewerNivel <= 2 && <option value="1">1. Diretor</option>}
                 {viewerNivel <= 2 && <option value="2">2. Vice-Diretor</option>}
                 {viewerNivel <= 3 && <option value="3">3. CGPG</option>}
                 {viewerNivel <= 4 && <option value="4">4. PAAC</option>}
@@ -1992,7 +2009,7 @@ export default function Professores({ userRole }) {
               <div className="p-3 bg-indigo-50/80 border border-indigo-200/60 border-l-4 border-l-indigo-600 rounded-xl text-xs text-slate-800 flex items-center gap-2.5">
                 <i className="fa-solid fa-shield-halved text-indigo-600 text-base shrink-0"></i>
                 <div>
-                  <strong className="font-semibold">Gravação Segura:</strong> Este registro será vinculado ao seu nível <strong className="font-semibold">{hierarquiaConfig.nome} (Nível {viewerNivel})</strong>. Perfis inferiores não terão permissão de leitura.
+                  <strong className="font-semibold">Gravação Segura:</strong> Este registro será vinculado ao seu nível <strong className="font-semibold">{hierarquiaConfig.nome} (Nível {viewerNivel})</strong>. {viewerNivel <= 2 ? 'Apenas Direção e Vice-Direção têm permissão de leitura.' : 'Perfis inferiores ao seu não terão permissão de leitura.'}
                 </div>
               </div>
 

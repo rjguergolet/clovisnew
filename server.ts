@@ -1464,7 +1464,52 @@ async function startServer() {
         }
       }
 
+      const ROLES_MODULO_PROFESSORES = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'];
+      const podeVerAnotacaoProfessorServer = (realRole: string, item: any): boolean => {
+        if (['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realRole)) {
+          return true;
+        }
+        const nivelPorCargo: Record<string, number> = {
+          DIRETOR: 1,
+          SENIOR_GOE: 1,
+          VICE_DIRETOR: 2,
+          CGPG: 3,
+          PAAC: 4,
+          SECRETARIA: 5
+        };
+        const cargoNorm = normalizarRoleBackend(item?.autorCargo);
+        const nivelRaw = Number(item?.autorNivel);
+        const nivelItem =
+          Number.isFinite(nivelRaw) && nivelRaw > 0
+            ? nivelRaw
+            : (nivelPorCargo[cargoNorm] ?? 999);
+        if (realRole === 'SECRETARIA') {
+          return nivelItem === 5 || cargoNorm === 'SECRETARIA' || String(item?.autorCargo || '').toUpperCase().includes('SECRETAR');
+        }
+        const viewerNivel = nivelPorCargo[realRole] ?? 999;
+        return nivelItem >= viewerNivel;
+      };
+
+      let realUserProfessoresGet: { id: string; email: string; realRole: string; nome?: string } | null = null;
+      if (realColGet === 'professores_anotacoes') {
+        realUserProfessoresGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserProfessoresGet) {
+          return res.status(401).json({
+            error: 'Autenticação obrigatória para consultar anotações do módulo Professores.'
+          });
+        }
+        if (!ROLES_MODULO_PROFESSORES.includes(realUserProfessoresGet.realRole)) {
+          return res.status(403).json({
+            error: `Acesso restrito: o perfil "${realUserProfessoresGet.realRole}" não possui permissão no módulo Professores.`
+          });
+        }
+      }
+
       let docs = await getDocs(collection, queryParams, { limit, sort });
+
+      if (realColGet === 'professores_anotacoes' && realUserProfessoresGet) {
+        docs = docs.filter((d: any) => podeVerAnotacaoProfessorServer(realUserProfessoresGet!.realRole, d));
+      }
 
       // Se for coleção de recados/mural, expurga qualquer resquício de boas-vindas do ano letivo
       // e garante que qualquer recado arquivado automaticamente seja desarquivado
@@ -1877,6 +1922,44 @@ async function startServer() {
       }
       if (!doc) {
         return res.status(404).json({ error: 'Documento não encontrado' });
+      }
+      if (resolveCollectionName(collection) === 'professores_anotacoes') {
+        const realUserDocGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserDocGet) {
+          return res.status(401).json({
+            error: 'Autenticação obrigatória para consultar anotações do módulo Professores.'
+          });
+        }
+        if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'].includes(realUserDocGet.realRole)) {
+          return res.status(403).json({
+            error: `Acesso restrito: o perfil "${realUserDocGet.realRole}" não possui permissão no módulo Professores.`
+          });
+        }
+        if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realUserDocGet.realRole)) {
+          const nivelPorCargo: Record<string, number> = {
+            DIRETOR: 1,
+            SENIOR_GOE: 1,
+            VICE_DIRETOR: 2,
+            CGPG: 3,
+            PAAC: 4,
+            SECRETARIA: 5
+          };
+          const cargoNorm = normalizarRoleBackend((doc as any)?.autorCargo);
+          const nivelRaw = Number((doc as any)?.autorNivel);
+          const nivelItem =
+            Number.isFinite(nivelRaw) && nivelRaw > 0
+              ? nivelRaw
+              : (nivelPorCargo[cargoNorm] ?? 999);
+          const permitido =
+            realUserDocGet.realRole === 'SECRETARIA'
+              ? nivelItem === 5 || cargoNorm === 'SECRETARIA' || String((doc as any)?.autorCargo || '').toUpperCase().includes('SECRETAR')
+              : nivelItem >= (nivelPorCargo[realUserDocGet.realRole] ?? 999);
+          if (!permitido) {
+            return res.status(403).json({
+              error: 'Acesso negado: esta anotação está acima do seu nível de visibilidade no módulo Professores.'
+            });
+          }
+        }
       }
       if (['mural_recados', 'mural_recados_memoria', 'mural'].includes(collection) && isBoasVindasRecado(doc)) {
         deleteDoc(collection, id).catch(() => {});
