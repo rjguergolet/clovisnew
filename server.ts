@@ -63,11 +63,41 @@ function getGeminiApiKey(): string {
   return String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.API_KEY || '').trim();
 }
 
+const geminiModelCooldownUntil = new Map<string, number>();
+const geminiModelQuotaUntil = new Map<string, number>();
+
+function isGeminiQuotaError(err: any): boolean {
+  const status = Number(err?.status || err?.code || 0);
+  const raw = String(err?.message || err || '');
+  const lower = raw.toLowerCase();
+  return (
+    status === 429 ||
+    raw.includes('"code":429') ||
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  );
+}
+
+function isGeminiDailyQuotaError(err: any): boolean {
+  const raw = String(err?.message || err || '');
+  const lower = raw.toLowerCase();
+  return (
+    isGeminiQuotaError(err) &&
+    (lower.includes('per day') ||
+      lower.includes('free_tier_requests') ||
+      lower.includes('daily') ||
+      /retry in \d+h/i.test(raw))
+  );
+}
+
 function getSharedGeminiClient(): GoogleGenAI | null {
   const apiKey = getGeminiApiKey();
   if (!apiKey) return null;
   if (!sharedGeminiClient || sharedGeminiApiKey !== apiKey) {
     sharedGeminiApiKey = apiKey;
+    geminiModelCooldownUntil.clear();
+    geminiModelQuotaUntil.clear();
     sharedGeminiClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -100,16 +130,33 @@ function isTransientGeminiError(err: any): boolean {
   );
 }
 
-const geminiModelCooldownUntil = new Map<string, number>();
-
 function markGeminiModelCooldown(model: string, durationMs: number) {
   geminiModelCooldownUntil.set(model, Date.now() + durationMs);
 }
 
-function sortCandidatesByHealth<T extends { model: string }>(candidates: T[]): T[] {
+function markGeminiModelQuotaExhausted(model: string, err?: any) {
+  const durationMs = isGeminiDailyQuotaError(err) ? 30 * 60 * 1000 : 75 * 1000;
+  geminiModelQuotaUntil.set(model, Date.now() + durationMs);
+  geminiModelCooldownUntil.set(model, Date.now() + durationMs);
+}
+
+function clearGeminiModelHealth(model: string) {
+  geminiModelCooldownUntil.delete(model);
+  geminiModelQuotaUntil.delete(model);
+}
+
+function sortCandidatesByHealth<T extends { model: string }>(
+  candidates: T[],
+  options?: { skipQuotaExhausted?: boolean }
+): T[] {
   const now = Date.now();
-  const saudaveis = candidates.filter(c => (geminiModelCooldownUntil.get(c.model) || 0) <= now);
-  const emCooldown = candidates.filter(c => (geminiModelCooldownUntil.get(c.model) || 0) > now);
+  const skipQuota = options?.skipQuotaExhausted !== false;
+  const naoExauridos = candidates.filter(c => (geminiModelQuotaUntil.get(c.model) || 0) <= now);
+  const pool = skipQuota && naoExauridos.length > 0 ? naoExauridos : candidates;
+  const saudaveis = pool.filter(c => (geminiModelCooldownUntil.get(c.model) || 0) <= now);
+  const emCooldown = pool
+    .filter(c => (geminiModelCooldownUntil.get(c.model) || 0) > now)
+    .sort((a, b) => (geminiModelCooldownUntil.get(a.model) || 0) - (geminiModelCooldownUntil.get(b.model) || 0));
   return [...saudaveis, ...emCooldown];
 }
 
@@ -4895,16 +4942,17 @@ ${String(notasBrutas).trim()}`;
       const formatarErroGeminiAmigavel = (err: any): { status: number; message: string; retryable: boolean } => {
         const rawMsg = String(err?.message || err || '');
         const lower = rawMsg.toLowerCase();
-        const is429 =
-          err?.status === 429 ||
-          rawMsg.includes('"code":429') ||
-          rawMsg.includes('RESOURCE_EXHAUSTED') ||
-          lower.includes('quota') ||
-          lower.includes('rate limit');
-        if (is429) {
+        if (isGeminiDailyQuotaError(err)) {
           return {
             status: 429,
-            message: 'Limite temporário de requisições da API Gemini atingido (429). Aguarde alguns segundos e tente novamente, ou verifique a cota da chave em Settings > Secrets.',
+            message: 'A cota diária gratuita da chave Gemini API foi atingida (429). Para aumentar o limite imediatamente, selecione uma chave com faturamento ativo em Settings > Secrets ou aguarde a renovação diária.',
+            retryable: false
+          };
+        }
+        if (isGeminiQuotaError(err)) {
+          return {
+            status: 429,
+            message: 'Limite temporário de requisições por minuto da API Gemini atingido (429). Aguarde cerca de 30 segundos e tente novamente, ou utilize uma chave com faturamento ativo em Settings > Secrets.',
             retryable: false
           };
         }
@@ -4923,7 +4971,7 @@ ${String(notasBrutas).trim()}`;
         if (isTimeout) {
           return {
             status: 504,
-            message: 'O serviço de IA demorou mais do que o esperado para responder. Clique novamente em Estruturar Ata com IA.',
+            message: 'O serviço de IA demorou mais do que o esperado para responder. Aguarde alguns segundos e clique novamente em Estruturar Ata com IA.',
             retryable: true
           };
         }
@@ -4936,7 +4984,7 @@ ${String(notasBrutas).trim()}`;
         if (is503) {
           return {
             status: 503,
-            message: 'O serviço Gemini AI está temporariamente com alta demanda (503). Aguarde alguns segundos e clique novamente em Estruturar Ata com IA.',
+            message: 'O serviço Gemini AI está temporariamente com alta demanda nos servidores do Google (503). Aguarde alguns segundos e clique novamente em Estruturar Ata com IA.',
             retryable: true
           };
         }
@@ -4962,26 +5010,16 @@ ${String(notasBrutas).trim()}`;
         return { textoAtaLimpo, resumoLimpo };
       };
 
+      // Prioriza gemini-3.1-flash-lite (alta vazão e menor consumo de cota diária gratuita), com fallback para gemini-4-hydrogen
       const ataCandidatesBase: Array<{ model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = [
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 28000 },
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22000 }
+        { model: 'gemini-3.1-flash-lite', timeoutMs: 25000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 28000 }
       ];
       const ataCandidates = sortCandidatesByHealth(ataCandidatesBase);
 
       const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-      const retryDelaysMs = [0, 1500, 3500, 6000];
-      const withJitter = (baseMs: number) => (baseMs <= 0 ? 0 : baseMs + Math.floor(Math.random() * 500));
-      const isQuotaErr = (err: any): boolean => {
-        const raw = String(err?.message || err || '');
-        const lower = raw.toLowerCase();
-        return (
-          err?.status === 429 ||
-          raw.includes('"code":429') ||
-          raw.includes('RESOURCE_EXHAUSTED') ||
-          lower.includes('quota') ||
-          lower.includes('rate limit')
-        );
-      };
+      const retryDelaysMs = [0, 2200, 5000];
+      const withJitter = (baseMs: number) => (baseMs <= 0 ? 0 : baseMs + Math.floor(Math.random() * 600));
       const isFatalAuthOrBadReq = (err: any): boolean => {
         const status = Number(err?.status || err?.code || 0);
         const raw = String(err?.message || err || '');
@@ -5047,6 +5085,8 @@ ${String(notasBrutas).trim()}`;
         let fullText = '';
         let modeloUsado = ataCandidates[0].model;
         let lastErr: any = null;
+        let lastTransientErr: any = null;
+        let lastQuotaErr: any = null;
         let streamCompleted = false;
         let enviouAlgumChunk = false;
         const rateLimitedModels = new Set<string>();
@@ -5057,16 +5097,17 @@ ${String(notasBrutas).trim()}`;
           for (let round = 0; round < retryDelaysMs.length; round++) {
             if (clientClosed) break;
             if (retryDelaysMs[round] > 0) {
-              res.write(`: aguardando-nova-tentativa\n\n`);
+              res.write(`data: ${JSON.stringify({ status: `Alta demanda na IA — tentativa ${round + 1} de ${retryDelaysMs.length}...` })}\n\n`);
               if (typeof (res as any).flush === 'function') (res as any).flush();
               await sleepMs(withJitter(retryDelaysMs[round]));
             }
 
             let anyTransient = false;
-            const roundCandidates = sortCandidatesByHealth(ataCandidatesBase);
+            const roundCandidates = sortCandidatesByHealth(ataCandidatesBase).filter(c => !rateLimitedModels.has(c.model));
+            if (roundCandidates.length === 0) break;
+
             for (const cand of roundCandidates) {
               if (clientClosed) break outerStreamLoop;
-              if (rateLimitedModels.has(cand.model)) continue;
               if (round > 0 && timedOutModels.has(cand.model) && timedOutModels.size < roundCandidates.length) continue;
               try {
                 if (enviouAlgumChunk) {
@@ -5113,8 +5154,9 @@ ${String(notasBrutas).trim()}`;
                 );
 
                 if (fullText.trim()) {
-                  geminiModelCooldownUntil.delete(cand.model);
+                  clearGeminiModelHealth(cand.model);
                   lastErr = null;
+                  lastTransientErr = null;
                   streamCompleted = true;
                   break outerStreamLoop;
                 }
@@ -5125,15 +5167,17 @@ ${String(notasBrutas).trim()}`;
                   console.warn(`[API AI Estruturar Ata Stream] Erro fatal em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
                   break outerStreamLoop;
                 }
-                if (isQuotaErr(candErr)) {
+                if (isGeminiQuotaError(candErr)) {
+                  lastQuotaErr = candErr;
                   rateLimitedModels.add(cand.model);
-                  markGeminiModelCooldown(cand.model, 180000);
+                  markGeminiModelQuotaExhausted(cand.model, candErr);
                 } else if (isTransientGeminiError(candErr)) {
+                  lastTransientErr = candErr;
                   anyTransient = true;
                   if (isTimeoutErr(candErr)) {
                     timedOutModels.add(cand.model);
                   }
-                  markGeminiModelCooldown(cand.model, 30000);
+                  markGeminiModelCooldown(cand.model, 25000);
                 }
                 console.warn(`[API AI Estruturar Ata Stream][rodada ${round + 1}] Falha em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
               }
@@ -5142,46 +5186,47 @@ ${String(notasBrutas).trim()}`;
           }
 
           // Fallback único não-streaming caso o streaming tenha sofrido instabilidade transitória
-          if (!clientClosed && !streamCompleted && (!lastErr || (!isFatalAuthOrBadReq(lastErr) && rateLimitedModels.size < ataCandidatesBase.length))) {
-            const fallbackCandidates = sortCandidatesByHealth(ataCandidatesBase).filter(c => !rateLimitedModels.has(c.model));
+          const fallbackCandidates = sortCandidatesByHealth(ataCandidatesBase).filter(c => !rateLimitedModels.has(c.model));
+          if (!clientClosed && !streamCompleted && lastTransientErr && !isFatalAuthOrBadReq(lastErr) && fallbackCandidates.length > 0) {
             const fallbackCand = fallbackCandidates[0];
-            if (fallbackCand) {
-              try {
-                res.write(`: fallback-nao-streaming\n\n`);
-                if (typeof (res as any).flush === 'function') (res as any).flush();
-                await sleepMs(2000);
-                if (!clientClosed) {
-                  modeloUsado = fallbackCand.model;
-                  const configObj: any = { systemInstruction };
-                  if (fallbackCand.thinkingLevel) {
-                    configObj.thinkingConfig = { thinkingLevel: fallbackCand.thinkingLevel };
-                  }
-                  const fallbackResp = await withGeminiTimeout(
-                    ai.models.generateContent({
-                      model: fallbackCand.model,
-                      contents: promptUser,
-                      config: configObj
-                    }),
-                    fallbackCand.timeoutMs,
-                    fallbackCand.model
-                  );
-                  const textFallback = (fallbackResp.text || '').trim();
-                  if (textFallback) {
-                    fullText = textFallback;
-                    geminiModelCooldownUntil.delete(fallbackCand.model);
-                    lastErr = null;
-                    streamCompleted = true;
-                  }
+            try {
+              res.write(`data: ${JSON.stringify({ status: 'Finalizando via modo alternativo da IA...' })}\n\n`);
+              if (typeof (res as any).flush === 'function') (res as any).flush();
+              await sleepMs(2500);
+              if (!clientClosed) {
+                modeloUsado = fallbackCand.model;
+                const configObj: any = { systemInstruction };
+                if (fallbackCand.thinkingLevel) {
+                  configObj.thinkingConfig = { thinkingLevel: fallbackCand.thinkingLevel };
                 }
-              } catch (fbErr: any) {
-                lastErr = fbErr;
-                if (isQuotaErr(fbErr)) {
-                  markGeminiModelCooldown(fallbackCand.model, 180000);
-                } else if (isTransientGeminiError(fbErr)) {
-                  markGeminiModelCooldown(fallbackCand.model, 30000);
+                const fallbackResp = await withGeminiTimeout(
+                  ai.models.generateContent({
+                    model: fallbackCand.model,
+                    contents: promptUser,
+                    config: configObj
+                  }),
+                  fallbackCand.timeoutMs,
+                  fallbackCand.model
+                );
+                const textFallback = (fallbackResp.text || '').trim();
+                if (textFallback) {
+                  fullText = textFallback;
+                  clearGeminiModelHealth(fallbackCand.model);
+                  lastErr = null;
+                  lastTransientErr = null;
+                  streamCompleted = true;
                 }
-                console.warn(`[API AI Estruturar Ata Stream->JSON Fallback] Falha em ${fallbackCand.model}:`, String(fbErr?.message || fbErr || '').slice(0, 180));
               }
+            } catch (fbErr: any) {
+              lastErr = fbErr;
+              if (isGeminiQuotaError(fbErr)) {
+                lastQuotaErr = fbErr;
+                markGeminiModelQuotaExhausted(fallbackCand.model, fbErr);
+              } else if (isTransientGeminiError(fbErr)) {
+                lastTransientErr = fbErr;
+                markGeminiModelCooldown(fallbackCand.model, 25000);
+              }
+              console.warn(`[API AI Estruturar Ata Stream->JSON Fallback] Falha em ${fallbackCand.model}:`, String(fbErr?.message || fbErr || '').slice(0, 180));
             }
           }
         } finally {
@@ -5191,8 +5236,12 @@ ${String(notasBrutas).trim()}`;
         if (clientClosed) return;
 
         if (!streamCompleted || (lastErr && !fullText.trim())) {
-          const amigavel = formatarErroGeminiAmigavel(lastErr || new Error('Não foi possível obter resposta completa do serviço de IA.'));
-          res.write(`data: ${JSON.stringify({ error: amigavel.message, retryable: amigavel.retryable })}\n\n`);
+          // Se houve erro transitório (ex: 503) em um modelo disponível, não mascara com 429 de um modelo secundário já exaurido
+          const erroReportado = isFatalAuthOrBadReq(lastErr)
+            ? lastErr
+            : (lastTransientErr || lastQuotaErr || lastErr || new Error('Não foi possível obter resposta completa do serviço de IA.'));
+          const amigavel = formatarErroGeminiAmigavel(erroReportado);
+          res.write(`data: ${JSON.stringify({ error: amigavel.message, retryable: amigavel.retryable, statusCode: amigavel.status })}\n\n`);
           return res.end();
         }
 
@@ -5208,6 +5257,8 @@ ${String(notasBrutas).trim()}`;
       let rawText = '';
       let modeloUsado = ataCandidates[0].model;
       let lastErr: any = null;
+      let lastTransientErr: any = null;
+      let lastQuotaErr: any = null;
       const rateLimitedModels = new Set<string>();
       const timedOutModels = new Set<string>();
 
@@ -5217,9 +5268,10 @@ ${String(notasBrutas).trim()}`;
           await sleepMs(withJitter(retryDelaysMs[round]));
         }
         let anyTransient = false;
-        const roundCandidates = sortCandidatesByHealth(ataCandidatesBase);
+        const roundCandidates = sortCandidatesByHealth(ataCandidatesBase).filter(c => !rateLimitedModels.has(c.model));
+        if (roundCandidates.length === 0) break;
+
         for (const cand of roundCandidates) {
-          if (rateLimitedModels.has(cand.model)) continue;
           if (round > 0 && timedOutModels.has(cand.model) && timedOutModels.size < roundCandidates.length) continue;
           try {
             modeloUsado = cand.model;
@@ -5238,8 +5290,9 @@ ${String(notasBrutas).trim()}`;
             );
             rawText = (response.text || '').trim();
             if (rawText) {
-              geminiModelCooldownUntil.delete(cand.model);
+              clearGeminiModelHealth(cand.model);
               lastErr = null;
+              lastTransientErr = null;
               break outerNonStreamLoop;
             }
           } catch (candErr: any) {
@@ -5248,15 +5301,17 @@ ${String(notasBrutas).trim()}`;
               console.warn(`[API AI Estruturar Ata] Erro fatal em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
               break outerNonStreamLoop;
             }
-            if (isQuotaErr(candErr)) {
+            if (isGeminiQuotaError(candErr)) {
+              lastQuotaErr = candErr;
               rateLimitedModels.add(cand.model);
-              markGeminiModelCooldown(cand.model, 180000);
+              markGeminiModelQuotaExhausted(cand.model, candErr);
             } else if (isTransientGeminiError(candErr)) {
+              lastTransientErr = candErr;
               anyTransient = true;
               if (isTimeoutErr(candErr)) {
                 timedOutModels.add(cand.model);
               }
-              markGeminiModelCooldown(cand.model, 30000);
+              markGeminiModelCooldown(cand.model, 25000);
             }
             console.warn(`[API AI Estruturar Ata][rodada ${round + 1}] Falha em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
           }
@@ -5265,7 +5320,10 @@ ${String(notasBrutas).trim()}`;
       }
 
       if (lastErr && !rawText) {
-        const amigavel = formatarErroGeminiAmigavel(lastErr);
+        const erroReportado = isFatalAuthOrBadReq(lastErr)
+          ? lastErr
+          : (lastTransientErr || lastQuotaErr || lastErr);
+        const amigavel = formatarErroGeminiAmigavel(erroReportado);
         return res.status(amigavel.status).json({ error: amigavel.message, retryable: amigavel.retryable });
       }
 
@@ -5346,8 +5404,8 @@ ${String(notasBrutas).trim()}`;
         const aiResumo = getSharedGeminiClient();
         if (aiResumo) {
           const resumoModels = sortCandidatesByHealth<Array<{ model: string; thinkingLevel?: ThinkingLevel }>[number]>([
-            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-            { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL }
+            { model: 'gemini-3.1-flash-lite' },
+            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW }
           ]);
           for (const rc of resumoModels) {
             try {
@@ -5364,8 +5422,16 @@ ${String(notasBrutas).trim()}`;
                 rc.model
               );
               resumoConversa = limparMarkdownParaPlainText(sumResp.text || '');
-              if (resumoConversa) break;
+              if (resumoConversa) {
+                clearGeminiModelHealth(rc.model);
+                break;
+              }
             } catch (sumErr: any) {
+              if (isGeminiQuotaError(sumErr)) {
+                markGeminiModelQuotaExhausted(rc.model, sumErr);
+              } else if (isTransientGeminiError(sumErr)) {
+                markGeminiModelCooldown(rc.model, 25000);
+              }
               console.warn(`[API Atas] Aviso ao resumir ata via IA (${rc.model}):`, sumErr?.message);
             }
           }
@@ -6803,19 +6869,19 @@ REGRAS PARA O RESUMINHO ("resumo"):
               );
               const rawJson = String(resp.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
               const parsed = JSON.parse(rawJson || '{}');
-              geminiModelCooldownUntil.delete(cand.model);
+              clearGeminiModelHealth(cand.model);
               return parsed;
             } catch (err: any) {
               lastErr = err;
               if (isQuotaErrApoio(err)) {
                 quotaBlockedModels.add(cand.model);
-                markGeminiModelCooldown(cand.model, 60000);
+                markGeminiModelQuotaExhausted(cand.model, err);
                 shouldRetryRound = true;
                 console.warn(`[API Apoio Presencial][rodada ${round + 1}] 429/Quota em ${cand.model}, tentando fallback...`);
                 continue;
               }
               if (isTransientGeminiError(err)) {
-                markGeminiModelCooldown(cand.model, 30000);
+                markGeminiModelCooldown(cand.model, 25000);
                 shouldRetryRound = true;
                 console.warn(`[API Apoio Presencial][rodada ${round + 1}] Erro transitório em ${cand.model}:`, String(err?.message || err).slice(0, 160));
                 continue;

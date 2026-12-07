@@ -437,7 +437,6 @@ export default function GeradorAtas() {
       let acumulado = '';
       let finalRecebido = false;
       let erroAplicacaoRecebido = false;
-      let erroTransitorioRecebido = false;
 
       const processarEventoSse = (ev: string) => {
         const line = ev
@@ -450,6 +449,10 @@ export default function GeradorAtas() {
         } catch {
           return;
         }
+        if (parsed.status) {
+          setStatusIA(String(parsed.status));
+          return;
+        }
         if (parsed.reset) {
           acumulado = '';
           return;
@@ -457,9 +460,6 @@ export default function GeradorAtas() {
         if (parsed.error) {
           const msgErro = String(parsed.error);
           erroAplicacaoRecebido = true;
-          if (parsed.retryable === true || /503|alta demanda|temporariamente|indispon|timeout|demorou/i.test(msgErro)) {
-            erroTransitorioRecebido = true;
-          }
           throw new Error(msgErro);
         }
         if (parsed.chunk) {
@@ -494,14 +494,15 @@ export default function GeradorAtas() {
           processarEventoSse(buffer);
         }
       } catch (streamErr: any) {
-        if ((!erroAplicacaoRecebido || erroTransitorioRecebido) && !finalRecebido) {
+        // Só aciona o modo JSON direto se houve queda de transporte/SSE antes de uma resposta formal do servidor
+        if (!erroAplicacaoRecebido && !finalRecebido) {
           window.clearTimeout(timerStream);
-          if (acumulado.trim() && !finalRecebido) {
+          if (acumulado.trim()) {
             setTextoAta(textoAnterior);
             setResumoDossie(resumoAnterior);
           }
-          setStatusIA('Alta demanda na IA — tentando novamente...');
-          await new Promise(r => window.setTimeout(r, 2500));
+          setStatusIA('Conexão instável — tentando novamente em modo direto...');
+          await new Promise(r => window.setTimeout(r, 1500));
           await solicitarModoJson();
           return;
         }
