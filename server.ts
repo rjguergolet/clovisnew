@@ -4892,40 +4892,66 @@ ${participantesLinhas.join('\n')}
 Notas Brutas:
 ${String(notasBrutas).trim()}`;
 
-      const formatarErroGeminiAmigavel = (err: any): { status: number; message: string } => {
+      const formatarErroGeminiAmigavel = (err: any): { status: number; message: string; retryable: boolean } => {
         const rawMsg = String(err?.message || err || '');
         const lower = rawMsg.toLowerCase();
-        const is429 = err?.status === 429 || rawMsg.includes('"code":429') || rawMsg.includes('RESOURCE_EXHAUSTED') || lower.includes('quota');
+        const is429 =
+          err?.status === 429 ||
+          rawMsg.includes('"code":429') ||
+          rawMsg.includes('RESOURCE_EXHAUSTED') ||
+          lower.includes('quota') ||
+          lower.includes('rate limit');
         if (is429) {
           return {
             status: 429,
-            message: 'Limite de requisições da API Gemini atingido (429). Aguarde alguns instantes e tente novamente.'
+            message: 'Limite temporário de requisições da API Gemini atingido (429). Aguarde alguns segundos e tente novamente, ou verifique a cota da chave em Settings > Secrets.',
+            retryable: false
           };
         }
-        const is403 = err?.status === 403 || rawMsg.includes('PERMISSION_DENIED') || rawMsg.includes('API_KEY_INVALID');
+        const is403 =
+          err?.status === 403 ||
+          rawMsg.includes('PERMISSION_DENIED') ||
+          rawMsg.includes('API_KEY_INVALID');
         if (is403) {
           return {
             status: 403,
-            message: 'Permissão negada na chave da API Gemini (403). Verifique a chave configurada em Settings > Secrets.'
+            message: 'Permissão negada ou chave da API Gemini inválida (403). Verifique a chave configurada em Settings > Secrets.',
+            retryable: false
           };
         }
-        const is503 = err?.status === 503 || rawMsg.includes('"code":503') || rawMsg.includes('UNAVAILABLE') || lower.includes('high demand') || lower.includes('overloaded');
+        const isTimeout = lower.includes('timeout') || lower.includes('etimedout');
+        if (isTimeout) {
+          return {
+            status: 504,
+            message: 'O serviço de IA demorou mais do que o esperado para responder. Clique novamente em Estruturar Ata com IA.',
+            retryable: true
+          };
+        }
+        const is503 =
+          err?.status === 503 ||
+          rawMsg.includes('"code":503') ||
+          rawMsg.includes('UNAVAILABLE') ||
+          lower.includes('high demand') ||
+          lower.includes('overloaded');
         if (is503) {
           return {
             status: 503,
-            message: 'O serviço Gemini AI está temporariamente com alta demanda (503). Aguarde alguns segundos e clique novamente em Estruturar Ata com IA.'
+            message: 'O serviço Gemini AI está temporariamente com alta demanda (503). Aguarde alguns segundos e clique novamente em Estruturar Ata com IA.',
+            retryable: true
           };
         }
         const is404 = err?.status === 404 || rawMsg.includes('"code":404') || rawMsg.includes('NOT_FOUND');
         if (is404) {
           return {
             status: 502,
-            message: 'Modelo Gemini indisponível no momento (404). Tente novamente em instantes.'
+            message: 'Modelo Gemini indisponível no momento (404). Tente novamente em instantes.',
+            retryable: true
           };
         }
         return {
           status: err?.status === 400 ? 400 : 500,
-          message: rawMsg.length > 260 ? 'Erro ao consultar o serviço Gemini AI. Tente novamente em instantes.' : (rawMsg || 'Erro ao estruturar ata com Gemini AI.')
+          message: rawMsg.length > 260 ? 'Erro ao consultar o serviço Gemini AI. Tente novamente em instantes.' : (rawMsg || 'Erro ao estruturar ata com Gemini AI.'),
+          retryable: err?.status !== 400
         };
       };
 
@@ -4937,20 +4963,60 @@ ${String(notasBrutas).trim()}`;
       };
 
       const ataCandidatesBase: Array<{ model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = [
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 15000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 9000 }
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 28000 },
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22000 }
       ];
       const ataCandidates = sortCandidatesByHealth(ataCandidatesBase);
 
       const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-      const retryDelaysMs = [0, 900, 1800, 3000];
+      const retryDelaysMs = [0, 1500, 3500, 6000];
+      const withJitter = (baseMs: number) => (baseMs <= 0 ? 0 : baseMs + Math.floor(Math.random() * 500));
       const isQuotaErr = (err: any): boolean => {
         const raw = String(err?.message || err || '');
-        return err?.status === 429 || raw.includes('"code":429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota');
+        const lower = raw.toLowerCase();
+        return (
+          err?.status === 429 ||
+          raw.includes('"code":429') ||
+          raw.includes('RESOURCE_EXHAUSTED') ||
+          lower.includes('quota') ||
+          lower.includes('rate limit')
+        );
+      };
+      const isFatalAuthOrBadReq = (err: any): boolean => {
+        const status = Number(err?.status || err?.code || 0);
+        const raw = String(err?.message || err || '');
+        return (
+          status === 403 ||
+          status === 400 ||
+          raw.includes('PERMISSION_DENIED') ||
+          raw.includes('API_KEY_INVALID')
+        );
       };
       const isTimeoutErr = (err: any): boolean => {
         const raw = String(err?.message || err || '').toLowerCase();
         return raw.includes('timeout') || raw.includes('etimedout');
+      };
+
+      const consumirStreamComPrazo = async (
+        responseStream: AsyncIterable<any>,
+        maxMs: number,
+        label: string,
+        onDelta: (delta: string) => void,
+        shouldStop: () => boolean
+      ) => {
+        const iterator = responseStream[Symbol.asyncIterator]();
+        const deadline = Date.now() + maxMs;
+        while (true) {
+          if (shouldStop()) break;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            throw new Error(`Timeout de ${Math.round(maxMs / 1000)}s no modelo ${label}`);
+          }
+          const nextStep = await withGeminiTimeout(iterator.next(), remaining, label);
+          if (nextStep.done) break;
+          const delta = nextStep.value?.text || '';
+          if (delta) onDelta(delta);
+        }
       };
 
       if (stream) {
@@ -4981,7 +5047,8 @@ ${String(notasBrutas).trim()}`;
         let fullText = '';
         let modeloUsado = ataCandidates[0].model;
         let lastErr: any = null;
-        let streamIniciado = false;
+        let streamCompleted = false;
+        let enviouAlgumChunk = false;
         const rateLimitedModels = new Set<string>();
         const timedOutModels = new Set<string>();
 
@@ -4992,7 +5059,7 @@ ${String(notasBrutas).trim()}`;
             if (retryDelaysMs[round] > 0) {
               res.write(`: aguardando-nova-tentativa\n\n`);
               if (typeof (res as any).flush === 'function') (res as any).flush();
-              await sleepMs(retryDelaysMs[round]);
+              await sleepMs(withJitter(retryDelaysMs[round]));
             }
 
             let anyTransient = false;
@@ -5002,6 +5069,11 @@ ${String(notasBrutas).trim()}`;
               if (rateLimitedModels.has(cand.model)) continue;
               if (round > 0 && timedOutModels.has(cand.model) && timedOutModels.size < roundCandidates.length) continue;
               try {
+                if (enviouAlgumChunk) {
+                  res.write(`data: ${JSON.stringify({ reset: true })}\n\n`);
+                  if (typeof (res as any).flush === 'function') (res as any).flush();
+                  enviouAlgumChunk = false;
+                }
                 fullText = '';
                 modeloUsado = cand.model;
                 const configObj: any = { systemInstruction };
@@ -5019,34 +5091,43 @@ ${String(notasBrutas).trim()}`;
                 );
 
                 let enviadoLen = 0;
-                for await (const chunk of responseStream) {
-                  if (clientClosed) break outerStreamLoop;
-                  const delta = chunk.text || '';
-                  if (!delta) continue;
-                  streamIniciado = true;
-                  fullText += delta;
-
-                  const markerPos = fullText.search(/---+\s*RESUMO_DOSSIE/i);
-                  const safeLimit = markerPos >= 0 ? markerPos : Math.max(0, fullText.length - 18);
-                  if (safeLimit > enviadoLen) {
-                    const novoTrecho = fullText.slice(enviadoLen, safeLimit);
-                    enviadoLen = safeLimit;
-                    if (novoTrecho) {
-                      res.write(`data: ${JSON.stringify({ chunk: novoTrecho })}\n\n`);
-                      if (typeof (res as any).flush === 'function') (res as any).flush();
+                await consumirStreamComPrazo(
+                  responseStream,
+                  cand.timeoutMs + 15000,
+                  cand.model,
+                  (delta) => {
+                    fullText += delta;
+                    const markerPos = fullText.search(/---+\s*RESUMO_DOSSIE/i);
+                    const safeLimit = markerPos >= 0 ? markerPos : Math.max(0, fullText.length - 18);
+                    if (safeLimit > enviadoLen) {
+                      const novoTrecho = fullText.slice(enviadoLen, safeLimit);
+                      enviadoLen = safeLimit;
+                      if (novoTrecho) {
+                        enviouAlgumChunk = true;
+                        res.write(`data: ${JSON.stringify({ chunk: novoTrecho })}\n\n`);
+                        if (typeof (res as any).flush === 'function') (res as any).flush();
+                      }
                     }
-                  }
-                }
+                  },
+                  () => clientClosed
+                );
+
                 if (fullText.trim()) {
                   geminiModelCooldownUntil.delete(cand.model);
                   lastErr = null;
+                  streamCompleted = true;
                   break outerStreamLoop;
                 }
               } catch (candErr: any) {
                 lastErr = candErr;
+                fullText = '';
+                if (isFatalAuthOrBadReq(candErr)) {
+                  console.warn(`[API AI Estruturar Ata Stream] Erro fatal em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
+                  break outerStreamLoop;
+                }
                 if (isQuotaErr(candErr)) {
                   rateLimitedModels.add(cand.model);
-                  markGeminiModelCooldown(cand.model, 60000);
+                  markGeminiModelCooldown(cand.model, 180000);
                 } else if (isTransientGeminiError(candErr)) {
                   anyTransient = true;
                   if (isTimeoutErr(candErr)) {
@@ -5055,49 +5136,51 @@ ${String(notasBrutas).trim()}`;
                   markGeminiModelCooldown(cand.model, 30000);
                 }
                 console.warn(`[API AI Estruturar Ata Stream][rodada ${round + 1}] Falha em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
-                if (streamIniciado) break outerStreamLoop;
               }
             }
             if (!anyTransient) break;
           }
 
-          // Fallback imediato para chamada não-streaming (generateContent) se o endpoint de streaming sofreu 503/timeout
-          if (!clientClosed && !fullText.trim()) {
+          // Fallback único não-streaming caso o streaming tenha sofrido instabilidade transitória
+          if (!clientClosed && !streamCompleted && (!lastErr || (!isFatalAuthOrBadReq(lastErr) && rateLimitedModels.size < ataCandidatesBase.length))) {
             const fallbackCandidates = sortCandidatesByHealth(ataCandidatesBase).filter(c => !rateLimitedModels.has(c.model));
-            for (const cand of fallbackCandidates) {
-              if (clientClosed) break;
+            const fallbackCand = fallbackCandidates[0];
+            if (fallbackCand) {
               try {
                 res.write(`: fallback-nao-streaming\n\n`);
                 if (typeof (res as any).flush === 'function') (res as any).flush();
-                modeloUsado = cand.model;
-                const configObj: any = { systemInstruction };
-                if (cand.thinkingLevel) {
-                  configObj.thinkingConfig = { thinkingLevel: cand.thinkingLevel };
-                }
-                const fallbackResp = await withGeminiTimeout(
-                  ai.models.generateContent({
-                    model: cand.model,
-                    contents: promptUser,
-                    config: configObj
-                  }),
-                  cand.timeoutMs,
-                  cand.model
-                );
-                const textFallback = (fallbackResp.text || '').trim();
-                if (textFallback) {
-                  fullText = textFallback;
-                  geminiModelCooldownUntil.delete(cand.model);
-                  lastErr = null;
-                  break;
+                await sleepMs(2000);
+                if (!clientClosed) {
+                  modeloUsado = fallbackCand.model;
+                  const configObj: any = { systemInstruction };
+                  if (fallbackCand.thinkingLevel) {
+                    configObj.thinkingConfig = { thinkingLevel: fallbackCand.thinkingLevel };
+                  }
+                  const fallbackResp = await withGeminiTimeout(
+                    ai.models.generateContent({
+                      model: fallbackCand.model,
+                      contents: promptUser,
+                      config: configObj
+                    }),
+                    fallbackCand.timeoutMs,
+                    fallbackCand.model
+                  );
+                  const textFallback = (fallbackResp.text || '').trim();
+                  if (textFallback) {
+                    fullText = textFallback;
+                    geminiModelCooldownUntil.delete(fallbackCand.model);
+                    lastErr = null;
+                    streamCompleted = true;
+                  }
                 }
               } catch (fbErr: any) {
                 lastErr = fbErr;
                 if (isQuotaErr(fbErr)) {
-                  markGeminiModelCooldown(cand.model, 60000);
+                  markGeminiModelCooldown(fallbackCand.model, 180000);
                 } else if (isTransientGeminiError(fbErr)) {
-                  markGeminiModelCooldown(cand.model, 30000);
+                  markGeminiModelCooldown(fallbackCand.model, 30000);
                 }
-                console.warn(`[API AI Estruturar Ata Stream->JSON Fallback] Falha em ${cand.model}:`, String(fbErr?.message || fbErr || '').slice(0, 180));
+                console.warn(`[API AI Estruturar Ata Stream->JSON Fallback] Falha em ${fallbackCand.model}:`, String(fbErr?.message || fbErr || '').slice(0, 180));
               }
             }
           }
@@ -5107,15 +5190,15 @@ ${String(notasBrutas).trim()}`;
 
         if (clientClosed) return;
 
-        if (lastErr && !fullText.trim()) {
-          const amigavel = formatarErroGeminiAmigavel(lastErr);
-          res.write(`data: ${JSON.stringify({ error: amigavel.message })}\n\n`);
+        if (!streamCompleted || (lastErr && !fullText.trim())) {
+          const amigavel = formatarErroGeminiAmigavel(lastErr || new Error('Não foi possível obter resposta completa do serviço de IA.'));
+          res.write(`data: ${JSON.stringify({ error: amigavel.message, retryable: amigavel.retryable })}\n\n`);
           return res.end();
         }
 
         const { textoAtaLimpo, resumoLimpo } = extrairAtaEResumo(fullText);
         if (!textoAtaLimpo) {
-          res.write(`data: ${JSON.stringify({ error: 'O modelo Gemini não retornou texto estruturado. Detalhe melhor as notas brutas.' })}\n\n`);
+          res.write(`data: ${JSON.stringify({ error: 'O modelo Gemini não retornou texto estruturado. Detalhe melhor as notas brutas.', retryable: false })}\n\n`);
         } else {
           res.write(`data: ${JSON.stringify({ done: true, textoAta: textoAtaLimpo, resumoDossie: resumoLimpo, modelo: modeloUsado })}\n\n`);
         }
@@ -5131,7 +5214,7 @@ ${String(notasBrutas).trim()}`;
       outerNonStreamLoop:
       for (let round = 0; round < retryDelaysMs.length; round++) {
         if (retryDelaysMs[round] > 0) {
-          await sleepMs(retryDelaysMs[round]);
+          await sleepMs(withJitter(retryDelaysMs[round]));
         }
         let anyTransient = false;
         const roundCandidates = sortCandidatesByHealth(ataCandidatesBase);
@@ -5161,9 +5244,13 @@ ${String(notasBrutas).trim()}`;
             }
           } catch (candErr: any) {
             lastErr = candErr;
+            if (isFatalAuthOrBadReq(candErr)) {
+              console.warn(`[API AI Estruturar Ata] Erro fatal em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
+              break outerNonStreamLoop;
+            }
             if (isQuotaErr(candErr)) {
               rateLimitedModels.add(cand.model);
-              markGeminiModelCooldown(cand.model, 60000);
+              markGeminiModelCooldown(cand.model, 180000);
             } else if (isTransientGeminiError(candErr)) {
               anyTransient = true;
               if (isTimeoutErr(candErr)) {
@@ -5179,7 +5266,7 @@ ${String(notasBrutas).trim()}`;
 
       if (lastErr && !rawText) {
         const amigavel = formatarErroGeminiAmigavel(lastErr);
-        return res.status(amigavel.status).json({ error: amigavel.message });
+        return res.status(amigavel.status).json({ error: amigavel.message, retryable: amigavel.retryable });
       }
 
       const { textoAtaLimpo, resumoLimpo } = extrairAtaEResumo(rawText);
@@ -5259,8 +5346,8 @@ ${String(notasBrutas).trim()}`;
         const aiResumo = getSharedGeminiClient();
         if (aiResumo) {
           const resumoModels = sortCandidatesByHealth<Array<{ model: string; thinkingLevel?: ThinkingLevel }>[number]>([
-            { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW }
+            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+            { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL }
           ]);
           for (const rc of resumoModels) {
             try {
@@ -5273,7 +5360,7 @@ ${String(notasBrutas).trim()}`;
                     ...(rc.thinkingLevel ? { thinkingConfig: { thinkingLevel: rc.thinkingLevel } } : {})
                   }
                 }),
-                10000,
+                18000,
                 rc.model
               );
               resumoConversa = limparMarkdownParaPlainText(sumResp.text || '');

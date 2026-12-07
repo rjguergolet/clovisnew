@@ -95,6 +95,7 @@ export default function GeradorAtas() {
   const [textoAta, setTextoAta] = useState<string>('');
   const [resumoDossie, setResumoDossie] = useState<string>('');
   const [estruturandoIA, setEstruturandoIA] = useState<boolean>(false);
+  const [statusIA, setStatusIA] = useState<string>('');
   const [salvandoAta, setSalvandoAta] = useState<boolean>(false);
   const [exportandoPdf, setExportandoPdf] = useState<boolean>(false);
   const [copiado, setCopiado] = useState<boolean>(false);
@@ -325,6 +326,7 @@ export default function GeradorAtas() {
     }
 
     setEstruturandoIA(true);
+    setStatusIA('Estruturando Ata Oficial com IA...');
     try {
       const requestPayload = {
         tipoAta,
@@ -350,7 +352,7 @@ export default function GeradorAtas() {
 
       const solicitarModoJson = async () => {
         const ctrlJson = new AbortController();
-        const timerJson = window.setTimeout(() => ctrlJson.abort(), 60000);
+        const timerJson = window.setTimeout(() => ctrlJson.abort(), 85000);
         try {
           const resJson = await fetch('/api/ai/estruturar-ata', {
             method: 'POST',
@@ -360,6 +362,9 @@ export default function GeradorAtas() {
           });
           const payload = await resJson.json().catch(() => ({}));
           if (!resJson.ok) {
+            if (resJson.status === 401) {
+              throw new Error('Sua sessão expirou. Faça login novamente para utilizar o Gerador de Atas.');
+            }
             throw new Error(payload?.error || payload?.details || `Erro HTTP ${resJson.status}`);
           }
           const textoEstruturado = String(payload?.textoAta || '').trim();
@@ -383,7 +388,7 @@ export default function GeradorAtas() {
         Accept: 'text/event-stream'
       };
       const ctrlStream = new AbortController();
-      const timerStream = window.setTimeout(() => ctrlStream.abort(), 60000);
+      const timerStream = window.setTimeout(() => ctrlStream.abort(), 85000);
 
       let res: Response;
       try {
@@ -395,6 +400,7 @@ export default function GeradorAtas() {
         });
       } catch {
         window.clearTimeout(timerStream);
+        await new Promise(r => window.setTimeout(r, 1200));
         await solicitarModoJson();
         return;
       }
@@ -404,6 +410,9 @@ export default function GeradorAtas() {
         window.clearTimeout(timerStream);
         const payload = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (res.status === 401) {
+            throw new Error('Sua sessão expirou. Faça login novamente para utilizar o Gerador de Atas.');
+          }
           throw new Error(payload?.error || payload?.details || `Erro HTTP ${res.status}`);
         }
         const textoEstruturado = String(payload?.textoAta || '').trim();
@@ -420,8 +429,8 @@ export default function GeradorAtas() {
         return;
       }
 
-      setTextoAta('');
-      setResumoDossie('');
+      const textoAnterior = textoAta;
+      const resumoAnterior = resumoDossie;
       const reader = res.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
@@ -441,15 +450,22 @@ export default function GeradorAtas() {
         } catch {
           return;
         }
+        if (parsed.reset) {
+          acumulado = '';
+          return;
+        }
         if (parsed.error) {
           const msgErro = String(parsed.error);
           erroAplicacaoRecebido = true;
-          if (/503|alta demanda|temporariamente|indispon|timeout/i.test(msgErro)) {
+          if (parsed.retryable === true || /503|alta demanda|temporariamente|indispon|timeout|demorou/i.test(msgErro)) {
             erroTransitorioRecebido = true;
           }
           throw new Error(msgErro);
         }
         if (parsed.chunk) {
+          if (!acumulado) {
+            setResumoDossie('');
+          }
           acumulado += parsed.chunk;
           setTextoAta(acumulado);
         }
@@ -478,10 +494,20 @@ export default function GeradorAtas() {
           processarEventoSse(buffer);
         }
       } catch (streamErr: any) {
-        if ((!erroAplicacaoRecebido || erroTransitorioRecebido) && !acumulado.trim()) {
+        if ((!erroAplicacaoRecebido || erroTransitorioRecebido) && !finalRecebido) {
           window.clearTimeout(timerStream);
+          if (acumulado.trim() && !finalRecebido) {
+            setTextoAta(textoAnterior);
+            setResumoDossie(resumoAnterior);
+          }
+          setStatusIA('Alta demanda na IA — tentando novamente...');
+          await new Promise(r => window.setTimeout(r, 2500));
           await solicitarModoJson();
           return;
+        }
+        if (!finalRecebido && acumulado.trim()) {
+          setTextoAta(textoAnterior);
+          setResumoDossie(resumoAnterior);
         }
         throw streamErr;
       } finally {
@@ -489,6 +515,8 @@ export default function GeradorAtas() {
       }
 
       if (!finalRecebido && !acumulado.trim()) {
+        setStatusIA('Tentando novamente em modo direto...');
+        await new Promise(r => window.setTimeout(r, 1500));
         await solicitarModoJson();
         return;
       }
@@ -504,6 +532,7 @@ export default function GeradorAtas() {
       }
     } finally {
       setEstruturandoIA(false);
+      setStatusIA('');
     }
   };
 
@@ -1184,7 +1213,7 @@ export default function GeradorAtas() {
                 {estruturandoIA ? (
                   <>
                     <i className="fa-solid fa-spinner fa-spin"></i>
-                    Estruturando Ata Oficial com IA...
+                    {statusIA || 'Estruturando Ata Oficial com IA...'}
                   </>
                 ) : (
                   <>
