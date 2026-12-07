@@ -352,7 +352,7 @@ export default function GeradorAtas() {
 
       const solicitarModoJson = async () => {
         const ctrlJson = new AbortController();
-        const timerJson = window.setTimeout(() => ctrlJson.abort(), 85000);
+        const timerJson = window.setTimeout(() => ctrlJson.abort(), 125000);
         try {
           const resJson = await fetch('/api/ai/estruturar-ata', {
             method: 'POST',
@@ -388,7 +388,7 @@ export default function GeradorAtas() {
         Accept: 'text/event-stream'
       };
       const ctrlStream = new AbortController();
-      const timerStream = window.setTimeout(() => ctrlStream.abort(), 85000);
+      const timerStream = window.setTimeout(() => ctrlStream.abort(), 125000);
 
       let res: Response;
       try {
@@ -870,18 +870,30 @@ export default function GeradorAtas() {
 
       {/* Alertas de Erro ou Sucesso */}
       {erroMensagem && (
-        <div className="bg-rose-50 border border-rose-200 text-rose-900 rounded-xl px-4 py-3 text-sm flex items-start justify-between gap-3">
+        <div className="bg-rose-50 border border-rose-200 text-rose-900 rounded-xl px-4 py-3 text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <i className="fa-solid fa-circle-exclamation text-rose-600 mt-0.5"></i>
             <span>{erroMensagem}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setErroMensagem(null)}
-            className="text-rose-600 hover:text-rose-900 text-xs font-bold shrink-0 cursor-pointer"
-          >
-            Fechar
-          </button>
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            {notasBrutas.trim() && !estruturandoIA && /503|alta demanda|timeout|demorou|instável/i.test(erroMensagem) && (
+              <button
+                type="button"
+                onClick={handleEstruturarComIA}
+                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold transition cursor-pointer"
+              >
+                <i className="fa-solid fa-rotate-right mr-1.5"></i>
+                Tentar novamente
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setErroMensagem(null)}
+              className="text-rose-600 hover:text-rose-900 text-xs font-bold cursor-pointer px-1.5 py-1"
+            >
+              Fechar
+            </button>
+          </div>
         </div>
       )}
 

@@ -5012,14 +5012,14 @@ ${String(notasBrutas).trim()}`;
 
       // Prioriza gemini-3.1-flash-lite (alta vazão e menor consumo de cota diária gratuita), com fallback para gemini-4-hydrogen
       const ataCandidatesBase: Array<{ model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = [
-        { model: 'gemini-3.1-flash-lite', timeoutMs: 25000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 28000 }
+        { model: 'gemini-3.1-flash-lite', timeoutMs: 16000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22000 }
       ];
       const ataCandidates = sortCandidatesByHealth(ataCandidatesBase);
 
       const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-      const retryDelaysMs = [0, 2200, 5000];
-      const withJitter = (baseMs: number) => (baseMs <= 0 ? 0 : baseMs + Math.floor(Math.random() * 600));
+      const retryDelaysMs = [0, 1500, 2500, 3500, 4500, 5500];
+      const withJitter = (baseMs: number) => (baseMs <= 0 ? 0 : baseMs + Math.floor(Math.random() * 500));
       const isFatalAuthOrBadReq = (err: any): boolean => {
         const status = Number(err?.status || err?.code || 0);
         const raw = String(err?.message || err || '');
@@ -5080,7 +5080,7 @@ ${String(notasBrutas).trim()}`;
               if (typeof (res as any).flush === 'function') (res as any).flush();
             } catch {}
           }
-        }, 3000);
+        }, 2500);
 
         let fullText = '';
         let modeloUsado = ataCandidates[0].model;
@@ -5090,7 +5090,6 @@ ${String(notasBrutas).trim()}`;
         let streamCompleted = false;
         let enviouAlgumChunk = false;
         const rateLimitedModels = new Set<string>();
-        const timedOutModels = new Set<string>();
 
         try {
           outerStreamLoop:
@@ -5106,9 +5105,11 @@ ${String(notasBrutas).trim()}`;
             const roundCandidates = sortCandidatesByHealth(ataCandidatesBase).filter(c => !rateLimitedModels.has(c.model));
             if (roundCandidates.length === 0) break;
 
+            // Alterna streaming (rodadas pares) e chamada direta não-streaming (rodadas ímpares) para contornar sobrecarga de pool SSE do Google
+            const usarDiretoNestaRodada = round % 2 === 1;
+
             for (const cand of roundCandidates) {
               if (clientClosed) break outerStreamLoop;
-              if (round > 0 && timedOutModels.has(cand.model) && timedOutModels.size < roundCandidates.length) continue;
               try {
                 if (enviouAlgumChunk) {
                   res.write(`data: ${JSON.stringify({ reset: true })}\n\n`);
@@ -5121,37 +5122,51 @@ ${String(notasBrutas).trim()}`;
                 if (cand.thinkingLevel) {
                   configObj.thinkingConfig = { thinkingLevel: cand.thinkingLevel };
                 }
-                const responseStream = await withGeminiTimeout(
-                  ai.models.generateContentStream({
-                    model: cand.model,
-                    contents: promptUser,
-                    config: configObj
-                  }),
-                  cand.timeoutMs,
-                  cand.model
-                );
 
-                let enviadoLen = 0;
-                await consumirStreamComPrazo(
-                  responseStream,
-                  cand.timeoutMs + 15000,
-                  cand.model,
-                  (delta) => {
-                    fullText += delta;
-                    const markerPos = fullText.search(/---+\s*RESUMO_DOSSIE/i);
-                    const safeLimit = markerPos >= 0 ? markerPos : Math.max(0, fullText.length - 18);
-                    if (safeLimit > enviadoLen) {
-                      const novoTrecho = fullText.slice(enviadoLen, safeLimit);
-                      enviadoLen = safeLimit;
-                      if (novoTrecho) {
-                        enviouAlgumChunk = true;
-                        res.write(`data: ${JSON.stringify({ chunk: novoTrecho })}\n\n`);
-                        if (typeof (res as any).flush === 'function') (res as any).flush();
+                if (usarDiretoNestaRodada) {
+                  const directResp = await withGeminiTimeout(
+                    ai.models.generateContent({
+                      model: cand.model,
+                      contents: promptUser,
+                      config: configObj
+                    }),
+                    cand.timeoutMs + 4000,
+                    cand.model
+                  );
+                  fullText = (directResp.text || '').trim();
+                } else {
+                  const responseStream = await withGeminiTimeout(
+                    ai.models.generateContentStream({
+                      model: cand.model,
+                      contents: promptUser,
+                      config: configObj
+                    }),
+                    cand.timeoutMs,
+                    cand.model
+                  );
+
+                  let enviadoLen = 0;
+                  await consumirStreamComPrazo(
+                    responseStream,
+                    cand.timeoutMs + 10000,
+                    cand.model,
+                    (delta) => {
+                      fullText += delta;
+                      const markerPos = fullText.search(/---+\s*RESUMO_DOSSIE/i);
+                      const safeLimit = markerPos >= 0 ? markerPos : Math.max(0, fullText.length - 18);
+                      if (safeLimit > enviadoLen) {
+                        const novoTrecho = fullText.slice(enviadoLen, safeLimit);
+                        enviadoLen = safeLimit;
+                        if (novoTrecho) {
+                          enviouAlgumChunk = true;
+                          res.write(`data: ${JSON.stringify({ chunk: novoTrecho })}\n\n`);
+                          if (typeof (res as any).flush === 'function') (res as any).flush();
+                        }
                       }
-                    }
-                  },
-                  () => clientClosed
-                );
+                    },
+                    () => clientClosed
+                  );
+                }
 
                 if (fullText.trim()) {
                   clearGeminiModelHealth(cand.model);
@@ -5171,63 +5186,15 @@ ${String(notasBrutas).trim()}`;
                   lastQuotaErr = candErr;
                   rateLimitedModels.add(cand.model);
                   markGeminiModelQuotaExhausted(cand.model, candErr);
-                } else if (isTransientGeminiError(candErr)) {
+                } else if (isTransientGeminiError(candErr) || isTimeoutErr(candErr)) {
                   lastTransientErr = candErr;
                   anyTransient = true;
-                  if (isTimeoutErr(candErr)) {
-                    timedOutModels.add(cand.model);
-                  }
-                  markGeminiModelCooldown(cand.model, 25000);
+                  markGeminiModelCooldown(cand.model, 15000);
                 }
-                console.warn(`[API AI Estruturar Ata Stream][rodada ${round + 1}] Falha em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
+                console.warn(`[API AI Estruturar Ata Stream][rodada ${round + 1}/${retryDelaysMs.length}][${usarDiretoNestaRodada ? 'direto' : 'stream'}] Falha em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
               }
             }
             if (!anyTransient) break;
-          }
-
-          // Fallback único não-streaming caso o streaming tenha sofrido instabilidade transitória
-          const fallbackCandidates = sortCandidatesByHealth(ataCandidatesBase).filter(c => !rateLimitedModels.has(c.model));
-          if (!clientClosed && !streamCompleted && lastTransientErr && !isFatalAuthOrBadReq(lastErr) && fallbackCandidates.length > 0) {
-            const fallbackCand = fallbackCandidates[0];
-            try {
-              res.write(`data: ${JSON.stringify({ status: 'Finalizando via modo alternativo da IA...' })}\n\n`);
-              if (typeof (res as any).flush === 'function') (res as any).flush();
-              await sleepMs(2500);
-              if (!clientClosed) {
-                modeloUsado = fallbackCand.model;
-                const configObj: any = { systemInstruction };
-                if (fallbackCand.thinkingLevel) {
-                  configObj.thinkingConfig = { thinkingLevel: fallbackCand.thinkingLevel };
-                }
-                const fallbackResp = await withGeminiTimeout(
-                  ai.models.generateContent({
-                    model: fallbackCand.model,
-                    contents: promptUser,
-                    config: configObj
-                  }),
-                  fallbackCand.timeoutMs,
-                  fallbackCand.model
-                );
-                const textFallback = (fallbackResp.text || '').trim();
-                if (textFallback) {
-                  fullText = textFallback;
-                  clearGeminiModelHealth(fallbackCand.model);
-                  lastErr = null;
-                  lastTransientErr = null;
-                  streamCompleted = true;
-                }
-              }
-            } catch (fbErr: any) {
-              lastErr = fbErr;
-              if (isGeminiQuotaError(fbErr)) {
-                lastQuotaErr = fbErr;
-                markGeminiModelQuotaExhausted(fallbackCand.model, fbErr);
-              } else if (isTransientGeminiError(fbErr)) {
-                lastTransientErr = fbErr;
-                markGeminiModelCooldown(fallbackCand.model, 25000);
-              }
-              console.warn(`[API AI Estruturar Ata Stream->JSON Fallback] Falha em ${fallbackCand.model}:`, String(fbErr?.message || fbErr || '').slice(0, 180));
-            }
           }
         } finally {
           clearInterval(heartbeatTimer);
@@ -5236,7 +5203,6 @@ ${String(notasBrutas).trim()}`;
         if (clientClosed) return;
 
         if (!streamCompleted || (lastErr && !fullText.trim())) {
-          // Se houve erro transitório (ex: 503) em um modelo disponível, não mascara com 429 de um modelo secundário já exaurido
           const erroReportado = isFatalAuthOrBadReq(lastErr)
             ? lastErr
             : (lastTransientErr || lastQuotaErr || lastErr || new Error('Não foi possível obter resposta completa do serviço de IA.'));
@@ -5260,7 +5226,6 @@ ${String(notasBrutas).trim()}`;
       let lastTransientErr: any = null;
       let lastQuotaErr: any = null;
       const rateLimitedModels = new Set<string>();
-      const timedOutModels = new Set<string>();
 
       outerNonStreamLoop:
       for (let round = 0; round < retryDelaysMs.length; round++) {
@@ -5272,7 +5237,6 @@ ${String(notasBrutas).trim()}`;
         if (roundCandidates.length === 0) break;
 
         for (const cand of roundCandidates) {
-          if (round > 0 && timedOutModels.has(cand.model) && timedOutModels.size < roundCandidates.length) continue;
           try {
             modeloUsado = cand.model;
             const configObj: any = { systemInstruction };
@@ -5285,7 +5249,7 @@ ${String(notasBrutas).trim()}`;
                 contents: promptUser,
                 config: configObj
               }),
-              cand.timeoutMs,
+              cand.timeoutMs + 4000,
               cand.model
             );
             rawText = (response.text || '').trim();
@@ -5305,15 +5269,12 @@ ${String(notasBrutas).trim()}`;
               lastQuotaErr = candErr;
               rateLimitedModels.add(cand.model);
               markGeminiModelQuotaExhausted(cand.model, candErr);
-            } else if (isTransientGeminiError(candErr)) {
+            } else if (isTransientGeminiError(candErr) || isTimeoutErr(candErr)) {
               lastTransientErr = candErr;
               anyTransient = true;
-              if (isTimeoutErr(candErr)) {
-                timedOutModels.add(cand.model);
-              }
-              markGeminiModelCooldown(cand.model, 25000);
+              markGeminiModelCooldown(cand.model, 15000);
             }
-            console.warn(`[API AI Estruturar Ata][rodada ${round + 1}] Falha em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
+            console.warn(`[API AI Estruturar Ata][rodada ${round + 1}/${retryDelaysMs.length}] Falha em ${cand.model}:`, String(candErr?.message || candErr || '').slice(0, 180));
           }
         }
         if (!anyTransient) break;
