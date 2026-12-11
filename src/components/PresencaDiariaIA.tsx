@@ -525,7 +525,18 @@ export default function PresencaDiariaIA() {
 
     carregarDoBanco(false);
 
-    // Sincronização periódica em segundo plano para refletir alterações de outros gestores (ex: vice-diretora) sem sobrescrever edições locais
+    // Sincronização instantânea em tempo real (SSE) + rede de segurança periódica
+    const onRealtimeChamada = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const col = String(detail.canonicalCollection || detail.collection || '');
+      if (col !== 'frequencia_diaria') return;
+      if (detail.docId && detail.docId !== docId && !String(detail.docId).includes(dataSelecionada)) return;
+      if (!autoSaveInFlightRef.current) {
+        carregarDoBanco(true);
+      }
+    };
+    window.addEventListener('database-collection-changed', onRealtimeChamada);
+
     const syncInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible' && !autoSaveInFlightRef.current) {
         carregarDoBanco(true);
@@ -534,6 +545,7 @@ export default function PresencaDiariaIA() {
 
     return () => {
       cancelado = true;
+      window.removeEventListener('database-collection-changed', onRealtimeChamada);
       window.clearInterval(syncInterval);
     };
   }, [dataSelecionada, ANO_LETIVO_OPERACAO]);

@@ -23200,10 +23200,10 @@ Yasmin Seline`;
           }
 
           // Verificação no Smart Cache antes de consultar o Banco de Dados
-          // Se o cache tiver menos de 500 alunos, descarta para carregar a escola completa de 751 alunos
+          // Se o cache tiver menos de 500 alunos ou contiver projeções resumidas (_isResumo), descarta para carregar completos
           if (!forceReload && window.smartCache) {
             const alunosEmCache = window.smartCache.get("alunos_cache", 60);
-            if (alunosEmCache && Array.isArray(alunosEmCache) && alunosEmCache.length >= 500) {
+            if (alunosEmCache && Array.isArray(alunosEmCache) && alunosEmCache.length >= 500 && !alunosEmCache.some(a => a && a._isResumo === true)) {
               window.allStudentsData = alunosEmCache;
               isDataLoaded = true;
             } else {
@@ -23212,7 +23212,7 @@ Yasmin Seline`;
                 const rawLocal = localStorage.getItem("alunos_cache");
                 if (rawLocal) {
                   const parsed = JSON.parse(rawLocal);
-                  if (Array.isArray(parsed) && parsed.length >= 500) {
+                  if (Array.isArray(parsed) && parsed.length >= 500 && !parsed.some(a => a && a._isResumo === true)) {
                     window.allStudentsData = parsed;
                     isDataLoaded = true;
                   }
@@ -23227,10 +23227,12 @@ Yasmin Seline`;
             }
           }
 
-          if (!isDataLoaded || (window.allStudentsData || []).length < 500) {
-            // Carrega TODOS os alunos da escola no Banco de Dados para garantir visibilidade plena e utilidade
+          const memAlunosAtual = Array.isArray(window.allStudentsData) ? window.allStudentsData : [];
+          const memTemResumo = memAlunosAtual.some(a => a && a._isResumo === true);
+          if (!isDataLoaded || memAlunosAtual.length < 500 || memTemResumo) {
+            // Carrega TODOS os alunos completos da escola no Banco de Dados
             try {
-              const querySnapshot = await getDocs(collection(db, "alunos"));
+              const querySnapshot = await getDocs(collection(db, "alunos"), { bypassCache: Boolean(forceReload || memTemResumo) });
               const alunosCarregados = [];
 
               querySnapshot.forEach((docSnap) => {
@@ -23384,6 +23386,61 @@ Yasmin Seline`;
       }
 
       window.carregarDadosReais = carregarDadosReais;
+
+      // Sincronização em tempo real para telas legadas quando outro usuário atualizar alunos/busca ativa/eventos
+      if (!window.__clovisLegacyRealtimeBound) {
+        window.__clovisLegacyRealtimeBound = true;
+        let legacyRealtimeTimer = null;
+        const pendingLegacyCols = new Set();
+
+        window.addEventListener("database-collection-changed", (ev) => {
+          const detail = ev && ev.detail ? ev.detail : {};
+          if (!detail.remote) return;
+          const col = String(detail.canonicalCollection || detail.collection || "");
+          if (!["alunos", "busca_ativa", "agenda_eventos", "eventos", "usuarios"].includes(col)) return;
+
+          pendingLegacyCols.add(col);
+          if (legacyRealtimeTimer) clearTimeout(legacyRealtimeTimer);
+          legacyRealtimeTimer = setTimeout(async () => {
+            legacyRealtimeTimer = null;
+            const cols = Array.from(pendingLegacyCols);
+            pendingLegacyCols.clear();
+
+            try {
+              if (cols.includes("alunos")) {
+                const snap = await getDocs(collection(db, "alunos"), { bypassCache: true });
+                const lista = [];
+                snap.forEach((docSnap) => {
+                  const aluno = docSnap.data();
+                  if (!aluno.ra) aluno.ra = docSnap.id;
+                  aluno.docId = docSnap.id;
+                  if (!aluno.id) aluno.id = docSnap.id;
+                  lista.push(aluno);
+                });
+                if (lista.length > 0) {
+                  window.allStudentsData = lista;
+                  try {
+                    if (window.smartCache) window.smartCache.set("alunos_cache", lista);
+                  } catch (_) {}
+                  if (typeof populateFilterSelects === "function") populateFilterSelects(lista);
+                  if (typeof applyStudentFilters === "function") applyStudentFilters();
+                  if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
+                  if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
+                  window.dispatchEvent(new CustomEvent("student-data-updated", { detail: { total: lista.length, remote: true } }));
+                }
+              }
+              if (cols.includes("busca_ativa") && typeof renderBuscaAtiva === "function") {
+                renderBuscaAtiva();
+              }
+              if ((cols.includes("agenda_eventos") || cols.includes("eventos")) && typeof window.carregarEventosGeral === "function") {
+                window.carregarEventosGeral(true);
+              }
+            } catch (syncErr) {
+              console.warn("[Realtime Legacy] Aviso ao sincronizar coleção:", syncErr?.message || syncErr);
+            }
+          }, 400);
+        });
+      }
 
       // Sincronização geral sob demanda do usuário (recarrega cache forçado)
       window.forcarSincronizacaoGeral = async function(mostrarToast = true) {

@@ -73,7 +73,8 @@ export default function ComparativoFrequencia() {
   useEffect(() => {
     const carregar = () => {
       const data = (window as any).allStudentsData;
-      if (Array.isArray(data) && data.length > 0) {
+      const completa = Array.isArray(data) && data.length > 0 && !data.some((a: any) => a && a._isResumo === true);
+      if (completa) {
         setAlunos([...data]);
         setCarregando(false);
       } else if (typeof (window as any).carregarDadosReais === 'function') {
@@ -86,7 +87,7 @@ export default function ComparativoFrequencia() {
 
     const handleUpdate = () => {
       const data = (window as any).allStudentsData;
-      if (Array.isArray(data)) {
+      if (Array.isArray(data) && !data.some((a: any) => a && a._isResumo === true)) {
         setAlunos([...data]);
       }
     };

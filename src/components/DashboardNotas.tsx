@@ -393,14 +393,19 @@ export default function DashboardNotas() {
 
   // Sincronização dos dados com window.allStudentsData ou evento global
   const carregarAlunos = () => {
-    if (typeof window !== 'undefined' && Array.isArray(window.allStudentsData) && window.allStudentsData.length > 0) {
-      setAlunos([...window.allStudentsData]);
+    const mem = typeof window !== 'undefined' ? window.allStudentsData : null;
+    const memCompleta =
+      Array.isArray(mem) &&
+      mem.length > 0 &&
+      !mem.some((a: any) => a && a._isResumo === true);
+    if (memCompleta) {
+      setAlunos([...mem]);
       setLoading(false);
     } else {
-      // Se ainda não estiver populado, tenta chamar o carregamento do Firestore
+      // Se ainda não estiver populado com dados completos, carrega direto do banco
       if (typeof window !== 'undefined' && typeof (window as any).carregarAlunosDoFirestore === 'function') {
         (window as any).carregarAlunosDoFirestore().then(() => {
-          if (Array.isArray(window.allStudentsData)) {
+          if (Array.isArray(window.allStudentsData) && !window.allStudentsData.some((a: any) => a && a._isResumo === true)) {
             setAlunos([...window.allStudentsData]);
           }
           setLoading(false);
@@ -415,7 +420,7 @@ export default function DashboardNotas() {
     carregarAlunos();
 
     const handleUpdate = () => {
-      if (typeof window !== 'undefined' && Array.isArray(window.allStudentsData)) {
+      if (typeof window !== 'undefined' && Array.isArray(window.allStudentsData) && !window.allStudentsData.some((a: any) => a && a._isResumo === true)) {
         setAlunos([...window.allStudentsData]);
       }
     };

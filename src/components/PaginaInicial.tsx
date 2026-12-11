@@ -489,7 +489,9 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
 
     try {
       const anoVig = obterAnoLetivoVigente();
-      const resp = await fetch(`/api/home/bootstrap?mode=${apiMode}&ano=${anoVig}`);
+      const resp = await fetch(`/api/home/bootstrap?mode=${apiMode}&ano=${anoVig}`, {
+        cache: 'no-store'
+      });
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status} no bootstrap da tela inicial`);
       }
@@ -533,8 +535,11 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
         if (apiMode === 'analitico' || !Array.isArray((window as any).ocorrenciasTopLevel) || (window as any).ocorrenciasTopLevel.length === 0) {
           (window as any).ocorrenciasTopLevel = listaO;
         }
-        // Só preenche allStudentsData se ainda estiver vazio (para não sobrescrever prontuários completos carregados em outras abas)
-        if (!Array.isArray((window as any).allStudentsData) || (window as any).allStudentsData.length === 0) {
+        // NUNCA gravar projeções resumidas (_isResumo: true, sem fechamento_notas) em window.allStudentsData,
+        // pois isso corrompe a contagem de turmas do Conselho de Bimestre e os painéis de notas.
+        (window as any).__clovisHomeAlunosResumo = listaA;
+        const alunosCompletos = listaA.length > 0 && !listaA.some((a: any) => a && a._isResumo === true);
+        if (alunosCompletos && (!Array.isArray((window as any).allStudentsData) || (window as any).allStudentsData.length === 0)) {
           (window as any).allStudentsData = listaA;
         }
 
@@ -618,6 +623,55 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   useEffect(() => {
     carregarDadosCompletos(false, modoVisualizacao);
   }, [anoLetivo]);
+
+  // Atualização automática em tempo real sempre que qualquer módulo gravar mudanças no servidor
+  useEffect(() => {
+    const HOME_COLLECTIONS = new Set([
+      'usuarios',
+      'mural_recados',
+      'mural_recados_memoria',
+      'mural',
+      'rotina_equipe',
+      'tarefas_equipe',
+      'tarefas',
+      'eventos',
+      'agenda_eventos',
+      'agenda',
+      'horarios',
+      'clovis_horarios_cache',
+      'grade_horaria',
+      'substituicoes',
+      'substituicoes_diarias',
+      'frequencia_diaria',
+      'notificacoes_tutor',
+      'ocorrencias',
+      'alunos'
+    ]);
+
+    let debounceTimer: any = null;
+    const onDbChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const col = String(detail.canonicalCollection || detail.collection || '');
+      const aliases: string[] = Array.isArray(detail.aliases) ? detail.aliases : [];
+      const relevante = HOME_COLLECTIONS.has(col) || aliases.some((a) => HOME_COLLECTIONS.has(a));
+      if (!relevante) return;
+
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (typeof window !== 'undefined') {
+          (window as any).__clovisHomeCache = null;
+        }
+        carregarDadosCompletos(true, modoVisualizacao);
+      }, 400);
+    };
+
+    window.addEventListener('database-collection-changed', onDbChanged);
+    return () => {
+      window.removeEventListener('database-collection-changed', onDbChanged);
+      if (debounceTimer) clearTimeout(debounceTimer);
+    };
+  }, [carregarDadosCompletos, modoVisualizacao]);
 
   // Lista de Professores Cadastrados (estritamente desduplicada a partir da lista unificada)
   const listaDocentes = useMemo(() => {

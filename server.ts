@@ -41,7 +41,8 @@ async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
   }
   return '';
 }
-import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, buildDocumentQuery, invalidateCollectionCache, isCollectionCached } from './src/server/mongodb.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached } from './src/server/mongodb.ts';
 import { parseBoletimSEDText, limparNomeDisciplina } from './src/modules/boletimPdfParser.ts';
 import { parseRelatorioFrequenciaSED, normalizarNomeTurmaSED, normalizarRaSED } from './src/modules/frequenciaSedPdfParser.ts';
 import {
@@ -1309,13 +1310,268 @@ async function startServer() {
   // Compressão GZIP para payloads rápidos sobre a rede (desativada em rotas SSE para streaming imediato)
   app.use(compression({
     filter: (req, res) => {
-      if (req.path === '/api/ai/estruturar-ata' || req.headers.accept === 'text/event-stream') {
+      if (
+        req.path === '/api/ai/estruturar-ata' ||
+        req.path === '/api/realtime/events' ||
+        req.headers.accept === 'text/event-stream'
+      ) {
         return false;
       }
       return compression.filter(req, res);
     }
   }));
   app.use(express.json({ limit: '15mb' }));
+
+  // ==========================================
+  // HUB DE SINCRONIZAÇÃO EM TEMPO REAL (SSE + VERSÕES POR COLEÇÃO)
+  // ==========================================
+  const requestClientContext = new AsyncLocalStorage<{ clientId?: string }>();
+  app.use((req, _res, next) => {
+    const rawClientId = req.headers['x-client-id'];
+    const clientId = typeof rawClientId === 'string' && rawClientId.trim() ? rawClientId.trim().slice(0, 80) : undefined;
+    requestClientContext.run({ clientId }, () => next());
+  });
+
+  // Cache transitório para respostas ultrarrápidas do Modo Foco (invalidado em tempo real sempre que ocorrencias/alunos mudam)
+  let coldFocoOcorrenciasCache: { list: any[]; total: number; ts: number } | null = null;
+  let coldFocoAlunosCache: { list: any[]; ts: number } | null = null;
+
+  interface RealtimeChangePayload {
+    seq: number;
+    collection: string;
+    canonicalCollection: string;
+    aliases: string[];
+    docId?: string;
+    action: string;
+    originClientId?: string;
+    ts: number;
+  }
+
+  let realtimeGlobalSeq = 0;
+  const realtimeCollectionVersions: Record<string, number> = {};
+  const realtimeRecentEvents: RealtimeChangePayload[] = [];
+  const REALTIME_HISTORY_LIMIT = 300;
+  const realtimeSseClients = new Set<{ id: string; res: express.Response }>();
+
+  function emitRealtimeChange(
+    collectionName: string,
+    docId?: string,
+    action: string = 'update',
+    explicitOriginClientId?: string
+  ) {
+    if (!collectionName) return;
+    const canonicalCollection = resolveCollectionName(collectionName);
+    const aliases = getCollectionAliases(canonicalCollection);
+
+    if (canonicalCollection === 'ocorrencias') {
+      coldFocoOcorrenciasCache = null;
+    } else if (canonicalCollection === 'alunos') {
+      coldFocoAlunosCache = null;
+    }
+
+    realtimeGlobalSeq += 1;
+    realtimeCollectionVersions[canonicalCollection] = realtimeGlobalSeq;
+
+    const originClientId = explicitOriginClientId || requestClientContext.getStore()?.clientId;
+    const payload: RealtimeChangePayload = {
+      seq: realtimeGlobalSeq,
+      collection: collectionName,
+      canonicalCollection,
+      aliases,
+      ...(docId ? { docId: String(docId) } : {}),
+      action,
+      ...(originClientId ? { originClientId } : {}),
+      ts: Date.now()
+    };
+
+    realtimeRecentEvents.push(payload);
+    if (realtimeRecentEvents.length > REALTIME_HISTORY_LIMIT) {
+      realtimeRecentEvents.splice(0, realtimeRecentEvents.length - REALTIME_HISTORY_LIMIT);
+    }
+
+    const frame = `id: ${payload.seq}\nevent: db_change\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of Array.from(realtimeSseClients)) {
+      try {
+        client.res.write(frame);
+        if (typeof (client.res as any).flush === 'function') {
+          (client.res as any).flush();
+        }
+      } catch {
+        realtimeSseClients.delete(client);
+      }
+    }
+  }
+
+  registerDbChangeListener((ev) => {
+    emitRealtimeChange(ev.collection, ev.docId, ev.action);
+  });
+
+  app.get('/api/realtime/events', (req, res) => {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, no-transform, must-revalidate');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
+
+    const clientId = String(req.query.clientId || `sse_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const clientEntry = { id: clientId, res };
+    realtimeSseClients.add(clientEntry);
+
+    res.write('retry: 2500\n');
+    const helloPayload = {
+      seq: realtimeGlobalSeq,
+      versions: realtimeCollectionVersions,
+      serverTime: Date.now()
+    };
+    res.write(`event: connected\ndata: ${JSON.stringify(helloPayload)}\n\n`);
+
+    const lastEventHeader = req.headers['last-event-id'];
+    const sinceSeqRaw = Number(req.query.sinceSeq ?? lastEventHeader ?? 0);
+    if (Number.isFinite(sinceSeqRaw) && sinceSeqRaw > 0 && sinceSeqRaw < realtimeGlobalSeq) {
+      const oldestBufferedSeq = realtimeRecentEvents[0]?.seq ?? realtimeGlobalSeq;
+      if (sinceSeqRaw >= oldestBufferedSeq - 1) {
+        for (const ev of realtimeRecentEvents) {
+          if (ev.seq > sinceSeqRaw) {
+            res.write(`id: ${ev.seq}\nevent: db_change\ndata: ${JSON.stringify(ev)}\n\n`);
+          }
+        }
+      } else {
+        res.write(`event: resync\ndata: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVersions })}\n\n`);
+      }
+    }
+
+    if (typeof (res as any).flush === 'function') {
+      (res as any).flush();
+    }
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+        if (typeof (res as any).flush === 'function') {
+          (res as any).flush();
+        }
+      } catch {
+        clearInterval(heartbeat);
+        realtimeSseClients.delete(clientEntry);
+      }
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      realtimeSseClients.delete(clientEntry);
+    });
+  });
+
+  app.get('/api/realtime/versions', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      seq: realtimeGlobalSeq,
+      versions: realtimeCollectionVersions,
+      serverTime: Date.now()
+    });
+  });
+
+  const podeVerAnotacaoProfessorServer = (realRole: string, item: any): boolean => {
+    if (['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realRole)) {
+      return true;
+    }
+    const nivelPorCargo: Record<string, number> = {
+      DIRETOR: 1,
+      SENIOR_GOE: 1,
+      VICE_DIRETOR: 2,
+      CGPG: 3,
+      PAAC: 4,
+      SECRETARIA: 5
+    };
+    const cargoNorm = normalizarRoleBackend(item?.autorCargo);
+    const nivelRaw = Number(item?.autorNivel);
+    const nivelItem =
+      Number.isFinite(nivelRaw) && nivelRaw > 0
+        ? nivelRaw
+        : (nivelPorCargo[cargoNorm] ?? 999);
+    if (realRole === 'SECRETARIA') {
+      return nivelItem === 5 || cargoNorm === 'SECRETARIA' || String(item?.autorCargo || '').toUpperCase().includes('SECRETAR');
+    }
+    const viewerNivel = nivelPorCargo[realRole] ?? 999;
+    return nivelItem >= viewerNivel;
+  };
+
+  // ==========================================
+  // GET: BACKUP COMPLETO DINÂMICO DO MONGODB ATLAS (TODAS AS COLEÇÕES REAIS)
+  // ==========================================
+  app.get('/api/admin/backup-completo', async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para gerar backup completo do sistema.' });
+      }
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SECRETARIA'].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: `Acesso negado: o perfil "${realUser.realRole}" não possui autorização para exportar backup completo.`
+        });
+      }
+
+      const db = await getDatabase();
+      const rawCollections = await db.listCollections().toArray();
+      const collectionNames = rawCollections
+        .map((c) => String(c.name || '').trim())
+        .filter((name) => Boolean(name) && !name.startsWith('system.'))
+        .sort((a, b) => a.localeCompare(b));
+
+      const colecoes: Record<string, any[]> = {};
+      const resumoColecoes: Record<string, number> = {};
+      const colecoesOmitidasPorPermissao: string[] = [];
+      let totalDocumentos = 0;
+
+      for (const colName of collectionNames) {
+        if (colName === 'conselhos_bimestre' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(realUser.realRole)) {
+          colecoesOmitidasPorPermissao.push(colName);
+          continue;
+        }
+        if (colName === 'atas_escolares' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUser.realRole)) {
+          colecoesOmitidasPorPermissao.push(colName);
+          continue;
+        }
+
+        const rawDocs = await db.collection(colName).find({}, { batchSize: 5000 }).toArray();
+        let formattedDocs = rawDocs.map((doc) => formatMongoDoc(doc)!).filter(Boolean);
+
+        if (colName === 'professores_anotacoes' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realUser.realRole)) {
+          formattedDocs = formattedDocs.filter((d: any) => podeVerAnotacaoProfessorServer(realUser.realRole, d));
+        }
+
+        colecoes[colName] = formattedDocs;
+        resumoColecoes[colName] = formattedDocs.length;
+        totalDocumentos += formattedDocs.length;
+      }
+
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.json({
+        sucesso: true,
+        metadados: {
+          dbName: db.databaseName || 'escola_clovis',
+          geradoEm: new Date().toISOString(),
+          geradoPor: realUser.nome || realUser.email,
+          cargo: realUser.realRole,
+          totalColecoes: Object.keys(colecoes).length,
+          totalColecoesNoBanco: collectionNames.length,
+          totalDocumentos,
+          colecoesOmitidasPorPermissao,
+          resumoColecoes
+        },
+        colecoes
+      });
+    } catch (err: any) {
+      console.error('[API Admin Backup Completo] Erro:', err?.message || err);
+      res.status(500).json({
+        error: 'Erro ao gerar backup completo diretamente do MongoDB Atlas.',
+        details: err?.message || String(err)
+      });
+    }
+  });
 
   // ==========================================
   // ROTAS DE API DO BANCO DE DADOS (MONGODB ATLAS)
@@ -1514,30 +1770,6 @@ async function startServer() {
       }
 
       const ROLES_MODULO_PROFESSORES = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'];
-      const podeVerAnotacaoProfessorServer = (realRole: string, item: any): boolean => {
-        if (['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realRole)) {
-          return true;
-        }
-        const nivelPorCargo: Record<string, number> = {
-          DIRETOR: 1,
-          SENIOR_GOE: 1,
-          VICE_DIRETOR: 2,
-          CGPG: 3,
-          PAAC: 4,
-          SECRETARIA: 5
-        };
-        const cargoNorm = normalizarRoleBackend(item?.autorCargo);
-        const nivelRaw = Number(item?.autorNivel);
-        const nivelItem =
-          Number.isFinite(nivelRaw) && nivelRaw > 0
-            ? nivelRaw
-            : (nivelPorCargo[cargoNorm] ?? 999);
-        if (realRole === 'SECRETARIA') {
-          return nivelItem === 5 || cargoNorm === 'SECRETARIA' || String(item?.autorCargo || '').toUpperCase().includes('SECRETAR');
-        }
-        const viewerNivel = nivelPorCargo[realRole] ?? 999;
-        return nivelItem >= viewerNivel;
-      };
 
       let realUserProfessoresGet: { id: string; email: string; realRole: string; nome?: string } | null = null;
       if (realColGet === 'professores_anotacoes') {
@@ -1566,8 +1798,8 @@ async function startServer() {
         const limpos: any[] = [];
         for (const d of docs) {
           if (isBoasVindasRecado(d) || d.tipo === 'ALERTA_PEDAGOGICO' || (d.titulo && String(d.titulo).startsWith('ALERTA PEDAGÓGICO:'))) {
-            // Remove assincronamente do banco para que não retorne mais
-            deleteDoc(collection, d.id || String(d._id)).catch(() => {});
+            // Remove assincronamente do banco para que não retorne mais (silencioso para evitar loop em GET)
+            deleteDoc(collection, d.id || String(d._id), { silent: true }).catch(() => {});
           } else {
             if (d.autoArquivadoEm || d.motivoAutoArquivamento || (d.arquivado && !d.arquivadoManualmente)) {
               d.arquivado = false;
@@ -1577,7 +1809,7 @@ async function startServer() {
                 arquivado: false,
                 autoArquivadoEm: null,
                 motivoAutoArquivamento: null
-              }).catch(() => {});
+              }, { silent: true }).catch(() => {});
             }
             limpos.push(d);
           }
@@ -1585,6 +1817,7 @@ async function startServer() {
         docs = limpos;
       }
 
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json(docs);
     } catch (err: any) {
       console.error(`[API DB] Erro ao buscar em '${collection}':`, err.message);
@@ -1618,10 +1851,6 @@ async function startServer() {
   // GET: BOOTSTRAP ULTRA-RÁPIDO DA TELA INICIAL (MODO FOCO vs MODO ANALÍTICO)
   // Substitui 10 requisições pesadas (~27.5MB) por 1 único pacote enxuto e comprimido (<150KB no Modo Foco)
   // ==========================================
-  // Cache transitório para respostas ultrarrápidas do Modo Foco enquanto o prewarm completo termina em segundo plano
-  let coldFocoOcorrenciasCache: { list: any[]; total: number; ts: number } | null = null;
-  let coldFocoAlunosCache: { list: any[]; ts: number } | null = null;
-
   app.get('/api/home/bootstrap', async (req, res) => {
     const tStart = Date.now();
     const rawMode = String(req.query.mode || 'foco').toLowerCase().trim();
@@ -2011,9 +2240,10 @@ async function startServer() {
         }
       }
       if (['mural_recados', 'mural_recados_memoria', 'mural'].includes(collection) && isBoasVindasRecado(doc)) {
-        deleteDoc(collection, id).catch(() => {});
+        deleteDoc(collection, id, { silent: true }).catch(() => {});
         return res.status(404).json({ error: 'Documento removido' });
       }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json(doc);
     } catch (err: any) {
       console.error(`[API DB] Erro ao buscar documento em '${collection}/${id}':`, err.message);
@@ -2827,6 +3057,13 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         }
       }
 
+      invalidateCollectionCache('conselhos_bimestre');
+      emitRealtimeChange('conselhos_bimestre', chaveTurmaBimestre, 'set');
+      if (alunosBoletimSincronizados > 0) {
+        invalidateCollectionCache('alunos');
+        emitRealtimeChange('alunos', undefined, 'batch');
+      }
+
       res.json({ sucesso: true, turma: payload, alunosBoletimSincronizados });
     } catch (err: any) {
       console.error('[API Conselho Especial] Erro ao salvar turma:', err);
@@ -3039,6 +3276,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
                   nowIso
                 )
               : 0;
+          invalidateCollectionCache('conselhos_bimestre');
+          emitRealtimeChange('conselhos_bimestre', String(chaveTurmaBimestre), 'update');
+          if (alunosDossieSincronizados > 0) {
+            invalidateCollectionCache('alunos');
+            emitRealtimeChange('alunos', undefined, 'batch');
+          }
           return res.json({
             sucesso: true,
             atualizadoEm: nowIso,
@@ -3063,6 +3306,13 @@ Rigorosamente retorne APENAS um JSON válido no formato:
               nowIso
             )
           : 0;
+
+      invalidateCollectionCache('conselhos_bimestre');
+      emitRealtimeChange('conselhos_bimestre', String(chaveTurmaBimestre), 'update');
+      if (alunosDossieSincronizados > 0) {
+        invalidateCollectionCache('alunos');
+        emitRealtimeChange('alunos', undefined, 'batch');
+      }
 
       res.json({
         sucesso: true,
@@ -3153,6 +3403,13 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         nowIso
       );
 
+      invalidateCollectionCache('conselhos_bimestre');
+      emitRealtimeChange('conselhos_bimestre', String(chaveTurmaBimestre), 'batch');
+      if (alunosDossieSincronizados > 0) {
+        invalidateCollectionCache('alunos');
+        emitRealtimeChange('alunos', undefined, 'batch');
+      }
+
       res.json({
         sucesso: true,
         deliberacoes: deliberacoesAtuais,
@@ -3224,6 +3481,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       const db = await getDatabase();
       await db.collection('conselhos_bimestre').deleteOne({ chaveTurmaBimestre: chave });
+      invalidateCollectionCache('conselhos_bimestre');
+      emitRealtimeChange('conselhos_bimestre', chave, 'delete');
       res.json({ sucesso: true });
     } catch (err: any) {
       console.error('[API Conselho Especial] Erro ao remover turma:', err);
@@ -3741,13 +4000,18 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         }
       }
 
-      // 6. Invalidar caches em RAM e reaquecer horários
+      // 6. Invalidar caches em RAM, reaquecer horários e notificar clientes em tempo real
       invalidateCollectionCache('horarios');
       invalidateCollectionCache('config_escola');
       if (updatedUsersCount > 0) {
         invalidateCollectionCache('usuarios');
       }
       await getDocs('horarios').catch(() => {});
+      emitRealtimeChange('horarios', undefined, 'batch');
+      emitRealtimeChange('config_escola', undefined, 'batch');
+      if (updatedUsersCount > 0) {
+        emitRealtimeChange('usuarios', undefined, 'batch');
+      }
 
       res.json({
         ok: true,
@@ -3822,6 +4086,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       invalidateCollectionCache('horarios');
       invalidateCollectionCache('config_escola');
       await getDocs('horarios').catch(() => {});
+      emitRealtimeChange('horarios', undefined, 'batch');
+      emitRealtimeChange('config_escola', undefined, 'batch');
 
       const restoredSlots = docsToRestore.map(({ _id, ...rest }) => rest);
 
@@ -4530,6 +4796,25 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         }
       });
 
+      const colecoesVirada = [
+        'alunos',
+        'mural_recados',
+        'tarefas_equipe',
+        'rotina_pdca',
+        'agenda_eventos',
+        'ocorrencias',
+        'busca_ativa',
+        'frequencia_diaria',
+        'notificacoes_tutor',
+        'substituicoes_diarias',
+        'config_escola',
+        'audit_logs'
+      ];
+      colecoesVirada.forEach((col) => {
+        invalidateCollectionCache(col);
+        emitRealtimeChange(col, undefined, 'batch');
+      });
+
       res.json({
         sucesso: true,
         anoAnterior: anoAtual,
@@ -4688,6 +4973,11 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           dataHora: dataHoraIso
         });
       } catch (logErr) {}
+
+      invalidateCollectionCache('alunos');
+      invalidateCollectionCache('auditoria_frequencia');
+      emitRealtimeChange('alunos', undefined, 'batch');
+      emitRealtimeChange('auditoria_frequencia', undefined, 'add');
 
       res.json({
         sucesso: true,
@@ -6243,6 +6533,15 @@ ${String(notasBrutas).trim()}`;
           dataHora: nowIso
         });
       } catch {}
+
+      if (alunosAtualizados.length > 0) {
+        invalidateCollectionCache('alunos');
+        emitRealtimeChange('alunos', undefined, 'batch');
+      }
+      if (funcionariosAtualizados.length > 0) {
+        invalidateCollectionCache('usuarios');
+        emitRealtimeChange('usuarios', undefined, 'batch');
+      }
 
       res.status(201).json({
         success: true,

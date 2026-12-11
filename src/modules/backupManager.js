@@ -1,34 +1,35 @@
-import { db, collection, getDocs, doc, writeBatch, setDoc } from '../lib/database';
+import { db, collection, getDocs, doc, writeBatch, setDoc, resolveClientCollectionName } from '../lib/database';
 import { registrarLogAuditoria } from './auditLogger';
 import { obterAnoLetivoVigente } from './anoLetivoHelper';
 
 /**
  * Módulo de Backup & Restauração Global do MongoDB Atlas e Sistema
- * Garante extração 100% integral de todas as coleções, eventos da agenda, tarefas,
- * anotações hierárquicas, configurações e exportação minuciosa em CSV dos estudantes.
+ * Garante extração 100% integral de todas as coleções reais do banco (dinamicamente),
+ * eventos da agenda, tarefas, conselhos, atas, anotações hierárquicas, configurações e CSV.
  */
 
 export const COLECOES_SISTEMA = [
   'alunos',
   'ocorrencias',
-  'horarios',
+  'clovis_horarios_cache',
+  'clovis_periodos_aula',
+  'clovis_cadastro_professores',
   'substituicoes_diarias',
   'substituicoes_pei',
-  'mural_recados',
+  'mural_recados_memoria',
   'usuarios',
   'rotina_pdca',
-  'rotina_equipe',
-  'tarefas',
+  'tarefas_equipe',
   'projetos_pei',
-  'agenda',
-  'eventos',
+  'agenda_eventos',
   'busca_ativa',
   'config_escola',
   'configuracoes',
+  'configuracoes_locais',
   'modelos',
   'audit_logs',
+  'logs_auditoria',
   'professores_anotacoes',
-  'professores',
   'turmas',
   'grades',
   'fechamento_notas',
@@ -36,9 +37,12 @@ export const COLECOES_SISTEMA = [
   'historico_atrasos',
   'conselhos_bimestre',
   'atas_escolares',
+  'atas_reunioes_direcao',
   'auditoria_frequencia',
+  'boletins_frequencia',
   'notificacoes_tutor',
-  'frequencia_diaria'
+  'frequencia_diaria',
+  'sistema_meta'
 ];
 
 /**
@@ -201,23 +205,24 @@ export function obterOpcoesConfiguracaoBackupUI() {
 export async function obterDocumentosColecao(colName) {
   const mapa = new Map();
 
-  // 1. Tentar ler do Firestore
+  // 1. Tentar ler diretamente do servidor sem cache curto
   try {
-    const querySnap = await getDocs(collection(db, colName));
+    const querySnap = await getDocs(collection(db, colName), { bypassCache: true });
     querySnap.forEach(docSnap => {
       const docData = normalizarDadosParaJSON(docSnap.data()) || {};
       const docId = docSnap.id;
       mapa.set(docId, { id: docId, ...docData });
     });
   } catch (err) {
-    console.warn(`[BackupManager] Consulta Firestore para '${colName}':`, err?.message || err);
+    console.warn(`[BackupManager] Consulta banco para '${colName}':`, err?.message || err);
   }
 
-  // 2. Mesclagem inteligente com dados em memória e localStorage
+  // 2. Mesclagem inteligente com dados em memória e localStorage (rejeitando projeções resumidas _isResumo)
   const mesclarItens = (itens, chaveId = 'id') => {
     if (!Array.isArray(itens)) return;
     itens.forEach(item => {
       if (!item || typeof item !== 'object') return;
+      if (colName === 'alunos' && item._isResumo === true) return;
       const id = String(
         item[chaveId] || 
         item.id || 
@@ -230,15 +235,15 @@ export async function obterDocumentosColecao(colName) {
       if (!mapa.has(id)) {
         mapa.set(id, normalizarDadosParaJSON({ id, ...item }));
       } else {
-        // Enriquecer dados existentes se o item local contiver campos adicionais
         const existente = mapa.get(id);
-        mapa.set(id, normalizarDadosParaJSON({ ...existente, ...item }));
+        // Preserva dados completos do servidor e apenas preenche campos ausentes
+        mapa.set(id, normalizarDadosParaJSON({ ...item, ...existente }));
       }
     });
   };
 
   if (typeof window !== 'undefined') {
-    // Alunos
+    // Alunos (somente se não for projeção resumida _isResumo)
     if (colName === 'alunos') {
       if (Array.isArray(window.allStudentsData)) mesclarItens(window.allStudentsData, 'ra');
       try {
@@ -370,25 +375,65 @@ export function validarPermissaoDiretor() {
 }
 
 /**
- * 1. Extrai todas as coleções do Firestore, caches de memória e configurações locais
+ * 1. Extrai 100% de todas as coleções reais do MongoDB Atlas (via endpoint dinâmico do servidor)
+ *    com fallback resiliente cliente-a-cliente em caso de indisponibilidade.
  */
 export async function extrairTodosDadosSistema(opcoes = {}) {
   const opts = { ...obterOpcoesConfiguracaoBackupUI(), ...opcoes };
   const colecoesData = {};
   let totalDocs = 0;
+  let origemExtracao = 'SERVIDOR_COMPLETO_MONGODB';
+  let colecoesOmitidasPorPermissao = [];
 
-  for (const colName of COLECOES_SISTEMA) {
-    if (colName === 'audit_logs' && opts.incluirAuditLogs === false) continue;
-    if (colName === 'fechamento_notas' && opts.incluirNotas === false) continue;
-    if ((colName === 'config_escola' || colName === 'configuracoes') && opts.incluirConfigEscola === false) continue;
-
+  // 1. Preferência absoluta: varredura dinâmica direta no MongoDB Atlas (db.listCollections())
+  let extracaoServidorOk = false;
+  if (typeof fetch === 'function') {
     try {
-      const docs = await obterDocumentosColecao(colName);
-      colecoesData[colName] = docs;
-      totalDocs += docs.length;
-    } catch (colErr) {
-      console.warn(`[BackupManager] Aviso ao compilar coleção '${colName}':`, colErr);
-      colecoesData[colName] = [];
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('clovis_auth_token') : null;
+      const resp = await fetch('/api/admin/backup-completo', {
+        method: 'GET',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        cache: 'no-store'
+      });
+      if (resp.ok) {
+        const payload = await resp.json();
+        if (payload && payload.sucesso && payload.colecoes && typeof payload.colecoes === 'object') {
+          colecoesOmitidasPorPermissao = Array.isArray(payload.metadados?.colecoesOmitidasPorPermissao)
+            ? payload.metadados.colecoesOmitidasPorPermissao
+            : [];
+          for (const [colName, docsRaw] of Object.entries(payload.colecoes)) {
+            if ((colName === 'audit_logs' || colName === 'logs_auditoria') && opts.incluirAuditLogs === false) continue;
+            if (colName === 'fechamento_notas' && opts.incluirNotas === false) continue;
+            if ((colName === 'config_escola' || colName === 'configuracoes' || colName === 'configuracoes_locais') && opts.incluirConfigEscola === false) continue;
+
+            const docsNorm = Array.isArray(docsRaw) ? normalizarDadosParaJSON(docsRaw) : [];
+            colecoesData[colName] = docsNorm;
+            totalDocs += docsNorm.length;
+          }
+          extracaoServidorOk = true;
+        }
+      }
+    } catch (srvErr) {
+      console.warn('[BackupManager] Fallback para extração por coleção:', srvErr?.message || srvErr);
+    }
+  }
+
+  // 2. Fallback cliente se offline ou rota indisponível
+  if (!extracaoServidorOk) {
+    origemExtracao = 'FALLBACK_CLIENTE';
+    for (const colName of COLECOES_SISTEMA) {
+      if ((colName === 'audit_logs' || colName === 'logs_auditoria') && opts.incluirAuditLogs === false) continue;
+      if (colName === 'fechamento_notas' && opts.incluirNotas === false) continue;
+      if ((colName === 'config_escola' || colName === 'configuracoes' || colName === 'configuracoes_locais') && opts.incluirConfigEscola === false) continue;
+
+      try {
+        const docs = await obterDocumentosColecao(colName);
+        colecoesData[colName] = docs;
+        totalDocs += docs.length;
+      } catch (colErr) {
+        console.warn(`[BackupManager] Aviso ao compilar coleção '${colName}':`, colErr);
+        colecoesData[colName] = [];
+      }
     }
   }
 
@@ -400,13 +445,15 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
     configuracao,
     configuracoes_locais: configuracoesLocais,
     totalDocs,
+    origemExtracao,
+    colecoesOmitidasPorPermissao,
     opcoes: opts
   };
 }
 
 /**
- * 2. Exporta backup completo de todas as coleções do Firestore e sistema para um único arquivo JSON,
- * garantindo presença explícita de agenda, tarefas, alunos, configurações e todas as tabelas.
+ * 2. Exporta backup completo de todas as coleções do MongoDB Atlas e sistema para um único arquivo JSON,
+ * garantindo presença explícita de 100% das coleções reais, configurações e caches locais.
  */
 export async function exportarBackupCompleto(opcoesParam = {}) {
   if (!validarPermissaoDiretor()) return null;
@@ -421,62 +468,104 @@ export async function exportarBackupCompleto(opcoesParam = {}) {
     }
 
     if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-      window.showToast('Iniciando varredura integral de todas as coleções, configurações e tarefas...', 'info', 4000);
+      window.showToast('Iniciando varredura integral direta no MongoDB Atlas (100% das coleções)...', 'info', 4000);
     }
 
-    const { colecoes, configuracao, configuracoes_locais, totalDocs, opcoes } = await extrairTodosDadosSistema(opcoesParam);
+    const {
+      colecoes,
+      configuracao,
+      configuracoes_locais,
+      totalDocs,
+      origemExtracao,
+      colecoesOmitidasPorPermissao,
+      opcoes
+    } = await extrairTodosDadosSistema(opcoesParam);
 
     const now = new Date();
     const dateStr = now.toISOString().slice(0, 10);
     const usuarioNome = (typeof window !== 'undefined' && (localStorage.getItem('usuario_nome') || localStorage.getItem('usuario_logado'))) || 'DIRETOR';
+    const userRole = (typeof window !== 'undefined' && (window.realUserRole || window.currentUserRole || localStorage.getItem('usuario_nivel'))) || 'DIRETOR';
 
-    // Agrupamento explícito de agenda e tarefas para fácil inspeção
-    const agendaEventos = colecoes.eventos && colecoes.eventos.length > 0 ? colecoes.eventos : (colecoes.agenda || []);
-    const tarefasEquipe = colecoes.rotina_equipe && colecoes.rotina_equipe.length > 0 ? colecoes.rotina_equipe : (colecoes.rotina_pdca || colecoes.tarefas || []);
+    // Helpers de resolução canônica + apelidos legados para seções de conveniência
+    const pickCol = (...names) => {
+      for (const n of names) {
+        if (Array.isArray(colecoes[n]) && colecoes[n].length > 0) return colecoes[n];
+      }
+      for (const n of names) {
+        if (Array.isArray(colecoes[n])) return colecoes[n];
+      }
+      return [];
+    };
+
+    const agendaEventos = pickCol('agenda_eventos', 'eventos', 'agenda');
+    const tarefasEquipe = pickCol('tarefas_equipe', 'rotina_equipe', 'rotina_pdca', 'tarefas');
+    const horariosGrade = pickCol('clovis_horarios_cache', 'horarios', 'grade_horaria');
+    const muralRecados = pickCol('mural_recados_memoria', 'mural_recados', 'mural');
+    const cadastroProfs = pickCol('clovis_cadastro_professores', 'professores', 'docentes');
+    const periodosAula = pickCol('clovis_periodos_aula', 'periodos', 'periodos_aula');
 
     const backupData = {
       metadados: {
         sistema: 'Escola E.E. Clóvis de Lucca',
-        versao: '20.0',
-        tipoBackup: 'COMPLETO_COM_CONFIGURACAO',
-        cobertura: '100% (Todas as Coleções + Configurações do Sistema + Caches Locais)',
+        versao: '21.0',
+        tipoBackup: 'COMPLETO_INTEGRAL_MONGODB',
+        origemExtracao,
+        cobertura: '100% (Todas as Coleções Reais do MongoDB Atlas + Configurações + Caches Locais)',
         exportadoEm: now.toISOString(),
         exportadoPor: usuarioNome,
-        role: 'DIRETOR',
+        role: userRole,
         totalColecoes: Object.keys(colecoes).length,
         totalDocumentos: totalDocs,
+        colecoesOmitidasPorPermissao,
         totalEventosAgenda: agendaEventos.length,
         totalTarefas: tarefasEquipe.length,
         totalAlunos: (colecoes.alunos || []).length,
         totalOcorrencias: (colecoes.ocorrencias || []).length,
         totalBuscaAtiva: (colecoes.busca_ativa || []).length,
+        totalConselhosBimestre: (colecoes.conselhos_bimestre || []).length,
+        totalAtasEscolares: (colecoes.atas_escolares || []).length,
+        totalFrequenciaDiaria: (colecoes.frequencia_diaria || []).length,
         resumoColecoes: Object.fromEntries(Object.entries(colecoes).map(([k, v]) => [k, v.length]))
       },
       // Configuração completa do sistema (institucional, parâmetros pedagógicos, regras de frequência)
       configuracao,
-      // Todas as coleções brutas do Firestore
+      // 100% das coleções reais do MongoDB Atlas
       colecoes,
       // Todas as configurações, chaves e caches do navegador (localStorage)
       configuracoes_locais,
-      // Seções diretas dedicadas para auditoria, inspeção e restauração imediata (TUDO MESMO)
+      // Seções diretas dedicadas para auditoria, inspeção e compatibilidade com restauração legada
       agenda: agendaEventos,
       agenda_eventos: agendaEventos,
       tarefas: tarefasEquipe,
       tarefas_equipe: tarefasEquipe,
-      rotina_pdca: colecoes.rotina_pdca && colecoes.rotina_pdca.length > 0 ? colecoes.rotina_pdca : tarefasEquipe,
+      rotina_pdca: pickCol('rotina_pdca', 'tarefas_equipe', 'rotina_equipe'),
       alunos: colecoes.alunos || [],
       ocorrencias: colecoes.ocorrencias || [],
       busca_ativa: colecoes.busca_ativa || [],
       professores_anotacoes: colecoes.professores_anotacoes || [],
+      professores: cadastroProfs,
+      clovis_cadastro_professores: cadastroProfs,
+      clovis_periodos_aula: periodosAula,
       projetos_pei: colecoes.projetos_pei || [],
-      horarios: colecoes.horarios || [],
+      horarios: horariosGrade,
+      clovis_horarios_cache: horariosGrade,
       substituicoes_diarias: colecoes.substituicoes_diarias || [],
       substituicoes_pei: colecoes.substituicoes_pei || [],
-      mural_recados: colecoes.mural_recados || [],
+      mural_recados: muralRecados,
+      mural_recados_memoria: muralRecados,
       configuracoes: colecoes.configuracoes || [],
+      configuracoes_locais_db: colecoes.configuracoes_locais || [],
       config_escola: colecoes.config_escola || [],
       usuarios: colecoes.usuarios || [],
       audit_logs: colecoes.audit_logs || [],
+      logs_auditoria: colecoes.logs_auditoria || [],
+      conselhos_bimestre: colecoes.conselhos_bimestre || [],
+      atas_escolares: colecoes.atas_escolares || [],
+      frequencia_diaria: colecoes.frequencia_diaria || [],
+      notificacoes_tutor: colecoes.notificacoes_tutor || [],
+      auditoria_frequencia: colecoes.auditoria_frequencia || [],
+      boletins_frequencia: colecoes.boletins_frequencia || [],
+      sistema_meta: colecoes.sistema_meta || [],
       modelos: colecoes.modelos || [],
       fechamento_notas: colecoes.fechamento_notas || [],
       avisos: colecoes.avisos || [],
@@ -1110,6 +1199,17 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
       }
     }
 
+    // Desduplica coleções que apontam para o mesmo nome canônico no MongoDB (evita escrita dupla de apelidos)
+    const colecoesCanonicasMap = {};
+    Object.entries(colecoesMap).forEach(([rawCol, list]) => {
+      if (!Array.isArray(list) || list.length === 0) return;
+      const canonicalCol = resolveClientCollectionName(rawCol);
+      if (!colecoesCanonicasMap[canonicalCol] || list.length > colecoesCanonicasMap[canonicalCol].length) {
+        colecoesCanonicasMap[canonicalCol] = list;
+      }
+    });
+    colecoesMap = colecoesCanonicasMap;
+
     let totalDocsCalculado = 0;
     Object.keys(colecoesMap).forEach(colName => {
       if (Array.isArray(colecoesMap[colName])) {
@@ -1130,7 +1230,7 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
       `ATENÇÃO - RESTAURAÇÃO INTEGRAL DO SISTEMA:\n\n` +
       `Serão restaurados e sincronizados ${totalDocsCalculado} documentos distribuídos em ${listaColecoesDetectadas.length} coleções:\n` +
       `[${listaColecoesDetectadas.join(', ')}]\n\n` +
-      `• Todos os registros serão gravados utilizando suas chaves oficiais (Alunos por RA, Eventos por ID, etc.).\n` +
+      `• Todos os registros serão gravados utilizando suas chaves oficiais (Alunos por RA, Conselhos por Turma/Bimestre, Eventos por ID, etc.).\n` +
       `• Agenda, tarefas, notas bimestrais e configurações serão preservadas e mescladas com segurança.\n\n` +
       `Deseja prosseguir com a restauração completa?`
     );
@@ -1142,7 +1242,7 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
       return { sucesso: false, cancelado: true };
     }
 
-    const BATCH_LIMIT = 400; // Limite seguro do Firestore writeBatch (máx 500)
+    const BATCH_LIMIT = 400; // Limite seguro de gravação em lote
     let totalRestaurados = 0;
     let colecoesRestauradasCount = 0;
 
@@ -1154,14 +1254,14 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
 
       // Atualizar caches em memória imediatamente
       if (typeof window !== 'undefined') {
-        if (colName === 'alunos') window.allStudentsData = docsDaColecao;
-        if (colName === 'eventos' || colName === 'agenda') window.eventosCache = docsDaColecao;
-        if (colName === 'rotina_equipe' || colName === 'tarefas') window.tasksCache = docsDaColecao;
+        if (colName === 'alunos') window.allStudentsData = docsDaColecao.filter(a => !a?._isResumo);
+        if (colName === 'agenda_eventos' || colName === 'eventos' || colName === 'agenda') window.eventosCache = docsDaColecao;
+        if (colName === 'tarefas_equipe' || colName === 'rotina_equipe' || colName === 'tarefas') window.tasksCache = docsDaColecao;
         if (colName === 'professores_anotacoes') window.professoresAnotacoesCache = docsDaColecao;
-        if (colName === 'mural_recados') window.muralRecadosCache = docsDaColecao;
+        if (colName === 'mural_recados_memoria' || colName === 'mural_recados') window.muralRecadosCache = docsDaColecao;
         if (colName === 'audit_logs') window.allAuditLogsCache = docsDaColecao;
         if (colName === 'ocorrencias') window.ocorrenciasCache = docsDaColecao;
-        if (colName === 'horarios') window.gradeCache = docsDaColecao;
+        if (colName === 'clovis_horarios_cache' || colName === 'horarios') window.gradeCache = docsDaColecao;
         if (colName === 'projetos_pei') window.projetosCache = docsDaColecao;
         if (colName === 'substituicoes_diarias' || colName === 'substituicoes_pei') window.substituicoesCache = docsDaColecao;
       }
@@ -1171,23 +1271,29 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
         const lote = docsDaColecao.slice(i, i + BATCH_LIMIT);
         const batch = writeBatch(db);
 
+        const resolverChaveDocumento = (item) => {
+          if (colName === 'alunos') {
+            return String(item.ra || item.id || item.docId || '').replace(/\D/g, '').substring(0, 12);
+          }
+          if (colName === 'conselhos_bimestre') {
+            return String(item.id || item.chaveTurmaBimestre || item.docId || '');
+          }
+          return String(item.id || item.docId || item.codigo || item.email || item.ra || '');
+        };
+
         for (const item of lote) {
           if (!item || typeof item !== 'object') continue;
+          if (colName === 'alunos' && item._isResumo === true) continue;
 
-          // Identificar chave primária
-          let docId = '';
-          if (colName === 'alunos') {
-            docId = String(item.ra || item.id || item.docId || '').replace(/\D/g, '').substring(0, 12);
-          } else {
-            docId = String(item.id || item.docId || item.codigo || item.email || item.ra || '');
-          }
-
+          let docId = resolverChaveDocumento(item);
           if (!docId) {
             docId = `migrado_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
           }
 
           const dadosParaGravar = limparValoresUndefined({ ...item });
-          delete dadosParaGravar.id; // Remover campo auxiliar se id for a chave do documento
+          delete dadosParaGravar.id;
+          delete dadosParaGravar._id;
+          delete dadosParaGravar._isResumo;
 
           const docRef = doc(db, colName, docId);
           batch.set(docRef, dadosParaGravar, { merge: true });
@@ -1201,9 +1307,13 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
           // Fallback doc por doc
           for (const item of lote) {
             try {
-              const docId = String(item.ra || item.id || item.codigo || `doc_${Date.now()}`);
+              if (!item || typeof item !== 'object') continue;
+              if (colName === 'alunos' && item._isResumo === true) continue;
+              const docId = resolverChaveDocumento(item) || `doc_${Date.now()}`;
               const dados = limparValoresUndefined({ ...item });
               delete dados.id;
+              delete dados._id;
+              delete dados._isResumo;
               await setDoc(doc(db, colName, docId), dados, { merge: true });
               totalRestaurados++;
             } catch (eDoc) {}

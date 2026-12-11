@@ -72,23 +72,78 @@ async function ensurePerformanceIndexes(db: Db): Promise<void> {
 /**
  * Resolve apelidos e nomes legados para as coleções reais criadas no MongoDB Atlas
  */
+const COLLECTION_ALIAS_MAP: Record<string, string> = {
+  horarios: 'clovis_horarios_cache',
+  grade_horaria: 'clovis_horarios_cache',
+  eventos: 'agenda_eventos',
+  agenda: 'agenda_eventos',
+  rotina_equipe: 'tarefas_equipe',
+  tarefas: 'tarefas_equipe',
+  professores: 'clovis_cadastro_professores',
+  docentes: 'clovis_cadastro_professores',
+  mural_recados: 'mural_recados_memoria',
+  mural: 'mural_recados_memoria',
+  periodos: 'clovis_periodos_aula',
+  periodos_aula: 'clovis_periodos_aula',
+  substituicoes: 'substituicoes_diarias',
+};
+
 export function resolveCollectionName(collectionName: string): string {
-  const map: Record<string, string> = {
-    horarios: 'clovis_horarios_cache',
-    grade_horaria: 'clovis_horarios_cache',
-    eventos: 'agenda_eventos',
-    agenda: 'agenda_eventos',
-    rotina_equipe: 'tarefas_equipe',
-    tarefas: 'tarefas_equipe',
-    professores: 'clovis_cadastro_professores',
-    docentes: 'clovis_cadastro_professores',
-    mural_recados: 'mural_recados_memoria',
-    mural: 'mural_recados_memoria',
-    periodos: 'clovis_periodos_aula',
-    periodos_aula: 'clovis_periodos_aula',
-    substituicoes: 'substituicoes_diarias',
+  return COLLECTION_ALIAS_MAP[collectionName] || collectionName;
+}
+
+/**
+ * Retorna todos os nomes (canônico + apelidos legados) associados a uma coleção
+ */
+export function getCollectionAliases(collectionName: string): string[] {
+  const canonical = resolveCollectionName(collectionName);
+  const aliases = new Set<string>([canonical, collectionName]);
+  for (const [alias, target] of Object.entries(COLLECTION_ALIAS_MAP)) {
+    if (target === canonical) {
+      aliases.add(alias);
+    }
+  }
+  return Array.from(aliases);
+}
+
+export interface DbChangeEvent {
+  collection: string;
+  canonicalCollection: string;
+  aliases: string[];
+  docId?: string;
+  action: 'set' | 'add' | 'update' | 'delete' | 'batch' | 'invalidate';
+}
+
+type DbChangeListener = (event: DbChangeEvent) => void;
+const dbChangeListeners = new Set<DbChangeListener>();
+
+export function registerDbChangeListener(listener: DbChangeListener): () => void {
+  dbChangeListeners.add(listener);
+  return () => {
+    dbChangeListeners.delete(listener);
   };
-  return map[collectionName] || collectionName;
+}
+
+function emitDbChange(
+  collectionName: string,
+  action: DbChangeEvent['action'],
+  docId?: string
+) {
+  const canonicalCollection = resolveCollectionName(collectionName);
+  const event: DbChangeEvent = {
+    collection: collectionName,
+    canonicalCollection,
+    aliases: getCollectionAliases(canonicalCollection),
+    docId,
+    action,
+  };
+  dbChangeListeners.forEach((listener) => {
+    try {
+      listener(event);
+    } catch (err) {
+      console.warn('[MongoDB ChangeListener] Erro ao notificar ouvinte:', err);
+    }
+  });
 }
 
 /**
@@ -268,6 +323,44 @@ async function fetchCollectionFromDb(realName: string): Promise<any[]> {
 }
 
 /**
+ * Aplica atribuição profunda para chaves em notação de ponto (ex: "fechamento_notas.3B")
+ * mantendo imutabilidade dos níveis intermediários no cache em RAM.
+ */
+function setNestedCacheValue(target: Record<string, any>, dottedKey: string, value: any) {
+  if (!dottedKey.includes('.')) {
+    target[dottedKey] = value;
+    return;
+  }
+  const parts = dottedKey.split('.').filter(Boolean);
+  if (parts.length === 0) return;
+  let cursor: Record<string, any> = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const part = parts[i];
+    if (part === '__proto__' || part === 'constructor' || part === 'prototype') return;
+    const current = cursor[part];
+    cursor[part] =
+      current && typeof current === 'object' && !Array.isArray(current)
+        ? { ...current }
+        : {};
+    cursor = cursor[part];
+  }
+  const last = parts[parts.length - 1];
+  if (last === '__proto__' || last === 'constructor' || last === 'prototype') return;
+  cursor[last] = value;
+}
+
+function getNestedCacheValue(source: Record<string, any>, dottedKey: string): any {
+  if (!dottedKey.includes('.')) return source?.[dottedKey];
+  const parts = dottedKey.split('.').filter(Boolean);
+  let cursor: any = source;
+  for (const part of parts) {
+    if (!cursor || typeof cursor !== 'object') return undefined;
+    cursor = cursor[part];
+  }
+  return cursor;
+}
+
+/**
  * Atualiza o item de cache local após operações de escrita (Write-Through)
  */
 function updateCacheItem(realName: string, id: string, data: Record<string, any>, isMerge: boolean) {
@@ -275,46 +368,52 @@ function updateCacheItem(realName: string, id: string, data: Record<string, any>
   if (!entry || !Array.isArray(entry.docs)) return;
 
   const cleanId = String(id).trim();
-  const idx = entry.docs.findIndex((d: any) => 
-    String(d.id || '') === cleanId || 
+  const idx = entry.docs.findIndex((d: any) =>
+    String(d.id || '') === cleanId ||
     String(d.ra || '') === cleanId ||
     String(d.docId || '') === cleanId
   );
 
   const existingDoc = idx >= 0 ? entry.docs[idx] : {};
-  const processedData: Record<string, any> = {};
+  const nextDoc: Record<string, any> = isMerge ? { ...existingDoc } : {};
 
   for (const [k, v] of Object.entries(data || {})) {
+    if (k === '_id') continue;
     if (v && typeof v === 'object' && v.__arrayUnion === true && Array.isArray(v.elements)) {
-      const existingArr = Array.isArray(existingDoc[k]) ? [...existingDoc[k]] : [];
+      const prevVal = getNestedCacheValue(existingDoc, k);
+      const existingArr = Array.isArray(prevVal) ? [...prevVal] : [];
       v.elements.forEach((newEl: any) => {
-        const jsonStr = JSON.stringify(newEl);
+        const cleanEl =
+          newEl && typeof newEl === 'object'
+            ? (() => {
+                const { id: _ignId, _id: _ignUnder, ...rest } = newEl;
+                return rest;
+              })()
+            : newEl;
+        const jsonStr = JSON.stringify(cleanEl);
         if (!existingArr.some((ex: any) => JSON.stringify(ex) === jsonStr)) {
-          existingArr.push(newEl);
+          existingArr.push(cleanEl);
         }
       });
-      processedData[k] = existingArr;
+      setNestedCacheValue(nextDoc, k, existingArr);
     } else {
-      processedData[k] = v;
+      setNestedCacheValue(nextDoc, k, v);
     }
   }
 
-  const formatted = {
-    ...processedData,
-    id: cleanId,
-    docId: cleanId,
-    ...(realName === 'alunos' ? { ra: cleanId } : {})
-  };
+  nextDoc.id = cleanId;
+  nextDoc.docId = cleanId;
+  if (realName === 'alunos' && !nextDoc.ra) {
+    nextDoc.ra = cleanId;
+  }
+  nextDoc.atualizadoEm = nextDoc.atualizadoEm || new Date().toISOString();
 
   if (idx >= 0) {
-    if (isMerge) {
-      entry.docs[idx] = { ...entry.docs[idx], ...formatted };
-    } else {
-      entry.docs[idx] = formatted;
-    }
+    entry.docs[idx] = nextDoc;
   } else {
-    entry.docs.push(formatted);
+    entry.docs.push(nextDoc);
   }
+  entry.timestamp = Date.now();
 }
 
 /**
@@ -673,7 +772,7 @@ export async function setDoc(
   collectionName: string, 
   id: string, 
   data: Record<string, any>,
-  options: { merge?: boolean } = { merge: true }
+  options: { merge?: boolean; silent?: boolean } = { merge: true }
 ): Promise<void> {
   const db = await getDatabase();
   const realName = resolveCollectionName(collectionName);
@@ -681,18 +780,16 @@ export async function setDoc(
 
   const filter = buildDocumentQuery(id);
   const cleanId = String(id).trim();
+  const isMerge = options.merge !== false;
 
-  // Atualiza cache em memória imediatamente
-  updateCacheItem(realName, cleanId, data, options.merge !== false);
-
-  if (options.merge) {
+  if (isMerge) {
     const updateOperation = parseDataForMongo(data);
     const setOnInsert: Record<string, any> = { 
       id: cleanId, 
       criadoEm: data.criadoEm || new Date().toISOString() 
     };
     // Adiciona RA apenas para alunos e se não foi fornecido no payload de atualização
-    if (collectionName === 'alunos' && !('ra' in (updateOperation.$set as any || {}))) {
+    if (realName === 'alunos' && !('ra' in (updateOperation.$set as any || {}))) {
       setOnInsert.ra = cleanId;
     }
     updateOperation.$setOnInsert = setOnInsert;
@@ -710,6 +807,12 @@ export async function setDoc(
       throw new Error(`Falha ao substituir documento ${cleanId} na coleção ${realName}`);
     }
   }
+
+  // Atualiza cache em memória após confirmação no banco
+  updateCacheItem(realName, cleanId, data, isMerge);
+  if (!options.silent) {
+    emitDbChange(collectionName, 'set', cleanId);
+  }
 }
 
 /**
@@ -717,7 +820,8 @@ export async function setDoc(
  */
 export async function addDoc(
   collectionName: string, 
-  data: Record<string, any>
+  data: Record<string, any>,
+  options: { silent?: boolean } = {}
 ): Promise<{ id: string }> {
   const db = await getDatabase();
   const realName = resolveCollectionName(collectionName);
@@ -737,7 +841,10 @@ export async function addDoc(
   await col.updateOne({ _id: result.insertedId }, { $set: { id } });
 
   // Atualiza cache em memória
-  updateCacheItem(realName, id, { ...data, id }, false);
+  updateCacheItem(realName, id, { ...payload, id }, false);
+  if (!options.silent) {
+    emitDbChange(collectionName, 'add', id);
+  }
 
   return { id };
 }
@@ -748,7 +855,8 @@ export async function addDoc(
 export async function updateDoc(
   collectionName: string, 
   id: string, 
-  data: Record<string, any>
+  data: Record<string, any>,
+  options: { silent?: boolean } = {}
 ): Promise<void> {
   const db = await getDatabase();
   const realName = resolveCollectionName(collectionName);
@@ -758,19 +866,22 @@ export async function updateDoc(
   const updateOperation = parseDataForMongo(data);
   const cleanId = String(id).trim();
 
-  // Atualiza cache em memória imediatamente
-  updateCacheItem(realName, cleanId, data, true);
-
   const setOnInsert: Record<string, any> = { 
     id: cleanId, 
     criadoEm: new Date().toISOString() 
   };
-  if (collectionName === 'alunos' && !('ra' in (updateOperation.$set as any || {}))) {
+  if (realName === 'alunos' && !('ra' in (updateOperation.$set as any || {}))) {
     setOnInsert.ra = cleanId;
   }
   updateOperation.$setOnInsert = setOnInsert;
 
   await col.updateOne(filter, updateOperation, { upsert: true });
+
+  // Atualiza cache em memória após confirmação no banco
+  updateCacheItem(realName, cleanId, data, true);
+  if (!options.silent) {
+    emitDbChange(collectionName, 'update', cleanId);
+  }
 }
 
 /**
@@ -778,17 +889,21 @@ export async function updateDoc(
  */
 export async function deleteDoc(
   collectionName: string, 
-  id: string
+  id: string,
+  options: { silent?: boolean } = {}
 ): Promise<void> {
   const db = await getDatabase();
   const realName = resolveCollectionName(collectionName);
   const col = db.collection(realName);
 
-  // Remove do cache em memória
-  removeCacheItem(realName, id);
-
   const filter = buildDocumentQuery(id);
   await col.deleteMany(filter);
+
+  // Remove do cache em memória após confirmação no banco
+  removeCacheItem(realName, id);
+  if (!options.silent) {
+    emitDbChange(collectionName, 'delete', String(id).trim());
+  }
 }
 
 /**
@@ -797,6 +912,7 @@ export async function deleteDoc(
 export async function executeBatch(
   operations: Array<{ type: 'set' | 'update' | 'delete'; collection: string; id: string; data?: any }>
 ): Promise<void> {
+  const touchedCollections = new Set<string>();
   for (const op of operations) {
     if (!op || !op.collection || !op.id) continue;
     
@@ -805,18 +921,22 @@ export async function executeBatch(
         const dadosLimpos = { ...(op.data || {}) };
         delete dadosLimpos.id;
         delete dadosLimpos._id;
-        await setDoc(op.collection, op.id, dadosLimpos, { merge: true });
+        await setDoc(op.collection, op.id, dadosLimpos, { merge: true, silent: true });
       } else if (op.type === 'update') {
         const dadosLimpos = { ...(op.data || {}) };
         delete dadosLimpos.id;
         delete dadosLimpos._id;
-        await updateDoc(op.collection, op.id, dadosLimpos);
+        await updateDoc(op.collection, op.id, dadosLimpos, { silent: true });
       } else if (op.type === 'delete') {
-        await deleteDoc(op.collection, op.id);
+        await deleteDoc(op.collection, op.id, { silent: true });
       }
+      touchedCollections.add(resolveCollectionName(op.collection));
     } catch (opErr: any) {
       console.error(`[MongoDB Batch] Erro na operação ${op.type} em ${op.collection}/${op.id}:`, opErr.message);
       throw opErr;
     }
   }
+  touchedCollections.forEach((colName) => {
+    emitDbChange(colName, 'batch');
+  });
 }

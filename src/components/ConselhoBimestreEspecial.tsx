@@ -167,38 +167,53 @@ export default function ConselhoBimestreEspecial() {
     return () => window.removeEventListener('clovis_ano_letivo_changed', onAnoChanged);
   }, []);
 
-  // Carrega a base de alunos (para cruzar AEE, RA, Tutor, Recomposição e sintetizar boletins 1º-3º bim)
+  const [baseAlunosCarregada, setBaseAlunosCarregada] = useState(false);
+  const autoBimestreAjustadoRef = useRef(false);
+
+  // Carrega a base COMPLETA de alunos (rejeitando projeções resumidas _isResumo que não trazem fechamento_notas)
   const carregarBaseAlunos = useCallback(async (forceRefresh = false) => {
-    if (
-      !forceRefresh &&
-      typeof window !== 'undefined' &&
-      Array.isArray((window as any).allStudentsData) &&
-      (window as any).allStudentsData.length > 0
-    ) {
-      setBaseAlunos((window as any).allStudentsData);
+    const mem =
+      typeof window !== 'undefined' && Array.isArray((window as any).allStudentsData)
+        ? (window as any).allStudentsData
+        : [];
+    const memCompleta =
+      mem.length > 0 &&
+      !mem.some((a: any) => a && a._isResumo === true) &&
+      mem.some((a: any) => a && (a.fechamento_notas || a.fechamentos || a.notas));
+
+    if (!forceRefresh && memCompleta) {
+      setBaseAlunos(mem);
+      setBaseAlunosCarregada(true);
       return;
     }
+
     try {
-      const snap = await getDocs(collection(db, 'alunos'));
+      const snap = await getDocs(collection(db, 'alunos'), { bypassCache: true });
       const lista: any[] = [];
-      snap.forEach(d => lista.push({ id: d.id, ...d.data() }));
+      snap.forEach(d => {
+        const item = { id: d.id, ...d.data() };
+        if (!item._isResumo) lista.push(item);
+      });
       setBaseAlunos(lista);
       if (typeof window !== 'undefined' && lista.length > 0) {
         (window as any).allStudentsData = lista;
       }
     } catch (e) {
       console.warn('[ConselhoEspecial] Aviso ao carregar base de alunos:', e);
+    } finally {
+      setBaseAlunosCarregada(true);
     }
   }, []);
 
   // Carrega as turmas salvas do Conselho Especial (com autenticação estrita no servidor)
-  const carregarTurmasConselho = useCallback(async () => {
-    setCarregando(true);
+  const carregarTurmasConselho = useCallback(async (silencioso = false) => {
+    if (!silencioso) setCarregando(true);
     setErroCarga(null);
     try {
       const res = await fetch(`/api/conselho-especial/turmas?anoLetivo=${anoLetivo}`, {
         method: 'GET',
-        headers: getAuthHeaders()
+        headers: getAuthHeaders(),
+        cache: 'no-store'
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
@@ -207,29 +222,20 @@ export default function ConselhoBimestreEspecial() {
       const data = await res.json();
       const lista: ConselhoTurmaDoc[] = Array.isArray(data.turmas) ? data.turmas : [];
       setTurmasDocs(lista);
-
-      if (lista.length > 0) {
-        const temNoAtual = lista.some(t => t.metadata?.bimestreKey === bimestreAtivo);
-        if (!temNoAtual) {
-          const bimestresDisponiveis = Array.from(new Set(lista.map(t => t.metadata?.bimestreKey).filter(Boolean))) as BimestreConselhoKey[];
-          const ordemPref: BimestreConselhoKey[] = ['FINAL', '4B', '3B', '2B', '1B'];
-          const escolhido = ordemPref.find(k => bimestresDisponiveis.includes(k));
-          if (escolhido) setBimestreAtivo(escolhido);
-        }
-      }
     } catch (err: any) {
       setErroCarga(err?.message || 'Não foi possível carregar o módulo especial.');
     } finally {
-      setCarregando(false);
+      if (!silencioso) setCarregando(false);
     }
   }, [anoLetivo]);
 
   // Carrega ocorrências disciplinares e registros de Busca Ativa para cruzar com a pauta do Conselho
-  const carregarContextoDisciplinarEBuscaAtiva = useCallback(async () => {
+  const carregarContextoDisciplinarEBuscaAtiva = useCallback(async (forceRefresh = false) => {
     try {
+      const opts = forceRefresh ? { bypassCache: true } : undefined;
       const [ocRes, baRes] = await Promise.allSettled([
-        getDocs(collection(db, 'ocorrencias')),
-        getDocs(collection(db, 'busca_ativa'))
+        getDocs(collection(db, 'ocorrencias'), opts),
+        getDocs(collection(db, 'busca_ativa'), opts)
       ]);
       if (ocRes.status === 'fulfilled') {
         const listaOc: any[] = [];
@@ -247,9 +253,44 @@ export default function ConselhoBimestreEspecial() {
   }, []);
 
   useEffect(() => {
+    autoBimestreAjustadoRef.current = false;
     carregarBaseAlunos();
     carregarContextoDisciplinarEBuscaAtiva();
-    carregarTurmasConselho();
+    carregarTurmasConselho(false);
+  }, [carregarBaseAlunos, carregarContextoDisciplinarEBuscaAtiva, carregarTurmasConselho]);
+
+  // Sincronização em tempo real: atualiza Conselho automaticamente quando outro gestor subir Mapão, boletim ou deliberação
+  useEffect(() => {
+    let debounceTimer: any = null;
+    const pendingCols = new Set<string>();
+
+    const onDbChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const col = String(detail.canonicalCollection || detail.collection || '');
+      if (!['conselhos_bimestre', 'alunos', 'ocorrencias', 'busca_ativa'].includes(col)) return;
+      pendingCols.add(col);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        const cols = Array.from(pendingCols);
+        pendingCols.clear();
+        if (cols.includes('conselhos_bimestre')) {
+          carregarTurmasConselho(true);
+        }
+        if (cols.includes('alunos')) {
+          carregarBaseAlunos(true);
+        }
+        if (cols.includes('ocorrencias') || cols.includes('busca_ativa')) {
+          carregarContextoDisciplinarEBuscaAtiva(true);
+        }
+      }, 350);
+    };
+
+    window.addEventListener('database-collection-changed', onDbChanged);
+    return () => {
+      window.removeEventListener('database-collection-changed', onDbChanged);
+      if (debounceTimer) clearTimeout(debounceTimer);
+    };
   }, [carregarBaseAlunos, carregarContextoDisciplinarEBuscaAtiva, carregarTurmasConselho]);
 
   // Combina documentos persistidos no Conselho com os boletins (1º-3º bim) já importados no cadastro dos alunos
@@ -257,6 +298,23 @@ export default function ConselhoBimestreEspecial() {
     const sintetizados = construirConselhoTurmasDeBoletinsAlunos(baseAlunos, anoLetivo, turmasDocs);
     return [...turmasDocs, ...sintetizados];
   }, [turmasDocs, baseAlunos, anoLetivo]);
+
+  // Só ajusta automaticamente o bimestre inicial depois que AMBAS as fontes (conselhos_bimestre + alunos) terminarem de carregar
+  useEffect(() => {
+    if (carregando || !baseAlunosCarregada || autoBimestreAjustadoRef.current) return;
+    if (turmasCombinadas.length === 0) return;
+    autoBimestreAjustadoRef.current = true;
+
+    const temNoAtual = turmasCombinadas.some(t => t.metadata?.bimestreKey === bimestreAtivo);
+    if (!temNoAtual) {
+      const bimestresDisponiveis = Array.from(
+        new Set(turmasCombinadas.map(t => t.metadata?.bimestreKey).filter(Boolean))
+      ) as BimestreConselhoKey[];
+      const ordemPref: BimestreConselhoKey[] = ['FINAL', '4B', '3B', '2B', '1B'];
+      const escolhido = ordemPref.find(k => bimestresDisponiveis.includes(k));
+      if (escolhido) setBimestreAtivo(escolhido);
+    }
+  }, [carregando, baseAlunosCarregada, turmasCombinadas, bimestreAtivo]);
 
   // Turmas filtradas pelo bimestre selecionado e ordenadas naturalmente (6ºA -> 9ºC -> 1ªA -> 3ªC)
   const turmasDoBimestre = useMemo(() => {
@@ -1406,7 +1464,7 @@ export default function ConselhoBimestreEspecial() {
             </div>
             <button
               type="button"
-              onClick={carregarTurmasConselho}
+              onClick={() => carregarTurmasConselho(false)}
               className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
             >
               Tentar novamente

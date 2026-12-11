@@ -210,9 +210,14 @@ export default function CentralInteligenciaDashboards({
         }
       };
 
-      const alunosCache = !forceRefresh && Array.isArray((window as any).allStudentsData) && (window as any).allStudentsData.length > 0
-        ? (window as any).allStudentsData
-        : null;
+      const rawAlunosMem = (window as any).allStudentsData;
+      const alunosCache =
+        !forceRefresh &&
+        Array.isArray(rawAlunosMem) &&
+        rawAlunosMem.length > 0 &&
+        !rawAlunosMem.some((a: any) => a && a._isResumo === true)
+          ? rawAlunosMem
+          : null;
 
       const [
         alunosDb,
