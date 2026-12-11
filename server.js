@@ -7,6 +7,7 @@ import crypto from "crypto";
 import compression from "compression";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { ObjectId as ObjectId2 } from "mongodb";
 import * as pdfParseModule from "pdf-parse";
 
 // src/server/mongodb.ts
@@ -31,8 +32,8 @@ async function getDatabase() {
         client = new MongoClient(uri, {
           serverSelectionTimeoutMS: 8e3,
           connectTimeoutMS: 1e4,
-          maxPoolSize: 10,
-          minPoolSize: 1,
+          maxPoolSize: 20,
+          minPoolSize: 2,
           retryWrites: true,
           w: "majority"
         });
@@ -40,6 +41,8 @@ async function getDatabase() {
       await client.connect();
       console.log(`[MongoDB Atlas] Conex\xE3o ativa com sucesso ao banco '${dbName}'!`);
       dbInstance = client.db(dbName);
+      ensurePerformanceIndexes(dbInstance).catch(() => {
+      });
       return dbInstance;
     } catch (err) {
       connectionPromise = null;
@@ -49,6 +52,22 @@ async function getDatabase() {
     }
   })();
   return connectionPromise;
+}
+var indexesEnsured = false;
+async function ensurePerformanceIndexes(db) {
+  if (indexesEnsured) return;
+  indexesEnsured = true;
+  try {
+    const oc = db.collection("ocorrencias");
+    await Promise.allSettled([
+      oc.createIndex({ criadoEm: -1 }, { background: true }),
+      oc.createIndex({ data: -1 }, { background: true }),
+      oc.createIndex({ notificarDirecao: 1, notificacaoAtendida: 1 }, { background: true }),
+      oc.createIndex({ notificarGestao: 1, notificacaoAtendida: 1 }, { background: true }),
+      oc.createIndex({ notificar_direcao: 1, notificacaoAtendida: 1 }, { background: true })
+    ]);
+  } catch (_) {
+  }
 }
 function resolveCollectionName(collectionName) {
   const map = {
@@ -142,34 +161,45 @@ function parseDataForMongo(data) {
 }
 var collectionCache = /* @__PURE__ */ new Map();
 var pendingFetches = /* @__PURE__ */ new Map();
-var CACHE_TTL_MS = 5 * 60 * 1e3;
-async function fetchAllAlunosFromDb() {
+var CACHE_TTL_MS = 15 * 60 * 1e3;
+async function fetchLargeCollectionChunked(realName, chunkSize, maxConcurrency = 6) {
   const db = await getDatabase();
-  const realName = "alunos";
-  const idDocs = await db.collection(realName).find({}, { projection: { _id: 1 } }).toArray();
+  const idDocs = await db.collection(realName).find({}, { projection: { _id: 1 }, batchSize: 5e3 }).toArray();
   if (!idDocs || idDocs.length === 0) return [];
-  if (idDocs.length <= 50) {
-    const rawDocs = await db.collection(realName).find({}).toArray();
+  if (idDocs.length <= chunkSize) {
+    const rawDocs = await db.collection(realName).find({}, { batchSize: 5e3 }).toArray();
     return rawDocs.map((doc) => formatMongoDoc(doc)).filter(Boolean);
   }
-  const chunkSize = 75;
   const chunks = [];
   for (let i = 0; i < idDocs.length; i += chunkSize) {
     chunks.push(idDocs.slice(i, i + chunkSize).map((d) => d._id));
   }
-  const results = await Promise.all(chunks.map(async (cIds) => {
-    const docs = await db.collection(realName).find({ _id: { $in: cIds } }).toArray();
-    return docs;
-  }));
-  const allRaw = results.flat();
-  return allRaw.map((doc) => formatMongoDoc(doc)).filter(Boolean);
+  const results = new Array(chunks.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(maxConcurrency, chunks.length) }, async () => {
+    while (cursor < chunks.length) {
+      const idx = cursor++;
+      const cIds = chunks[idx];
+      results[idx] = await db.collection(realName).find({ _id: { $in: cIds } }, { batchSize: chunkSize }).toArray();
+    }
+  });
+  await Promise.all(workers);
+  return results.flat().map((doc) => formatMongoDoc(doc)).filter(Boolean);
+}
+function isCollectionCached(collectionName) {
+  const realName = resolveCollectionName(collectionName);
+  const entry = collectionCache.get(realName);
+  return Boolean(entry && Array.isArray(entry.docs) && entry.docs.length > 0);
 }
 async function fetchCollectionFromDb(realName) {
   if (realName === "alunos") {
-    return fetchAllAlunosFromDb();
+    return fetchLargeCollectionChunked("alunos", 150, 5);
+  }
+  if (realName === "ocorrencias") {
+    return fetchLargeCollectionChunked("ocorrencias", 500, 6);
   }
   const db = await getDatabase();
-  const rawDocs = await db.collection(realName).find({}).toArray();
+  const rawDocs = await db.collection(realName).find({}, { batchSize: 5e3 }).toArray();
   return rawDocs.map((doc) => formatMongoDoc(doc)).filter(Boolean);
 }
 function updateCacheItem(realName, id, data, isMerge) {
@@ -219,18 +249,37 @@ function removeCacheItem(realName, id) {
     (d) => String(d.id || "") !== cleanId && String(d.ra || "") !== cleanId && String(d.docId || "") !== cleanId
   );
 }
+function invalidateCollectionCache(collectionName) {
+  const realName = resolveCollectionName(collectionName);
+  collectionCache.delete(realName);
+  pendingFetches.delete(realName);
+}
 async function prewarmCache() {
-  const collectionsToWarm = [
+  const fastCollections = [
     "usuarios",
     "agenda_eventos",
     "mural_recados_memoria",
-    "alunos"
+    "tarefas_equipe",
+    "clovis_horarios_cache",
+    "substituicoes_diarias",
+    "frequencia_diaria",
+    "notificacoes_tutor"
   ];
-  console.log("[MongoDB Prewarm] Pr\xE9-aquecendo cache essencial (otimizado para Render 512MB RAM)...");
-  for (const col of collectionsToWarm) {
+  console.log("[MongoDB Prewarm] Pr\xE9-aquecendo cole\xE7\xF5es essenciais em paralelo...");
+  await Promise.allSettled(
+    fastCollections.map(async (col) => {
+      try {
+        const docs = await getDocs(col);
+        console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
+      } catch (err) {
+        console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
+      }
+    })
+  );
+  for (const col of ["alunos", "ocorrencias"]) {
     try {
       const docs = await getDocs(col);
-      console.log(`[MongoDB Prewarm] Cole\xE7\xE3o '${col}' carregada: ${docs.length} registros em RAM.`);
+      console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
     } catch (err) {
       console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
     }
@@ -409,6 +458,21 @@ async function getDoc(collectionName, id) {
   const query = buildDocumentQuery(id);
   const doc = await col.findOne(query);
   return formatMongoDoc(doc);
+}
+async function getDocFresh(collectionName, id) {
+  const realName = resolveCollectionName(collectionName);
+  const cleanId = String(id).trim();
+  const db = await getDatabase();
+  const col = db.collection(realName);
+  const query = buildDocumentQuery(cleanId);
+  const rawDoc = await col.findOne(query);
+  const formatted = formatMongoDoc(rawDoc);
+  if (formatted) {
+    updateCacheItem(realName, cleanId, formatted, false);
+  } else {
+    removeCacheItem(realName, cleanId);
+  }
+  return formatted;
 }
 async function setDoc(collectionName, id, data, options = { merge: true }) {
   const db = await getDatabase();
@@ -1044,9 +1108,1567 @@ function parseRelatorioFrequenciaSED(textoBruto, baseAlunosEscola = []) {
   };
 }
 
+// src/modules/mapaoConselhoParser.ts
+var SED_DISCIPLINA_POR_CODIGO = {
+  "1100": { nome: "L\xCDNGUA PORTUGUESA", curto: "LP" },
+  "1813": { nome: "ARTE", curto: "ARTE" },
+  "1900": { nome: "EDUCA\xC7\xC3O F\xCDSICA", curto: "ED. F\xCDS." },
+  "2100": { nome: "GEOGRAFIA", curto: "GEO" },
+  "2200": { nome: "HIST\xD3RIA", curto: "HIS" },
+  "2300": { nome: "SOCIOLOGIA", curto: "SOC" },
+  "2400": { nome: "FILOSOFIA", curto: "FIL" },
+  "2500": { nome: "BIOLOGIA", curto: "BIO" },
+  "2600": { nome: "F\xCDSICA", curto: "F\xCDS" },
+  "2700": { nome: "MATEM\xC1TICA", curto: "MAT" },
+  "2800": { nome: "QU\xCDMICA", curto: "QU\xCD" },
+  "2900": { nome: "CI\xCANCIAS", curto: "CIE" },
+  "3100": { nome: "L\xCDNGUA INGLESA", curto: "ING" },
+  "8441": { nome: "PROJETO DE VIDA", curto: "P. VIDA" },
+  "8465": { nome: "ELETIVAS", curto: "ELET." },
+  "8466": { nome: "TECNOLOGIA E INOVA\xC7\xC3O", curto: "TEC." },
+  "8467": { nome: "L\xCDNGUA INGLESA", curto: "ING" },
+  "8468": { nome: "CI\xCANCIAS", curto: "CIE" },
+  "8469": { nome: "PR\xC1TICAS EXPERIMENTAIS", curto: "PR\xC1T. EXP." },
+  "8470": { nome: "ORIENTA\xC7\xC3O DE ESTUDOS", curto: "O.E." },
+  "52001": { nome: "REDA\xC7\xC3O E LEITURA", curto: "RED." },
+  "55207": { nome: "ORIENTA\xC7\xC3O DE ESTUDO - MATEM\xC1TICA", curto: "OE MAT" },
+  "55208": { nome: "ORIENTA\xC7\xC3O DE ESTUDO - L\xCDNGUA PORTUGUESA", curto: "OE LP" },
+  "55209": { nome: "EDUCA\xC7\xC3O FINANCEIRA", curto: "ED. FIN." },
+  "55210": { nome: "TECNOLOGIA E ROB\xD3TICA", curto: "ROB\xD3TICA" },
+  "55211": { nome: "PROGRAMA\xC7\xC3O", curto: "PROG." },
+  "55212": { nome: "EMPREENDEDORISMO", curto: "EMPR." },
+  "55213": { nome: "LIDERAN\xC7A", curto: "LID." },
+  "55214": { nome: "ORAT\xD3RIA", curto: "ORAT." },
+  "55215": { nome: "ARTE E M\xCDDIAS DIGITAIS", curto: "M\xCDDIAS" },
+  "55216": { nome: "GEOPOL\xCDTICA", curto: "GEOPOL." },
+  "55217": { nome: "BIOTECNOLOGIA", curto: "BIOTEC." },
+  "55218": { nome: "QU\xCDMICA APLICADA", curto: "QU\xCD. APL." },
+  "55219": { nome: "F\xCDSICA CRIATIVA", curto: "F\xCDS. CRI." },
+  "55220": { nome: "MATEM\xC1TICA APLICADA", curto: "MAT. APL." }
+};
+function normalizarTextoComparacao(str) {
+  return String(str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+}
+function normalizarTurmaMapao(turmaRaw) {
+  if (!turmaRaw) return "TURMA N\xC3O IDENTIFICADA";
+  const norm = String(turmaRaw).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/°/g, "\xBA").trim();
+  const match = norm.match(/\b([1-9])\s*[ºªO]?\s*(?:ANO|SERIE)?\s*([A-Z])\b/);
+  if (match) {
+    const num = parseInt(match[1], 10);
+    const letra = match[2].toUpperCase();
+    const isEM = norm.includes("SERIE") || norm.includes("MEDIO") || num >= 1 && num <= 3;
+    return isEM ? `${num}\xAA S\xC9RIE ${letra}` : `${num}\xBA ANO ${letra}`;
+  }
+  return String(turmaRaw).replace(/\s+INTEGRAL.*$/i, "").trim().toUpperCase();
+}
+function gerarChaveTurma(turma) {
+  const norm = normalizarTurmaMapao(turma);
+  const m = norm.match(/([1-9]).*?([A-Z])$/);
+  if (m) return `${m[1]}${m[2]}`;
+  return normalizarTextoComparacao(norm).replace(/\s+/g, "_");
+}
+function gerarChaveAlunoConselho(numChamada, nome) {
+  const clean = normalizarTextoComparacao(nome).replace(/\s+/g, "_");
+  return `n${numChamada}_${clean}`;
+}
+function gerarChaveTurmaBimestre(anoLetivo, bimestreKey, turmaNormalizada) {
+  const slug = normalizarTextoComparacao(turmaNormalizada).replace(/\s+/g, "_");
+  return `${anoLetivo || 2026}_${bimestreKey}_${slug}`;
+}
+function detectarBimestreMapao(texto) {
+  const norm = normalizarTextoComparacao(texto);
+  if (norm.includes("CONSELHO FINAL") || norm.includes("FECHAMENTO FINAL") || norm.includes("RESULTADO FINAL") || norm.includes("CONSELHO DE CLASSE FINAL")) {
+    return { bimestre: 5, bimestreKey: "FINAL", tipoFechamento: "Conselho Final" };
+  }
+  if (norm.includes("QUARTO BIMESTRE") || norm.includes("4 BIMESTRE") || norm.includes("4O BIMESTRE") || /\b4B\b/.test(norm)) {
+    return { bimestre: 4, bimestreKey: "4B", tipoFechamento: "Conselho Quarto Bimestre" };
+  }
+  if (norm.includes("TERCEIRO BIMESTRE") || norm.includes("3 BIMESTRE") || norm.includes("3O BIMESTRE") || /\b3B\b/.test(norm)) {
+    return { bimestre: 3, bimestreKey: "3B", tipoFechamento: "Conselho Terceiro Bimestre" };
+  }
+  if (norm.includes("SEGUNDO BIMESTRE") || norm.includes("2 BIMESTRE") || norm.includes("2O BIMESTRE") || /\b2B\b/.test(norm)) {
+    return { bimestre: 2, bimestreKey: "2B", tipoFechamento: "Conselho Segundo Bimestre" };
+  }
+  if (norm.includes("PRIMEIRO BIMESTRE") || norm.includes("1 BIMESTRE") || norm.includes("1O BIMESTRE") || /\b1B\b/.test(norm)) {
+    return { bimestre: 1, bimestreKey: "1B", tipoFechamento: "Conselho Primeiro Bimestre" };
+  }
+  return { bimestre: 3, bimestreKey: "3B", tipoFechamento: "Conselho de Bimestre" };
+}
+function abreviarDisciplina(nome) {
+  const n = normalizarTextoComparacao(nome);
+  if (n.includes("ORIENTACAO DE ESTUDO") && n.includes("PORTUGUES")) return "OE LP";
+  if (n.includes("ORIENTACAO DE ESTUDO") && n.includes("MATEMATICA")) return "OE MAT";
+  if (n.includes("LINGUA PORTUGUESA")) return "LP";
+  if (n.includes("LINGUA INGLESA")) return "ING";
+  if (n.includes("EDUCACAO FISICA")) return "ED. F\xCDS.";
+  if (n.includes("EDUCACAO FINANCEIRA")) return "ED. FIN.";
+  if (n.includes("PROJETO DE VIDA")) return "P. VIDA";
+  if (n.includes("REDACAO")) return "RED.";
+  if (n.includes("TECNOLOGIA")) return "TEC.";
+  if (n.includes("MATEMATICA")) return "MAT";
+  if (n.includes("CIENCIAS")) return "CIE";
+  if (n.includes("GEOGRAFIA")) return "GEO";
+  if (n.includes("HISTORIA")) return "HIS";
+  if (n.includes("BIOLOGIA")) return "BIO";
+  if (n.includes("FISICA")) return "F\xCDS";
+  if (n.includes("QUIMICA")) return "QU\xCD";
+  if (n.includes("FILOSOFIA")) return "FIL";
+  if (n.includes("SOCIOLOGIA")) return "SOC";
+  if (n.includes("ELETIVA")) return "ELET.";
+  if (n === "ARTE") return "ARTE";
+  const words = n.split(" ").filter((w) => w.length > 2);
+  if (words.length >= 2) {
+    return `${words[0].slice(0, 4)}. ${words[1].slice(0, 3)}.`;
+  }
+  return n.slice(0, 8);
+}
+function parseNotaToken(raw) {
+  const s = String(raw || "").trim().toUpperCase();
+  if (!s || s === "-" || s === "\u2014" || s === "N/A") {
+    return { mencao: "\u2014", notaNum: null, notaVermelha: false };
+  }
+  const num = parseFloat(s.replace(",", "."));
+  if (!Number.isNaN(num)) {
+    const rounded = Math.round(num * 10) / 10;
+    return {
+      mencao: Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1),
+      notaNum: rounded,
+      notaVermelha: rounded < 5
+    };
+  }
+  const vermelha = s === "EP" || s === "I" || s === "INSUFICIENTE" || s === "NS";
+  return { mencao: s, notaNum: null, notaVermelha: vermelha };
+}
+function parsePercentToken(raw) {
+  if (!raw) return null;
+  const cleaned = String(raw).replace("%", "").replace(",", ".").trim();
+  const n = parseFloat(cleaned);
+  return Number.isNaN(n) ? null : Math.round(n * 10) / 10;
+}
+function extrairNomesCabecalhoFallback(headerBlock, qtdCodigos) {
+  if (!headerBlock || qtdCodigos <= 0) return [];
+  let cleaned = headerBlock.replace(/^[\s\S]*?ALUNO\s+SIT\s*/i, "").replace(/\s*TOTAL[\s\S]*$/i, "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  const conhecidos = [
+    "ORIENTA\xC7AO DE ESTUDO - LINGUA PORTUGUESA",
+    "ORIENTACAO DE ESTUDO - LINGUA PORTUGUESA",
+    "ORIENTA\xC7AO DE ESTUDO - MATEMATICA",
+    "ORIENTACAO DE ESTUDO - MATEMATICA",
+    "ORIENTACAO DE ESTUDOS",
+    "EDUCACAO FINANCEIRA",
+    "TECNOLOGIA E INOVACAO",
+    "TECNOLOGIA E ROBOTICA",
+    "REDA\xC7AO E LEITURA",
+    "REDACAO E LEITURA",
+    "LINGUA PORTUGUESA",
+    "EDUCACAO FISICA",
+    "PRATICAS EXPERIMENTAIS",
+    "PROJETO DE VIDA",
+    "LINGUA INGLESA",
+    "ARTE E MIDIAS DIGITAIS",
+    "EMPREENDEDORISMO",
+    "MATEMATICA",
+    "SOCIOLOGIA",
+    "GEOGRAFIA",
+    "FILOSOFIA",
+    "BIOLOGIA",
+    "CIENCIAS",
+    "ELETIVAS",
+    "HISTORIA",
+    "QUIMICA",
+    "FISICA",
+    "ARTE"
+  ];
+  const encontrados = [];
+  let cursor = cleaned;
+  const cursorNorm = () => normalizarTextoComparacao(cursor);
+  while (cursor.trim().length > 0 && encontrados.length < qtdCodigos) {
+    const cNorm = cursorNorm();
+    let matchedLen = 0;
+    let matchedLabel = "";
+    for (const nome of conhecidos) {
+      const nNorm = normalizarTextoComparacao(nome);
+      if (cNorm.startsWith(nNorm)) {
+        matchedLabel = nome;
+        matchedLen = nNorm.length;
+        break;
+      }
+    }
+    if (matchedLabel) {
+      encontrados.push(matchedLabel);
+      const wordCount = matchedLabel.split(/\s+/).length;
+      cursor = cursor.split(/\s+/).slice(wordCount).join(" ").trim();
+    } else {
+      break;
+    }
+  }
+  return encontrados;
+}
+function parseMapaoConselhoText(textoBruto, fileName) {
+  const emptyMeta = {
+    anoLetivo: 2026,
+    diretoria: "",
+    escola: "EE Prof. Cl\xF3vis de Lucca",
+    tipoEnsino: "",
+    turmaOriginal: "",
+    turmaNormalizada: "",
+    tipoFechamento: "",
+    bimestre: 3,
+    bimestreKey: "3B",
+    totalAulasDadas: 0,
+    totalAulasDadasEletiva: 0,
+    diretor: "",
+    goe: "",
+    disciplinas: [],
+    arquivoOrigem: fileName
+  };
+  if (!textoBruto || typeof textoBruto !== "string" || textoBruto.trim().length < 20) {
+    return {
+      sucesso: false,
+      mensagem: "Documento vazio ou ileg\xEDvel. Envie o PDF oficial do Map\xE3o gerado pela SED.",
+      metadata: emptyMeta,
+      alunos: []
+    };
+  }
+  const rawLines = textoBruto.split(/\r?\n/).map((l) => l.trim());
+  const anoMatch = textoBruto.match(/Ano\s+Letivo:\s*(\d{4})/i);
+  const anoLetivo = anoMatch ? parseInt(anoMatch[1], 10) : 2026;
+  const dirMatch = textoBruto.match(/Diretoria:\s*([^\n\r]+)/i);
+  const diretoria = dirMatch ? dirMatch[1].trim() : "S\xE3o Bernardo do Campo";
+  const escMatch = textoBruto.match(/Escola:\s*([^\n\r]+)/i);
+  const escola = escMatch ? escMatch[1].trim() : "Clovis de Lucca Professor";
+  const ensMatch = textoBruto.match(/Tipo\s+de\s+Ensino:\s*([^\n\r]+)/i);
+  const tipoEnsino = ensMatch ? ensMatch[1].trim() : "";
+  const turmaMatch = textoBruto.match(/Turma:\s*([^\n\r]+)/i);
+  const turmaOriginal = turmaMatch ? turmaMatch[1].trim() : "";
+  const turmaNormalizada = normalizarTurmaMapao(turmaOriginal);
+  const fechMatch = textoBruto.match(/Tipo\s+Fechamento:\s*([^\n\r]+)/i);
+  const tipoFechRaw = fechMatch ? fechMatch[1].trim() : "";
+  const bimInfo = detectarBimestreMapao(tipoFechRaw || fileName || textoBruto.slice(0, 1200));
+  const aulasMatch = textoBruto.match(/Total\s+de\s+Aulas\s+Dadas:\s*(\d+)/i);
+  const totalAulasDadas = aulasMatch ? parseInt(aulasMatch[1], 10) : 0;
+  const eletivaMatch = textoBruto.match(/Total\s+de\s+Aulas\s+Dadas\s+Eletiva:\s*(\d+)/i);
+  const totalAulasDadasEletiva = eletivaMatch ? parseInt(eletivaMatch[1], 10) : 0;
+  let codigosDisciplinas = [];
+  let idxLinhaCodigos = -1;
+  let idxLinhaHeaderStart = -1;
+  for (let i = 0; i < Math.min(rawLines.length, 45); i++) {
+    const l = rawLines[i];
+    if (idxLinhaHeaderStart === -1 && /^ALUNO\s+SIT\b/i.test(l)) {
+      idxLinhaHeaderStart = i;
+    }
+    if (/^(?:\d{3,6}\s+){3,}\d{3,6}$/.test(l)) {
+      codigosDisciplinas = l.split(/\s+/).filter(Boolean);
+      idxLinhaCodigos = i;
+      break;
+    }
+  }
+  const aulasDadasPorDisc = [];
+  const aulasFooterMatches = textoBruto.matchAll(/Aulas\s+Dadas:\s*(\d+)/gi);
+  for (const m of aulasFooterMatches) {
+    const startIdx = m.index ?? 0;
+    const prefix = textoBruto.slice(Math.max(0, startIdx - 12), startIdx);
+    if (/Total\s+de\s*$/i.test(prefix)) continue;
+    aulasDadasPorDisc.push(parseInt(m[1], 10));
+  }
+  const headerBlock = idxLinhaHeaderStart !== -1 && idxLinhaCodigos > idxLinhaHeaderStart ? rawLines.slice(idxLinhaHeaderStart, idxLinhaCodigos).join(" ") : "";
+  const nomesFallback = extrairNomesCabecalhoFallback(headerBlock, codigosDisciplinas.length);
+  const disciplinasDef = codigosDisciplinas.map((cod, idx) => {
+    const known = SED_DISCIPLINA_POR_CODIGO[cod];
+    const nome = known ? known.nome : nomesFallback[idx] || `DISCIPLINA ${cod}`;
+    const nomeCurto = known ? known.curto : abreviarDisciplina(nome);
+    const aulasDadas = idx < aulasDadasPorDisc.length ? aulasDadasPorDisc[idx] : null;
+    return {
+      codigo: cod,
+      nome,
+      nomeCurto,
+      aulasDadas
+    };
+  });
+  const STATUS_REGEX = /\b(Ativo|Transferido|Remanejado|Abandono|Inativo|Falecido|Reclassificado|NCOM|N[aã]o\s+Compareceu|Baixa(?:\s+Transfer[eê]ncia)?)\b/i;
+  const isLinhaIgnoradaParaNome = (l) => {
+    if (!l) return true;
+    if (/^--\s*\d+\s*of\s*\d+\s*--$/i.test(l)) return true;
+    if (/^(Registro e Controle|Ano Letivo|Diretoria:|Escola:|Tipo de Ensino|Turma:|Tipo Fechamento|Total de Aulas|ALUNO\s+SIT|Nº\s+M\s+F|N°\s+M\s+F|Aulas Dadas:|Legenda|M\s*-\s*Men|ES\s*-|ET\s*-|EP\s*-|F\s*-\s*Freq|AC\s*-\s*Aus|Diretor\b|GOE\b)/i.test(l)) {
+      return true;
+    }
+    if (/^(%\)|FT|An|Fre|An\(|Fre\(|%\)\s*FT)$/i.test(l)) {
+      return true;
+    }
+    if (/^(?:\d{3,6}\s+){3,}\d{3,6}$/.test(l)) return true;
+    if (/^\d+$/.test(l)) return true;
+    return false;
+  };
+  let startScanIdx = idxLinhaCodigos !== -1 ? idxLinhaCodigos + 1 : 0;
+  for (let i = startScanIdx; i < Math.min(rawLines.length, startScanIdx + 12); i++) {
+    const ln = rawLines[i];
+    if (/^(Nº|N°)\s+M\s+F\s+AC/i.test(ln) || /^(%\)|FT|An|Fre|An\(|Fre\(|%\)\s*FT)$/i.test(ln)) {
+      startScanIdx = i + 1;
+    }
+  }
+  const alunosExtraidos = [];
+  let nameBuffer = [];
+  for (let i = startScanIdx; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (/^Aulas\s+Dadas:\s*\d+/i.test(line) || /^Legenda$/i.test(line)) {
+      break;
+    }
+    if (isLinhaIgnoradaParaNome(line)) {
+      continue;
+    }
+    const matchStatus = line.match(STATUS_REGEX);
+    if (matchStatus && matchStatus.index !== void 0) {
+      const beforeStatus = line.slice(0, matchStatus.index).trim();
+      const situacao = matchStatus[1].trim();
+      const afterStatus = line.slice(matchStatus.index + matchStatus[0].length).trim();
+      const tokens = afterStatus.split(/\s+/).filter(Boolean);
+      if (tokens.length < 6) {
+        if (beforeStatus) nameBuffer.push(beforeStatus);
+        continue;
+      }
+      if (beforeStatus) {
+        nameBuffer.push(beforeStatus);
+      }
+      const nomeCompleto = nameBuffer.join(" ").replace(/^\d{1,2}\s+/, "").replace(/\s+/g, " ").trim().toUpperCase();
+      nameBuffer = [];
+      if (!nomeCompleto || nomeCompleto.length < 3) {
+        continue;
+      }
+      let tf = 0;
+      let freqBimStr = "\u2014";
+      let freqBimNum = null;
+      let ftAn = 0;
+      let freqAnStr = "\u2014";
+      let freqAnNum = null;
+      let discTokens = tokens;
+      const last4 = tokens.slice(-4);
+      if (last4.length === 4 && /^\d+$/.test(last4[0]) && /%$/.test(last4[1]) && /^\d+$/.test(last4[2]) && /%$/.test(last4[3])) {
+        tf = parseInt(last4[0], 10) || 0;
+        freqBimStr = last4[1];
+        freqBimNum = parsePercentToken(last4[1]);
+        ftAn = parseInt(last4[2], 10) || 0;
+        freqAnStr = last4[3];
+        freqAnNum = parsePercentToken(last4[3]);
+        discTokens = tokens.slice(0, tokens.length - 4);
+      } else {
+        const last2 = tokens.slice(-2);
+        if (last2.length === 2 && /^\d+$/.test(last2[0]) && /%$/.test(last2[1])) {
+          tf = parseInt(last2[0], 10) || 0;
+          freqBimStr = last2[1];
+          freqBimNum = parsePercentToken(last2[1]);
+          ftAn = tf;
+          freqAnStr = freqBimStr;
+          freqAnNum = freqBimNum;
+          discTokens = tokens.slice(0, tokens.length - 2);
+        }
+      }
+      const numChamada = parseInt(discTokens[0], 10) || alunosExtraidos.length + 1;
+      const numDiscs = disciplinasDef.length > 0 ? disciplinasDef.length : Math.floor(discTokens.length / 4);
+      if (disciplinasDef.length === 0 && numDiscs > 0) {
+        for (let k = 0; k < numDiscs; k++) {
+          disciplinasDef.push({
+            codigo: `D${k + 1}`,
+            nome: `DISCIPLINA ${k + 1}`,
+            nomeCurto: `D${k + 1}`,
+            aulasDadas: null
+          });
+        }
+      }
+      const disciplinasAluno = {};
+      const notasNumericas = [];
+      const notasVermelhas = [];
+      let totalAC = 0;
+      for (let d = 0; d < numDiscs; d++) {
+        const def = disciplinasDef[d];
+        const baseIdx = d * 4;
+        const rawM = discTokens[baseIdx + 1] ?? "-";
+        const rawF = discTokens[baseIdx + 2] ?? "0";
+        const rawAC = discTokens[baseIdx + 3] ?? "0";
+        const parsedNota = parseNotaToken(rawM);
+        const faltas = rawF === "-" ? 0 : parseInt(rawF, 10) || 0;
+        const ac = rawAC === "-" ? 0 : parseInt(rawAC, 10) || 0;
+        totalAC += ac;
+        if (parsedNota.notaNum !== null) {
+          notasNumericas.push(parsedNota.notaNum);
+        }
+        if (parsedNota.notaVermelha) {
+          notasVermelhas.push({
+            codigo: def.codigo,
+            nome: def.nome,
+            nomeCurto: def.nomeCurto,
+            mencao: parsedNota.mencao,
+            notaNum: parsedNota.notaNum
+          });
+        }
+        disciplinasAluno[def.nome] = {
+          codigo: def.codigo,
+          nome: def.nome,
+          nomeCurto: def.nomeCurto,
+          mencao: parsedNota.mencao,
+          notaNum: parsedNota.notaNum,
+          faltas,
+          ausenciaCompensada: ac,
+          aulasDadas: def.aulasDadas,
+          notaVermelha: parsedNota.notaVermelha
+        };
+      }
+      const mediaGlobalNotas = notasNumericas.length > 0 ? Math.round(notasNumericas.reduce((acc, n) => acc + n, 0) / notasNumericas.length * 10) / 10 : null;
+      const isAtivo = /^ATIVO$/i.test(situacao);
+      alunosExtraidos.push({
+        numChamada,
+        nome: nomeCompleto,
+        situacao,
+        isAtivo,
+        disciplinas: disciplinasAluno,
+        totalFaltasBimestre: tf,
+        freqBimestreStr: freqBimStr,
+        freqBimestreNum: freqBimNum,
+        faltasTotalAno: ftAn,
+        freqAnualStr: freqAnStr,
+        freqAnualNum: freqAnNum,
+        totalAusenciasCompensadas: totalAC,
+        mediaGlobalNotas,
+        qtdNotasVermelhas: notasVermelhas.length,
+        notasVermelhas
+      });
+    } else {
+      if (/^[A-ZÀ-ÿ\s'´`\-]{2,}$/i.test(line) && !/\b(DIRETOR|GOE|RODRIGO|JACQUES)\b/i.test(line)) {
+        nameBuffer.push(line);
+      }
+    }
+  }
+  const metadata = {
+    anoLetivo,
+    diretoria,
+    escola,
+    tipoEnsino,
+    turmaOriginal: turmaOriginal || fileName || "Turma n\xE3o identificada",
+    turmaNormalizada: turmaNormalizada || "TURMA N\xC3O IDENTIFICADA",
+    tipoFechamento: tipoFechRaw || bimInfo.tipoFechamento,
+    bimestre: bimInfo.bimestre,
+    bimestreKey: bimInfo.bimestreKey,
+    totalAulasDadas,
+    totalAulasDadasEletiva,
+    diretor: "",
+    goe: "",
+    disciplinas: disciplinasDef,
+    arquivoOrigem: fileName
+  };
+  return {
+    sucesso: alunosExtraidos.length > 0,
+    mensagem: alunosExtraidos.length > 0 ? `Map\xE3o processado com sucesso: ${alunosExtraidos.length} registros (${alunosExtraidos.filter((a) => a.isAtivo).length} ativos) e ${disciplinasDef.length} componentes curriculares.` : "N\xE3o foi poss\xEDvel localizar linhas de estudantes neste arquivo. Verifique se \xE9 o PDF oficial do Map\xE3o SED.",
+    metadata,
+    alunos: alunosExtraidos
+  };
+}
+var DELIBERACAO_LABELS = {
+  PENDENTE: "Pendente de Pauta",
+  EM_PAUTA: "Em Discuss\xE3o no Conselho",
+  COMPENSACAO_AUSENCIAS: "Compensa\xE7\xE3o de Aus\xEAncias / Reposi\xE7\xE3o",
+  RECUPERACAO_INTENSIVA: "Recupera\xE7\xE3o Intensiva",
+  PLANO_AEE: "Plano AEE / Adapta\xE7\xE3o Curricular",
+  ACOMPANHAMENTO_DISCIPLINAR: "Media\xE7\xE3o / Acompanhamento Disciplinar",
+  BUSCA_ATIVA_CONSELHO_TUTELAR: "Busca Ativa / Conselho Tutelar",
+  ACOMPANHAMENTO_TUTORIA: "Acompanhamento de Tutoria e Fam\xEDlia",
+  APROVADO_CONSELHO: "Aprovado / Promovido pelo Conselho",
+  RETENCAO_PREVISTA: "Risco de Reten\xE7\xE3o Confirmado"
+};
+var RESULTADO_FINAL_LABELS = {
+  PENDENTE: "A definir no Conselho",
+  APROVADO: "Aprovado (Promovido)",
+  APROVADO_CONSELHO: "Aprovado pelo Conselho",
+  REPROVADO_NOTA: "Reprovado por Rendimento",
+  REPROVADO_FALTA: "Reprovado por Faltas",
+  REPROVADO_AMBOS: "Reprovado (Nota e Faltas)",
+  TRANSFERIDO_BAIXA: "Transferido / Baixa"
+};
+
+// src/modules/atasTiposConfig.ts
+var ATA_TIPOS_CONFIG = [
+  {
+    value: "Atendimento Individual",
+    label: "Atendimento Individual (Mais usada \xB7 Respons\xE1veis e Estudante)",
+    tituloOficial: "ATA DE ATENDIMENTO INDIVIDUAL",
+    categoriaLabel: "Fam\xEDlia & Estudante",
+    resumoRegra: "Normalmente realizada com os respons\xE1veis legais pelo estudante e membro(s) da gest\xE3o, tutoria ou docente.",
+    showEstudantes: true,
+    showFuncionarios: true,
+    showOutros: true,
+    estudantesLabel: "2. Estudante(s) Atendido(s)",
+    estudantesHint: "Selecione o estudante foco do atendimento individual para registro no dossi\xEA.",
+    funcionariosLabel: "3. Funcion\xE1rios no Atendimento",
+    funcionariosHint: "Equipe gestora, PAAC, tutor ou professores que conduziram o atendimento.",
+    outrosLabel: "Respons\xE1veis Legais Presentes",
+    outrosPlaceholder: "Nome completo e parentesco do(a) respons\xE1vel legal presente",
+    notasPlaceholder: "Anote os motivos do atendimento (frequ\xEAncia, rendimento, conviv\xEAncia), o posicionamento do respons\xE1vel e os combinados firmados...",
+    defaultLocal: "Sala de Atendimento / Coordena\xE7\xE3o Pedag\xF3gica da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Atendimento individualizado envolvendo estudante e seu(s) respons\xE1vel(is) legal(is), conduzido pela equipe escolar. Destaque de forma t\xE9cnica e diplom\xE1tica o motivo do chamamento, as orienta\xE7\xF5es repassadas, a ci\xEAncia/compromisso assumido pela fam\xEDlia e os encaminhamentos de acompanhamento."
+  },
+  {
+    value: "Alinhamento Geral",
+    label: "Alinhamento Geral (Somente Professores e Funcion\xE1rios)",
+    tituloOficial: "ATA DE REUNI\xC3O DE ALINHAMENTO GERAL",
+    categoriaLabel: "Equipe Escolar",
+    resumoRegra: "Reuni\xE3o exclusiva entre professores e funcion\xE1rios da unidade escolar. N\xE3o inclui estudantes nem p\xFAblico externo.",
+    showEstudantes: false,
+    showFuncionarios: true,
+    showOutros: false,
+    enableBulkStaffActions: true,
+    estudantesLabel: "",
+    estudantesHint: "",
+    funcionariosLabel: "2. Professores e Funcion\xE1rios Presentes",
+    funcionariosHint: "Selecione os docentes e servidores participantes do alinhamento geral.",
+    outrosLabel: "",
+    outrosPlaceholder: "",
+    notasPlaceholder: "Anote os avisos operacionais, alinhamentos de rotina escolar, divis\xE3o de responsabilidades, datas e combinados definidos com a equipe...",
+    defaultLocal: "Sala dos Professores / Espa\xE7o Coletivo da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Reuni\xE3o interna de alinhamento geral exclusivamente entre professores, equipe gestora e funcion\xE1rios da unidade escolar. N\xE3o mencione estudantes individuais nem pais/respons\xE1veis como participantes. Estruture as pautas administrativas/pedag\xF3gicas tratadas, orienta\xE7\xF5es da gest\xE3o e combinados coletivos assumidos pela equipe."
+  },
+  {
+    value: "ATPCG / ATPCA",
+    label: "ATPCG / ATPCA (Grupo de Professores e Funcion\xE1rios)",
+    tituloOficial: "ATA DE ATPCG / ATPCA",
+    categoriaLabel: "Forma\xE7\xE3o & Pedag\xF3gico",
+    resumoRegra: "Aula de Trabalho Pedag\xF3gico Coletivo Geral ou por \xC1rea, exclusiva para professores, coordena\xE7\xE3o e equipe gestora.",
+    showEstudantes: false,
+    showFuncionarios: true,
+    showOutros: false,
+    enableBulkStaffActions: true,
+    estudantesLabel: "",
+    estudantesHint: "",
+    funcionariosLabel: "2. Docentes e Coordena\xE7\xE3o Participantes",
+    funcionariosHint: "Selecione os professores participantes e a equipe pedag\xF3gica/gestora condutora.",
+    outrosLabel: "",
+    outrosPlaceholder: "",
+    notasPlaceholder: "Registre a pauta formativa (ATPCG ou ATPCA), temas do Curr\xEDculo Paulista analisados, estrat\xE9gias did\xE1ticas, recomposi\xE7\xE3o e combinados docentes...",
+    defaultLocal: "Sala dos Professores / Sala de Forma\xE7\xE3o da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Sess\xE3o de Aula de Trabalho Pedag\xF3gico Coletivo Geral (ATPCG) ou por \xC1rea (ATPCA), restrita exclusivamente ao corpo docente e equipe gestora/coordena\xE7\xE3o pedag\xF3gica. N\xE3o cite estudantes ou fam\xEDlias como participantes. Descreva a pauta formativa, os estudos pedag\xF3gicos realizados, o planejamento curricular e os encaminhamentos did\xE1ticos."
+  },
+  {
+    value: "Reuni\xE3o de Gr\xEAmio",
+    label: "Reuni\xE3o de Gr\xEAmio (Alunos Gremistas + Funcion\xE1rio)",
+    tituloOficial: "ATA DE REUNI\xC3O DO GR\xCAMIO ESTUDANTIL",
+    categoriaLabel: "Protagonismo Juvenil",
+    resumoRegra: "Reuni\xE3o entre estudantes integrantes do Gr\xEAmio Estudantil, normalmente acompanhada por um ou mais funcion\xE1rios.",
+    showEstudantes: true,
+    showFuncionarios: true,
+    showOutros: false,
+    estudantesLabel: "2. Estudantes Gremistas Presentes",
+    estudantesHint: "Selecione os estudantes membros da diretoria ou comiss\xF5es do Gr\xEAmio Estudantil.",
+    funcionariosLabel: "3. Funcion\xE1rio(s) Acompanhante(s)",
+    funcionariosHint: "Selecione o(s) servidor(es) ou membro(s) da gest\xE3o que acompanhou(aram) a reuni\xE3o.",
+    outrosLabel: "",
+    outrosPlaceholder: "",
+    notasPlaceholder: "Anote as propostas apresentadas pelos estudantes gremistas, organiza\xE7\xE3o de eventos/a\xE7\xF5es estudantis, demandas levantadas e combinados com a escola...",
+    defaultLocal: "Sala do Gr\xEAmio Estudantil / Espa\xE7o de Conviv\xEAncia da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Reuni\xE3o do Gr\xEAmio Estudantil composta pelos estudantes gremistas e acompanhada pelo(s) funcion\xE1rio(s)/gest\xE3o respons\xE1vel(is). Valorize o protagonismo juvenil, o exerc\xEDcio democr\xE1tico estudantil, as propostas apresentadas e os encaminhamentos pactuados."
+  },
+  {
+    value: "Conselho de Escola",
+    label: "Conselho de Escola (Alunos, Funcion\xE1rios, Pais e Externos)",
+    tituloOficial: "ATA DO CONSELHO DE ESCOLA",
+    categoriaLabel: "\xD3rg\xE3o Colegiado M\xE1ximo",
+    resumoRegra: "Sess\xE3o colegiada com participa\xE7\xE3o parit\xE1ria de equipe gestora, docentes/funcion\xE1rios, estudantes, pais e comunidade externa.",
+    showEstudantes: true,
+    showFuncionarios: true,
+    showOutros: true,
+    enableBulkStaffActions: true,
+    estudantesLabel: "2. Conselheiros Discentes (Estudantes)",
+    estudantesHint: "Selecione os estudantes representantes no Conselho de Escola.",
+    funcionariosLabel: "3. Conselheiros Funcion\xE1rios (Gest\xE3o, Docentes e Equipe)",
+    funcionariosHint: "Selecione os conselheiros representantes da gest\xE3o, professores e quadro de apoio.",
+    outrosLabel: "Conselheiros Pais/Respons\xE1veis e Membros Externos",
+    outrosPlaceholder: "Nome completo e segmento (Pai/M\xE3e/Respons\xE1vel, Comunidade Externa, Convidado)",
+    notasPlaceholder: "Anote a verifica\xE7\xE3o de qu\xF3rum, pauta deliberativa (PPP, Regimento, Calend\xE1rio, a\xE7\xF5es de conviv\xEAncia), falas dos segmentos e resultado da vota\xE7\xE3o...",
+    defaultLocal: "Sala de Reuni\xF5es da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Sess\xE3o ordin\xE1ria ou extraordin\xE1ria do Conselho de Escola (\xF3rg\xE3o colegiado m\xE1ximo da unidade escolar), ressaltando a representatividade dos segmentos presentes (equipe gestora, professores, funcion\xE1rios, estudantes, pais/respons\xE1veis e membros externos), a pauta deliberativa e as decis\xF5es tomadas por vota\xE7\xE3o ou consenso."
+  },
+  {
+    value: "Reuni\xE3o da APM",
+    label: "Reuni\xE3o da APM (Associa\xE7\xE3o de Pais e Mestres)",
+    tituloOficial: "ATA DE REUNI\xC3O DA ASSOCIA\xC7\xC3O DE PAIS E MESTRES (APM)",
+    categoriaLabel: "Gest\xE3o Financeira & Colegiado",
+    resumoRegra: "Reuni\xE3o da diretoria executiva, conselho fiscal e associados para presta\xE7\xE3o de contas e aplica\xE7\xE3o de recursos (PDDE/PDCA).",
+    showEstudantes: false,
+    showFuncionarios: true,
+    showOutros: true,
+    estudantesLabel: "",
+    estudantesHint: "",
+    funcionariosLabel: "2. Equipe Escolar / Membros na APM",
+    funcionariosHint: "Selecione dire\xE7\xE3o e servidores participantes da reuni\xE3o da APM.",
+    outrosLabel: "Pais Associados, Diretoria Executiva e Conselho Fiscal",
+    outrosPlaceholder: "Nome completo e cargo na APM (Presidente, Tesoureiro, Conselho Fiscal, Associado)",
+    notasPlaceholder: "Anote os valores ou programas analisados (PDDE, PDCA, verbas estaduais), parecer do Conselho Fiscal, aquisi\xE7\xF5es ou reparos aprovados e delibera\xE7\xF5es...",
+    defaultLocal: "Sala da Dire\xE7\xE3o / Depend\xEAncias da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Reuni\xE3o da Diretoria Executiva, Conselho Fiscal ou Assembleia Geral da Associa\xE7\xE3o de Pais e Mestres (APM). Estruture com precis\xE3o jur\xEDdica e administrativa a pauta financeira, a presta\xE7\xE3o de contas, eventuais pareceres fiscais e a destina\xE7\xE3o aprovada dos recursos."
+  },
+  {
+    value: "Media\xE7\xE3o de Conflitos / Conviva SP",
+    label: "Media\xE7\xE3o de Conflitos / Conviva SP (Ocorr\xEAncias & Conviv\xEAncia)",
+    tituloOficial: "ATA DA COMISS\xC3O DE MEDIA\xC7\xC3O DE CONFLITOS / CONVIVA SP",
+    categoriaLabel: "Conviv\xEAncia & Prote\xE7\xE3o",
+    resumoRegra: "Escuta restaurativa e pactua\xE7\xE3o de conviv\xEAncia envolvendo estudantes, equipe mediadora e, quando aplic\xE1vel, respons\xE1veis legais.",
+    showEstudantes: true,
+    showFuncionarios: true,
+    showOutros: true,
+    estudantesLabel: "2. Estudante(s) Envolvido(s)",
+    estudantesHint: "Selecione os estudantes participantes do procedimento de media\xE7\xE3o.",
+    funcionariosLabel: "3. Mediadores e Equipe Escolar",
+    funcionariosHint: "Selecione vice-dire\xE7\xE3o, PAAC, professores mediadores ou equipe gestora presente.",
+    outrosLabel: "Respons\xE1veis Legais / Rede de Apoio Presente",
+    outrosPlaceholder: "Nome completo e v\xEDnculo dos respons\xE1veis legais ou profissionais convidados",
+    notasPlaceholder: "Descreva objetivamente os fatos tratados (sem ju\xEDzos de valor), escuta das partes, termo de ajuste de conviv\xEAncia e acompanhamento definido...",
+    defaultLocal: "Sala de Media\xE7\xE3o / Dire\xE7\xE3o da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Reuni\xE3o da Comiss\xE3o de Media\xE7\xE3o de Conflitos / Conviva SP voltada \xE0 escuta ativa, restaura\xE7\xE3o de v\xEDnculos e cultura de paz. Utilize linguagem rigorosamente impessoal, protetiva (LGPD e ECA) e sem exposi\xE7\xE3o pejorativa, registrando os fatos essenciais, os acordos de conviv\xEAncia e o acompanhamento."
+  },
+  {
+    value: "Comit\xEA de Busca Ativa Escolar",
+    label: "Comit\xEA de Busca Ativa Escolar (Frequ\xEAncia / FICAI / Rede)",
+    tituloOficial: "ATA DO COMIT\xCA DE BUSCA ATIVA ESCOLAR",
+    categoriaLabel: "Perman\xEAncia & Frequ\xEAncia",
+    resumoRegra: "An\xE1lise de infrequ\xEAncia escolar, registro de contatos/visitas e encaminhamento \xE0 rede de prote\xE7\xE3o (Conselho Tutelar / CRAS).",
+    showEstudantes: true,
+    showFuncionarios: true,
+    showOutros: true,
+    enableBulkStaffActions: true,
+    estudantesLabel: "2. Estudante(s) em An\xE1lise de Infrequ\xEAncia",
+    estudantesHint: "Opcional em reuni\xF5es gerais; selecione os casos espec\xEDficos analisados para vincular ao dossi\xEA.",
+    funcionariosLabel: "3. Membros do Comit\xEA de Busca Ativa",
+    funcionariosHint: "Selecione gest\xE3o, PAAC, secretaria ou professores participantes do comit\xEA.",
+    outrosLabel: "Rede de Prote\xE7\xE3o / Respons\xE1veis (se presentes)",
+    outrosPlaceholder: "Representante do Conselho Tutelar, CRAS, Assist\xEAncia Social ou respons\xE1vel",
+    notasPlaceholder: "Anote os casos de faltas consecutivas analisados, tentativas de contato telef\xF4nico, visitas domiciliares e encaminhamentos (FICAI / Conselho Tutelar)...",
+    defaultLocal: "Sala da Coordena\xE7\xE3o / Dire\xE7\xE3o da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Reuni\xE3o do Comit\xEA de Busca Ativa Escolar para monitoramento de frequ\xEAncia e preven\xE7\xE3o ao abandono escolar. Registre as medidas de localiza\xE7\xE3o j\xE1 empreendidas (contatos, visitas), os casos analisados e os encaminhamentos deliberados junto \xE0s fam\xEDlias ou \xE0 rede de garantia de direitos (Conselho Tutelar/FICAI)."
+  },
+  {
+    value: "Atribui\xE7\xE3o / Aloca\xE7\xE3o PEI e Gest\xE3o de Pessoas",
+    label: "Atribui\xE7\xE3o / Aloca\xE7\xE3o PEI e Gest\xE3o de Pessoas (Somente Equipe)",
+    tituloOficial: "ATA DE ATRIBUI\xC7\xC3O / ALOCA\xC7\xC3O PEI E GEST\xC3O DE PESSOAS",
+    categoriaLabel: "Administrativo & RDE",
+    resumoRegra: "Sess\xE3o exclusiva entre equipe gestora e docentes para atribui\xE7\xE3o interna, aloca\xE7\xE3o de aulas/hor\xE1rios ou acompanhamento RDE.",
+    showEstudantes: false,
+    showFuncionarios: true,
+    showOutros: false,
+    enableBulkStaffActions: true,
+    estudantesLabel: "",
+    estudantesHint: "",
+    funcionariosLabel: "2. Gest\xE3o e Docentes Participantes",
+    funcionariosHint: "Selecione os membros da dire\xE7\xE3o e professores envolvidos no procedimento.",
+    outrosLabel: "",
+    outrosPlaceholder: "",
+    notasPlaceholder: "Anote os crit\xE9rios legais/editais observados, classes/aulas ou hor\xE1rios escolhidos/atribu\xEDdos, alinhamentos de RDE e assinaturas previstas...",
+    defaultLocal: "Sala da Dire\xE7\xE3o da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Sess\xE3o administrativa formal restrita \xE0 equipe gestora e professores da unidade escolar referente \xE0 atribui\xE7\xE3o interna de classes/aulas, aloca\xE7\xE3o PEI, escolha de turno/hor\xE1rio ou acompanhamento do Regime de Dedica\xE7\xE3o Exclusiva (RDE). N\xE3o cite estudantes nem fam\xEDlias."
+  },
+  {
+    value: "Lideran\xE7a de Turma / Clubes Juvenis",
+    label: "Lideran\xE7a de Turma / Clubes Juvenis (Alunos + Equipe PEI)",
+    tituloOficial: "ATA DE REUNI\xC3O DE LIDERAN\xC7A DE TURMA / CLUBES JUVENIS",
+    categoriaLabel: "Protagonismo PEI",
+    resumoRegra: "Reuni\xE3o peri\xF3dica do Programa Ensino Integral com l\xEDderes de turma ou clubes juvenis e equipe escolar acompanhante.",
+    showEstudantes: true,
+    showFuncionarios: true,
+    showOutros: false,
+    estudantesLabel: "2. Estudantes L\xEDderes / Clubistas Presentes",
+    estudantesHint: "Selecione os representantes de turma ou presidentes de clubes juvenis presentes.",
+    funcionariosLabel: "3. Equipe Gestora / Docentes Acompanhantes",
+    funcionariosHint: "Selecione dire\xE7\xE3o, CGPG, PAAC ou professores articuladores presentes.",
+    outrosLabel: "",
+    outrosPlaceholder: "",
+    notasPlaceholder: "Anote as demandas trazidas pelos l\xEDderes/clubes, avalia\xE7\xE3o do clima escolar, projetos propostos e retornos combinados pela gest\xE3o...",
+    defaultLocal: "Audit\xF3rio / Sala de Conviv\xEAncia da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Reuni\xE3o de L\xEDderes de Turma ou Clubes Juvenis no \xE2mbito do Programa Ensino Integral (PEI), com participa\xE7\xE3o de representantes estudantis e equipe escolar acompanhante. Destaque a escuta ativa, a corresponsabilidade discente e os encaminhamentos acordados."
+  },
+  {
+    value: "Outros",
+    label: "Outros (Personalizado \xB7 Todos os tipos de participantes)",
+    tituloOficial: "ATA DE REUNI\xC3O ESCOLAR",
+    categoriaLabel: "Geral",
+    resumoRegra: "Formato aberto para outras reuni\xF5es administrativas, intersetoriais ou pedag\xF3gicas com livre sele\xE7\xE3o de participantes.",
+    showEstudantes: true,
+    showFuncionarios: true,
+    showOutros: true,
+    estudantesLabel: "2. Estudantes Envolvidos (Opcional)",
+    estudantesHint: "Selecione estudantes apenas se participaram ou forem pauta nominal da ata.",
+    funcionariosLabel: "3. Funcion\xE1rios Presentes",
+    funcionariosHint: "Selecione os servidores participantes.",
+    outrosLabel: "Outros Participantes Presentes",
+    outrosPlaceholder: "Nomes e v\xEDnculos dos demais presentes (convidados, parceiros, respons\xE1veis)",
+    notasPlaceholder: "Anote de forma objetiva o assunto da reuni\xE3o, os participantes envolvidos, os encaminhamentos e decis\xF5es tomadas...",
+    defaultLocal: "Depend\xEAncias da E.E. Cl\xF3vis de Lucca (PEI)",
+    promptContexto: "Reuni\xE3o escolar formal conforme o contexto descrito nas notas brutas, adaptando a reda\xE7\xE3o exatamente aos participantes informados e \xE0s decis\xF5es registradas."
+  }
+];
+var TIPOS_ATA = ATA_TIPOS_CONFIG.map((c) => c.value);
+function getTipoAtaConfig(tipoAta) {
+  const norm = String(tipoAta || "").trim().toLowerCase();
+  const match = ATA_TIPOS_CONFIG.find((c) => c.value.toLowerCase() === norm);
+  if (match) return match;
+  if (norm.includes("atpc")) return ATA_TIPOS_CONFIG.find((c) => c.value === "ATPCG / ATPCA");
+  if (norm.includes("alinhamento")) return ATA_TIPOS_CONFIG.find((c) => c.value === "Alinhamento Geral");
+  if (norm.includes("gr\xEAmio") || norm.includes("gremio")) {
+    return ATA_TIPOS_CONFIG.find((c) => c.value === "Reuni\xE3o de Gr\xEAmio");
+  }
+  if (norm.includes("conselho de escola")) return ATA_TIPOS_CONFIG.find((c) => c.value === "Conselho de Escola");
+  if (norm.includes("apm")) return ATA_TIPOS_CONFIG.find((c) => c.value === "Reuni\xE3o da APM");
+  if (norm.includes("media") || norm.includes("conviva")) {
+    return ATA_TIPOS_CONFIG.find((c) => c.value === "Media\xE7\xE3o de Conflitos / Conviva SP");
+  }
+  if (norm.includes("busca ativa")) {
+    return ATA_TIPOS_CONFIG.find((c) => c.value === "Comit\xEA de Busca Ativa Escolar");
+  }
+  if (norm.includes("atribui") || norm.includes("aloca")) {
+    return ATA_TIPOS_CONFIG.find((c) => c.value === "Atribui\xE7\xE3o / Aloca\xE7\xE3o PEI e Gest\xE3o de Pessoas");
+  }
+  if (norm.includes("lider") || norm.includes("clube")) {
+    return ATA_TIPOS_CONFIG.find((c) => c.value === "Lideran\xE7a de Turma / Clubes Juvenis");
+  }
+  if (norm.includes("atendimento")) return ATA_TIPOS_CONFIG.find((c) => c.value === "Atendimento Individual");
+  return ATA_TIPOS_CONFIG[ATA_TIPOS_CONFIG.length - 1];
+}
+
+// src/modules/timetableGenerator.ts
+var DAYS = [
+  { id: "segunda", label: "Segunda-feira", short: "SEG" },
+  { id: "terca", label: "Ter\xE7a-feira", short: "TER" },
+  { id: "quarta", label: "Quarta-feira", short: "QUA" },
+  { id: "quinta", label: "Quinta-feira", short: "QUI" },
+  { id: "sexta", label: "Sexta-feira", short: "SEX" }
+];
+var DEFAULT_SALAS_AMBIENTES = [
+  {
+    id: "01 EXA",
+    nome: "Sala 01 \xB7 Exatas / Matem\xE1tica",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["MAT"],
+    disciplinasPreferenciais: ["MATEM\xC1TICA", "FUND. MATEM\xC1TICA", "EDUC. FINANCEIRA", "ED. FINANCEIRA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "02 EXA",
+    nome: "Sala 02 \xB7 Ci\xEAncias / Biologia / Exatas",
+    tipo: "LABORATORIO",
+    areasPreferenciais: ["CN", "MAT"],
+    disciplinasPreferenciais: ["CI\xCANCIAS", "BIOLOGIA", "PR\xC1TICAS EXPERIMENTAIS", "APROF BIO"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "03 HUM",
+    nome: "Sala 03 \xB7 Humanas (Geografia / Hist\xF3ria)",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["CH", "OUTRAS"],
+    disciplinasPreferenciais: ["GEOGRAFIA", "HIST\xD3RIA", "FILOSOFIA", "SOCIOLOGIA", "PROJETO DE VIDA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "04 HUM",
+    nome: "Sala 04 \xB7 Humanas (Hist\xF3ria / PV)",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["CH", "OUTRAS"],
+    disciplinasPreferenciais: ["HIST\xD3RIA", "GEOGRAFIA", "PROJETO DE VIDA", "ATUALIDADES"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "05 HUM",
+    nome: "Sala 05 \xB7 Humanas",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["CH", "OUTRAS"],
+    disciplinasPreferenciais: ["GEOGRAFIA", "HIST\xD3RIA", "APROF. FILOSOFIA", "APROF. GEOGRAFIA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "06 LGG",
+    nome: "Sala 06 \xB7 Arte e Linguagens",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["LGG"],
+    disciplinasPreferenciais: ["ARTE", "LINGUA PORTUGUESA", "PORTUGU\xCAS"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "07 LGG",
+    nome: "Sala 07 \xB7 L\xEDngua Portuguesa",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["LGG"],
+    disciplinasPreferenciais: ["LINGUA PORTUGUESA", "PORTUGU\xCAS", "FUND. LINGUA PORTUGUESA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "08 LGG",
+    nome: "Sala 08 \xB7 L\xEDngua Portuguesa",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["LGG"],
+    disciplinasPreferenciais: ["LINGUA PORTUGUESA", "PORTUGU\xCAS", "FUND. LINGUA PORTUGUESA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "09 EXA",
+    nome: "Sala 09 \xB7 Ci\xEAncias / F\xEDsica / Qu\xEDmica",
+    tipo: "LABORATORIO",
+    areasPreferenciais: ["CN", "MAT"],
+    disciplinasPreferenciais: ["CI\xCANCIAS", "F\xCDSICA", "QU\xCDMICA", "APROF. QUI"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "10 INFO",
+    nome: "Sala 10 \xB7 Inform\xE1tica I (Plataforma / Reda\xE7\xE3o / Digital)",
+    tipo: "INFORMATICA",
+    areasPreferenciais: ["LGG", "MAT", "TEC", "OUTRAS"],
+    disciplinasPreferenciais: [
+      "L\xCDNGUA INGLESA",
+      "INGL\xCAS",
+      "MATEM\xC1TICA",
+      "REDA\xC7\xC3O E LEITURA",
+      "CARREIRA E COMPETENCIA",
+      "ARTE E MIDIAS DIGITAIS",
+      "PLANEJAMENTO"
+    ],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "11 INFO",
+    nome: "Sala 11 \xB7 Inform\xE1tica II (Plataforma Ingl\xEAs / Matem\xE1tica)",
+    tipo: "INFORMATICA",
+    areasPreferenciais: ["LGG", "MAT", "TEC"],
+    disciplinasPreferenciais: ["L\xCDNGUA INGLESA", "INGL\xCAS", "MATEM\xC1TICA", "REDA\xC7\xC3O E LEITURA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "12 EXA",
+    nome: "Sala 12 \xB7 Matem\xE1tica / Ed. Financeira",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["MAT"],
+    disciplinasPreferenciais: ["MATEM\xC1TICA", "FUND. MATEM\xC1TICA", "EDUC. FINANCEIRA", "ED. FINANCEIRA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "14 ACESSA",
+    nome: "Sala 14 \xB7 Acessa Escola / Tecnologia",
+    tipo: "INFORMATICA",
+    areasPreferenciais: ["TEC", "MAT"],
+    disciplinasPreferenciais: ["TEC E INOVA\xC7\xC3O", "TECNOLOGIA", "AUTOMA\xC7\xC3O LOG\xCDSTICA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "15 EXA",
+    nome: "Sala 15 \xB7 Matem\xE1tica / Exatas",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["MAT"],
+    disciplinasPreferenciais: ["MATEM\xC1TICA", "FUND. MATEM\xC1TICA"],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "16 HUM",
+    nome: "Sala 16 \xB7 Humanas / Itiner\xE1rio T\xE9cnico",
+    tipo: "TEMATICA",
+    areasPreferenciais: ["CH", "TEC", "OUTRAS"],
+    disciplinasPreferenciais: [
+      "HIST\xD3RIA",
+      "PROJETO DE VIDA",
+      "LOG REVERSA",
+      "FUND. DA LOG\xCDSTICA",
+      "TRANSPORTES E DISTRIB",
+      "COMPRAS E SUPRIM",
+      "COMERCIO EXTERIOR",
+      "PLAN E ORG DE ESTOQUES",
+      "PROJ MULTDISCIPLINAR",
+      "FUND. P/ VIDA PROFISSIONAL",
+      "LID E ORAT\xD3RIA"
+    ],
+    exclusiva: false,
+    ativa: true,
+    capacidadeSimultanea: 1
+  },
+  {
+    id: "17 ED. F\xCDSICA",
+    nome: "Quadra / Sala 17 \xB7 Educa\xE7\xE3o F\xEDsica",
+    tipo: "QUADRA",
+    areasPreferenciais: ["LGG"],
+    disciplinasPreferenciais: ["ED. F\xCDSICA", "EDUCA\xC7\xC3O F\xCDSICA"],
+    exclusiva: true,
+    ativa: true,
+    capacidadeSimultanea: 1
+  }
+];
+
+// src/utils.ts
+function normalizeTeacherName(name) {
+  if (!name) return "";
+  return String(name).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\(.*?\)/g, " ").replace(/^(prof\.?\s*|profa\.?\s*|professor\(a\)\s*|professora\s+|professor\s+)/i, "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+function isRealProfessorName(name) {
+  if (!name) return false;
+  const s = String(name).trim();
+  if (!s || s === "-" || s === "?" || s === "*" || s.toLowerCase() === "prof. n\xE3o informado" || s.toLowerCase() === "n/a") {
+    return false;
+  }
+  return true;
+}
+function isRealSchoolTurma(turma) {
+  if (!turma) return false;
+  const t = String(turma).trim().toUpperCase();
+  if (!t || t === "-" || t === "?" || t === "GERAL" || t === "ATENDIMENTO" || t === "DIVERSAS TURMAS" || t.startsWith("GERAL (")) {
+    return false;
+  }
+  if (["ATPC", "ATPCG", "ATPCA", "ALMO\xC7O", "ALMOCO", "JANTAR", "FORMA\xC7\xC3O", "FORMACAO", "ALINHAMENTO GERAL"].some((k) => t === k || t.includes("ALINHAMENTO"))) {
+    return false;
+  }
+  return /^[1-9]/.test(t) || t.includes("ANO") || t.includes("S\xC9RIE") || t.includes("SERIE");
+}
+function sortTurmasPEI(turmas) {
+  const rankSerie = (t) => {
+    const u = String(t || "").trim().toUpperCase();
+    const m = u.match(/^(\d+)/);
+    if (!m) return 999;
+    const n = parseInt(m[1], 10);
+    if (n >= 6 && n <= 9) return n;
+    if (n >= 1 && n <= 3) return 10 + n;
+    return 50 + n;
+  };
+  return Array.from(new Set(turmas.filter(Boolean).map((t) => String(t).trim()))).sort((a, b) => {
+    const realA = isRealSchoolTurma(a) ? 0 : 1;
+    const realB = isRealSchoolTurma(b) ? 0 : 1;
+    if (realA !== realB) return realA - realB;
+    const rA = rankSerie(a);
+    const rB = rankSerie(b);
+    if (rA !== rB) return rA - rB;
+    return a.localeCompare(b, "pt-BR");
+  });
+}
+function isSameProfessor(name1, name2) {
+  if (!name1 || !name2) return false;
+  const n1 = normalizeTeacherName(name1);
+  const n2 = normalizeTeacherName(name2);
+  if (!n1 || !n2) return false;
+  return n1 === n2 || n1.includes(n2) || n2.includes(n1);
+}
+var TOKEN_STOPWORDS_NOME = /* @__PURE__ */ new Set(["de", "da", "do", "das", "dos", "e"]);
+function tokenizarNomePessoa(raw) {
+  const norm = normalizeTeacherName(raw);
+  if (!norm) return [];
+  return norm.split(/\s+/).map((t) => t.replace(/[^a-z0-9]/g, "")).filter((t) => t.length > 0 && !TOKEN_STOPWORDS_NOME.has(t));
+}
+function matchUsuarioProfessor(usuario, professores) {
+  if (!usuario || !Array.isArray(professores) || professores.length === 0) return null;
+  const profsValidos = professores.map((p) => typeof p === "string" ? { nome: p } : p).filter((p) => p && isRealProfessorName(p.nome));
+  if (profsValidos.length === 0) return null;
+  const explicito = String(usuario.professorVinculado || "").trim();
+  if (explicito && explicito !== "__SEM_VINCULO__") {
+    const foundExp = profsValidos.find(
+      (p) => normalizeTeacherName(p.nome) === normalizeTeacherName(explicito) || isSameProfessor(p.nome, explicito)
+    );
+    if (foundExp) {
+      return { professorNome: foundExp.nome.trim(), automatico: false, origem: "explicito" };
+    }
+    return { professorNome: explicito, automatico: false, origem: "explicito" };
+  }
+  if (explicito === "__SEM_VINCULO__") {
+    return null;
+  }
+  const cargoNorm = String(usuario.nivel || usuario.cargo || usuario.role || "").toUpperCase().trim();
+  if (cargoNorm === "SECRETARIA") {
+    return null;
+  }
+  const uNomeNorm = normalizeTeacherName(usuario.nome || usuario.displayName || "");
+  const uTokens = tokenizarNomePessoa(usuario.nome || usuario.displayName || "");
+  if (uTokens.length === 0) return null;
+  const exactMatch = profsValidos.find((p) => normalizeTeacherName(p.nome) === uNomeNorm);
+  if (exactMatch) {
+    return { professorNome: exactMatch.nome.trim(), automatico: true, origem: "nome_exato" };
+  }
+  const prefixMatches = profsValidos.filter((p) => {
+    const pTokens = tokenizarNomePessoa(p.nome);
+    if (pTokens.length === 0) return false;
+    if (pTokens.length > 1) {
+      return pTokens.every((pt) => uTokens.includes(pt));
+    }
+    return pTokens[0] === uTokens[0];
+  });
+  if (prefixMatches.length === 1) {
+    return {
+      professorNome: prefixMatches[0].nome.trim(),
+      automatico: true,
+      origem: "primeiro_nome_unico"
+    };
+  }
+  const emailLocal = String(usuario.email || "").toLowerCase().split("@")[0].replace(/[^a-z0-9]/g, "");
+  if (prefixMatches.length > 1 && emailLocal) {
+    const byEmail = prefixMatches.find((p) => {
+      const pJoin = tokenizarNomePessoa(p.nome).join("");
+      return pJoin && emailLocal.includes(pJoin);
+    });
+    if (byEmail) {
+      return { professorNome: byEmail.nome.trim(), automatico: true, origem: "email" };
+    }
+  }
+  return null;
+}
+
+// src/modules/horarioIntegracao.ts
+var ADMIN_PROTECTED_ROLES = /* @__PURE__ */ new Set([
+  "DIRETOR",
+  "VICE_DIRETOR",
+  "VICE-DIRETOR",
+  "CGPG",
+  "CGPCG",
+  "SENIOR_GOE",
+  "SECRETARIA",
+  "ADMIN"
+]);
+function areaToPeiLabel(area) {
+  switch (area) {
+    case "LGG":
+      return "Linguagens (LGG)";
+    case "MAT":
+      return "Exatas (EXA)";
+    case "CN":
+      return "Ci\xEAncias da Natureza (NAT)";
+    case "CH":
+      return "Humanas (HUM)";
+    case "TEC":
+    case "OUTRAS":
+    default:
+      return "Gest\xE3o/Outros (OUT)";
+  }
+}
+function shiftToPeiTurno(shift) {
+  if (shift === "T1") return "PEI_MANHA";
+  if (shift === "T2") return "PEI_TARDE";
+  return "INTEGRAL";
+}
+function getBlockedPeriodsForShift(shift) {
+  if (shift === "T1") return [10, 11, 12, 13, 14];
+  if (shift === "T2") return [1, 2, 3, 4, 5];
+  if (shift === "T3") return [1, 2, 12, 13, 14];
+  return [];
+}
+function slugifyEmailLocal(name) {
+  const ascii = String(name || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.+|\.+$/g, "");
+  return ascii || "docente.clovis";
+}
+function looksLikeGenericPlanilhaCode(raw) {
+  const s = String(raw || "").trim().toUpperCase();
+  if (!s) return true;
+  if (/\b\d{2}\b/.test(s)) return true;
+  if (s.includes("/")) return true;
+  return false;
+}
+function inferBestDisciplinaForTeacher(teacherId, slots, fallbackArea) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const s of slots) {
+    if (s.professor !== teacherId) continue;
+    if (s.kind !== "AULA") continue;
+    const d = String(s.disciplina || "").trim().toUpperCase();
+    if (!d) continue;
+    counts.set(d, (counts.get(d) || 0) + 1);
+  }
+  let best = "";
+  let bestCount = -1;
+  counts.forEach((cnt, disc) => {
+    if (cnt > bestCount) {
+      bestCount = cnt;
+      best = disc;
+    }
+  });
+  if (best) return best;
+  const hasEletiva = slots.some((s) => s.professor === teacherId && s.kind === "ELETIVA");
+  if (hasEletiva) return "ELETIVAS";
+  if (fallbackArea === "LGG") return "PORTUGU\xCAS";
+  if (fallbackArea === "MAT") return "MATEM\xC1TICA";
+  if (fallbackArea === "CN") return "CI\xCANCIAS";
+  if (fallbackArea === "CH") return "HIST\xD3RIA";
+  if (fallbackArea === "TEC") return "TECNOLOGIA";
+  return "GERAL";
+}
+function inferSalaMapByTurma(existingSlots = []) {
+  const freqByTurma = /* @__PURE__ */ new Map();
+  for (const item of existingSlots) {
+    const turma = String(item?.turma || "").trim().toUpperCase();
+    const sala = String(item?.sala || "").trim();
+    if (!turma || turma === "-" || turma === "FORMA\xC7\xC3O" || turma === "FORMACAO") continue;
+    if (!sala || sala === "-" || sala === "?") continue;
+    if (!freqByTurma.has(turma)) freqByTurma.set(turma, /* @__PURE__ */ new Map());
+    const m = freqByTurma.get(turma);
+    m.set(sala, (m.get(sala) || 0) + 1);
+  }
+  const out = /* @__PURE__ */ new Map();
+  freqByTurma.forEach((m, turma) => {
+    let bestSala = "-";
+    let bestCount = -1;
+    m.forEach((cnt, sala) => {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestSala = sala;
+      }
+    });
+    if (bestSala !== "-") out.set(turma, bestSala);
+  });
+  return out;
+}
+function buildHorariosPeiIntegrationPayload(params) {
+  const {
+    timetable,
+    teachers,
+    turmas,
+    salasAmbientes,
+    teacherNameMap = {},
+    existingUsers = [],
+    existingCadProfs = [],
+    existingCadBase = null,
+    existingGradeSlots = [],
+    existingGradeCount = 0,
+    existingCacheCount = 0,
+    editor = { nome: "DIRE\xC7\xC3O ESCOLAR", email: "", cargo: "DIRETOR" },
+    nowIso = (/* @__PURE__ */ new Date()).toISOString()
+  } = params;
+  const resolveProfName = (rawId) => {
+    const mapped = String(teacherNameMap[rawId] || "").trim();
+    return (mapped || rawId).toUpperCase();
+  };
+  const salaByTurma = inferSalaMapByTurma(existingGradeSlots);
+  const peiSlots = [];
+  let regularAulasSlots = 0;
+  let eletivaSlots = 0;
+  let formacaoSlots = 0;
+  let mealAndTutoriaSlots = 0;
+  const sortedSlots = [...timetable?.slots || []].sort((a, b) => {
+    const dCmp = a.dia.localeCompare(b.dia);
+    if (dCmp !== 0) return dCmp;
+    const pA = typeof a.periodoId === "number" ? a.periodoId : a.periodoId === "almoco" ? 5.5 : 12.5;
+    const pB = typeof b.periodoId === "number" ? b.periodoId : b.periodoId === "almoco" ? 5.5 : 12.5;
+    if (pA !== pB) return pA - pB;
+    return a.professor.localeCompare(b.professor) || a.turma.localeCompare(b.turma);
+  });
+  sortedSlots.forEach((slot, idx) => {
+    const finalProf = resolveProfName(slot.professor);
+    let turma = slot.turma;
+    let disciplina = String(slot.disciplina || "").trim().toUpperCase();
+    let contarSaldo = true;
+    let sala = "-";
+    if (slot.kind === "AULA") {
+      regularAulasSlots += 1;
+      const assignedSala = String(slot.sala || "").trim();
+      sala = assignedSala && assignedSala !== "-" ? assignedSala : salaByTurma.get(turma.toUpperCase()) || "-";
+    } else if (slot.kind === "ELETIVA") {
+      eletivaSlots += 1;
+      disciplina = "ELETIVAS";
+      if (turma.startsWith("ELETIVA_EM_EXTRA") || turma === "INSTITUCIONAL") {
+        turma = "-";
+      } else {
+        sala = salaByTurma.get(turma.toUpperCase()) || "-";
+      }
+      contarSaldo = true;
+    } else if (slot.kind === "ATPCG") {
+      formacaoSlots += 1;
+      turma = "FORMA\xC7\xC3O";
+      disciplina = "ATPCG";
+      contarSaldo = false;
+    } else if (slot.kind === "ATPCA") {
+      formacaoSlots += 1;
+      turma = "FORMA\xC7\xC3O";
+      disciplina = "ATPCA";
+      contarSaldo = false;
+    } else if (slot.kind === "ALINHAMENTO") {
+      formacaoSlots += 1;
+      turma = "FORMA\xC7\xC3O";
+      disciplina = "ALINHAMENTO GERAL";
+      contarSaldo = false;
+    } else if (slot.kind === "TUTORIA") {
+      mealAndTutoriaSlots += 1;
+      turma = "-";
+      disciplina = "TUTORIA";
+      contarSaldo = false;
+    } else if (slot.kind === "INTERVALO_DIRIGIDO") {
+      mealAndTutoriaSlots += 1;
+      turma = "-";
+      disciplina = "INTERVALO DIRIGIDO";
+      contarSaldo = false;
+    } else if (slot.kind === "ALMOCO") {
+      mealAndTutoriaSlots += 1;
+      turma = "-";
+      disciplina = disciplina.includes("JANTAR") ? "JANTAR" : "ALMO\xC7O";
+      contarSaldo = false;
+    }
+    peiSlots.push({
+      id: `pei-int-${idx + 1}`,
+      dia: slot.dia,
+      periodoId: slot.periodoId,
+      turma,
+      professor: finalProf,
+      disciplina,
+      sala,
+      observacao: "",
+      contarSaldo,
+      atualizadoEm: nowIso,
+      criadoEm: nowIso,
+      editadoEm: nowIso,
+      editadoPorNome: editor.nome || "DIRE\xC7\xC3O ESCOLAR",
+      editadoPorEmail: editor.email || "",
+      editadoPorCargo: editor.cargo || "DIRETOR"
+    });
+  });
+  const existingProfByNorm = /* @__PURE__ */ new Map();
+  (existingCadProfs || []).forEach((p) => {
+    const k = normalizeTeacherName(p?.nome);
+    if (k) existingProfByNorm.set(k, p);
+  });
+  const consolidatedMap = /* @__PURE__ */ new Map();
+  for (const t of teachers) {
+    const finalName = resolveProfName(t.id);
+    const normName = normalizeTeacherName(finalName);
+    const existingP = existingProfByNorm.get(normName);
+    const disciplina = inferBestDisciplinaForTeacher(t.id, timetable.slots, t.area);
+    const areaPei = areaToPeiLabel(t.area);
+    const turnoPei = shiftToPeiTurno(t.shift);
+    const prev = consolidatedMap.get(normName);
+    if (prev) {
+      prev.totalAulas += t.totalAulas;
+      prev.isPaac = prev.isPaac || t.isPaac;
+      prev.isTecnico = prev.isTecnico && t.isTecnico;
+      if (prev.shift !== t.shift) {
+        prev.turnoPei = "INTEGRAL";
+        prev.mixedShift = true;
+      }
+      prev.codigoPlanilha = `${prev.codigoPlanilha}, ${t.id}`;
+    } else {
+      consolidatedMap.set(normName, {
+        codigoPlanilha: t.id,
+        finalName,
+        normName,
+        disciplina,
+        areaPei,
+        turnoPei,
+        shift: t.shift,
+        mixedShift: false,
+        isPaac: t.isPaac,
+        isTecnico: t.isTecnico,
+        totalAulas: t.totalAulas,
+        tipo: existingP?.tipo || "EFETIVO",
+        saldoAulas: Number(existingP?.saldoAulas ?? 0)
+      });
+    }
+  }
+  const consolidatedTeachers = Array.from(consolidatedMap.values()).sort(
+    (a, b) => a.finalName.localeCompare(b.finalName, "pt-BR")
+  );
+  const cadastroProfessores = consolidatedTeachers.map((ct) => ({
+    nome: ct.finalName,
+    disciplina: ct.disciplina,
+    area: ct.areaPei,
+    tipo: ct.tipo,
+    turno: ct.turnoPei,
+    saldoAulas: ct.saldoAulas
+  }));
+  const indisponibilidadeMatriz = {};
+  let indisponibilidadeSlotsBloqueados = 0;
+  for (const ct of consolidatedTeachers) {
+    const blockedPeriods = getBlockedPeriodsForShift(ct.shift);
+    const profMap = {};
+    if (blockedPeriods.length > 0 && !ct.mixedShift) {
+      for (const d of DAYS) {
+        for (const p of blockedPeriods) {
+          const hasActivity = peiSlots.some(
+            (s) => s.professor === ct.finalName && s.dia === d.id && s.periodoId === p
+          );
+          if (!hasActivity) {
+            profMap[`${d.id}-${p}`] = {
+              ausente: true,
+              motivo: "Janela / Fora de Expediente"
+            };
+            indisponibilidadeSlotsBloqueados += 1;
+          }
+        }
+      }
+    }
+    if (Object.keys(profMap).length > 0) {
+      indisponibilidadeMatriz[ct.finalName] = profMap;
+    }
+  }
+  const turmasList = sortTurmasPEI(turmas.map((t) => t.id));
+  const configuredSalasList = Array.isArray(salasAmbientes) && salasAmbientes.length > 0 ? salasAmbientes : DEFAULT_SALAS_AMBIENTES;
+  const configuredSalasAtivasIds = configuredSalasList.filter((s) => s && s.id && s.ativa !== false).map((s) => String(s.id).trim().toUpperCase());
+  const salasExistentes = Array.isArray(existingCadBase?.salas) ? existingCadBase.salas.map((s) => String(s).trim()).filter(Boolean) : [];
+  const salasDosSlots = peiSlots.map((s) => String(s.sala || "").trim()).filter((s) => s && s !== "-" && s !== "?");
+  const salasDaGrade = Array.from(salaByTurma.values()).filter((s) => s && s !== "-");
+  const salasMerged = Array.from(
+    /* @__PURE__ */ new Set([...configuredSalasAtivasIds, ...salasDosSlots, ...salasExistentes, ...salasDaGrade])
+  ).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const cadastrosBase = {
+    turmas: turmasList,
+    professores: cadastroProfessores.map((p) => p.nome),
+    salas: salasMerged,
+    salasAmbientesConfig: configuredSalasList,
+    atualizadoEm: nowIso
+  };
+  const profMatchCandidates = consolidatedTeachers.map((ct) => ({
+    nome: ct.finalName,
+    disciplina: ct.disciplina,
+    area: ct.areaPei
+  }));
+  const matchedTeacherNorms = /* @__PURE__ */ new Set();
+  const toDelete = [];
+  const matched = [];
+  const gestaoAccounts = [];
+  for (const u of existingUsers) {
+    const cargoRaw = String(u.nivel || u.cargo || "PROFESSOR").toUpperCase().trim().replace(/-/g, "_");
+    const isGestaoOuAdmin = ADMIN_PROTECTED_ROLES.has(cargoRaw) || cargoRaw.includes("DIRETOR");
+    const uNome = String(u.nome || "").trim();
+    const uEmail = String(u.email || "").trim();
+    const uId = String(u.id || "");
+    const uVinculo = String(u.professorVinculado || "").trim();
+    const matchRes = matchUsuarioProfessor(
+      { ...u, cargo: isGestaoOuAdmin ? "PROFESSOR" : cargoRaw, nivel: isGestaoOuAdmin ? "PROFESSOR" : cargoRaw },
+      profMatchCandidates
+    );
+    const matchedNorm = matchRes ? normalizeTeacherName(matchRes.professorNome) : "";
+    const matchedProf = matchedNorm ? consolidatedMap.get(matchedNorm) : void 0;
+    if (isGestaoOuAdmin) {
+      const temAulaNaGradeNova = Boolean(matchedProf);
+      if (matchedProf) {
+        matchedTeacherNorms.add(matchedProf.normName);
+        matched.push({
+          id: uId,
+          nome: uNome,
+          email: uEmail,
+          cargoAtual: cargoRaw,
+          cargoSugerido: cargoRaw,
+          professorVinculadoAtual: uVinculo,
+          professorNomeNovo: matchedProf.finalName,
+          origemMatch: matchRes.origem,
+          precisaAtualizarCargo: false,
+          precisaAtualizarVinculo: normalizeTeacherName(uVinculo) !== matchedProf.normName,
+          isGestaoComAula: true
+        });
+      }
+      gestaoAccounts.push({
+        id: uId,
+        nome: uNome,
+        email: uEmail,
+        cargo: cargoRaw,
+        professorVinculado: uVinculo,
+        temAulaNaGradeNova
+      });
+      continue;
+    }
+    if (matchedProf) {
+      matchedTeacherNorms.add(matchedProf.normName);
+      const cargoSugerido = matchedProf.isPaac ? "PROFESSOR_PAAC" : "PROFESSOR";
+      const cargoNormSemPaac = cargoRaw === "PAAC" ? "PROFESSOR_PAAC" : cargoRaw;
+      const precisaAtualizarCargo = cargoNormSemPaac !== cargoSugerido;
+      const precisaAtualizarVinculo = normalizeTeacherName(uVinculo) !== matchedProf.normName;
+      matched.push({
+        id: uId,
+        nome: uNome,
+        email: uEmail,
+        cargoAtual: cargoRaw,
+        cargoSugerido,
+        professorVinculadoAtual: uVinculo,
+        professorNomeNovo: matchedProf.finalName,
+        origemMatch: matchRes.origem,
+        precisaAtualizarCargo,
+        precisaAtualizarVinculo,
+        isGestaoComAula: false
+      });
+    } else {
+      toDelete.push({
+        id: uId,
+        nome: uNome,
+        email: uEmail,
+        cargo: cargoRaw,
+        professorVinculado: uVinculo || "\u2014",
+        motivo: uVinculo ? `V\xEDnculo anterior "${uVinculo}" n\xE3o possui aulas nem atribui\xE7\xF5es na nova grade.` : "Conta docente sem correspond\xEAncia ou atribui\xE7\xE3o na nova grade."
+      });
+    }
+  }
+  const toCreate = [];
+  let unmappedTeachersCount = 0;
+  for (const ct of consolidatedTeachers) {
+    if (looksLikeGenericPlanilhaCode(ct.finalName)) {
+      unmappedTeachersCount += 1;
+    }
+    if (!matchedTeacherNorms.has(ct.normName)) {
+      const cargoSugerido = ct.isPaac ? "PROFESSOR_PAAC" : "PROFESSOR";
+      const isGenericCode = ct.finalName === ct.codigoPlanilha && looksLikeGenericPlanilhaCode(ct.finalName);
+      toCreate.push({
+        codigoPlanilha: ct.codigoPlanilha,
+        professorNome: ct.finalName,
+        disciplina: ct.disciplina,
+        area: ct.areaPei,
+        turno: ct.turnoPei,
+        shift: ct.shift,
+        isPaac: ct.isPaac,
+        isTecnico: ct.isTecnico,
+        totalAulas: ct.totalAulas,
+        cargoSugerido,
+        emailSugerido: `${slugifyEmailLocal(ct.finalName)}@professor.educacao.sp.gov.br`,
+        motivo: isGenericCode ? "C\xF3digo da planilha sem usu\xE1rio correspondente (vincule ao nome real acima ou crie o novo acesso)." : "Docente da nova grade sem conta cadastrada na cole\xE7\xE3o de Usu\xE1rios."
+      });
+    }
+  }
+  toDelete.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  toCreate.sort((a, b) => a.professorNome.localeCompare(b.professorNome, "pt-BR"));
+  matched.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  return {
+    slots: peiSlots,
+    cadastroProfessores,
+    cadastrosBase,
+    indisponibilidadeMatriz,
+    summary: {
+      totalSlots: peiSlots.length,
+      regularAulasSlots,
+      eletivaSlots,
+      formacaoSlots,
+      mealAndTutoriaSlots,
+      totalTurmas: turmasList.length,
+      totalProfessores: cadastroProfessores.length,
+      totalSalas: salasMerged.length,
+      indisponibilidadeSlotsBloqueados,
+      turmasList,
+      existingGradeCount,
+      existingCacheCount
+    },
+    usuariosDiff: {
+      toDelete,
+      toCreate,
+      matched,
+      gestaoAccounts,
+      unmappedTeachersCount
+    }
+  };
+}
+
 // server.ts
 var pdfParse = pdfParseModule.default || pdfParseModule;
+var PDF_STANDARD_FONT_DATA_URL = (() => {
+  const dir = path.join(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts");
+  return fs.existsSync(dir) ? `${dir}${path.sep}` : void 0;
+})();
+async function extractPdfTextFromBuffer(buffer) {
+  const uint8 = new Uint8Array(buffer);
+  const PDFClass = pdfParseModule.PDFParse || pdfParseModule.default?.PDFParse;
+  if (PDFClass) {
+    const parser = new PDFClass({
+      data: uint8,
+      ...PDF_STANDARD_FONT_DATA_URL ? { standardFontDataUrl: PDF_STANDARD_FONT_DATA_URL } : {},
+      useSystemFonts: true
+    });
+    try {
+      await parser.load();
+      const pdfData = await parser.getText();
+      return typeof pdfData === "string" ? pdfData : pdfData?.text || "";
+    } finally {
+      if (typeof parser.destroy === "function") {
+        await parser.destroy().catch(() => {
+        });
+      }
+    }
+  }
+  if (typeof pdfParse === "function") {
+    const pdfData = await pdfParse(buffer);
+    return pdfData?.text || "";
+  }
+  return "";
+}
 var AUTH_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || "clovis-lucca-2026-hmac-auth-secret-shield";
+var sharedGeminiClient = null;
+var sharedGeminiApiKey = "";
+function getGeminiApiKey() {
+  return String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.API_KEY || "").trim();
+}
+var geminiModelCooldownUntil = /* @__PURE__ */ new Map();
+var geminiModelQuotaUntil = /* @__PURE__ */ new Map();
+function isGeminiQuotaError(err) {
+  const status = Number(err?.status || err?.code || 0);
+  const raw = String(err?.message || err || "");
+  const lower = raw.toLowerCase();
+  return status === 429 || raw.includes('"code":429') || raw.includes("RESOURCE_EXHAUSTED") || lower.includes("quota") || lower.includes("rate limit");
+}
+function isGeminiDailyQuotaError(err) {
+  const raw = String(err?.message || err || "");
+  const lower = raw.toLowerCase();
+  return isGeminiQuotaError(err) && (lower.includes("per day") || lower.includes("free_tier_requests") || lower.includes("daily") || /retry in \d+h/i.test(raw));
+}
+function getSharedGeminiClient() {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) return null;
+  if (!sharedGeminiClient || sharedGeminiApiKey !== apiKey) {
+    sharedGeminiApiKey = apiKey;
+    geminiModelCooldownUntil.clear();
+    geminiModelQuotaUntil.clear();
+    sharedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build"
+        }
+      }
+    });
+  }
+  return sharedGeminiClient;
+}
+function isTransientGeminiError(err) {
+  const status = Number(err?.status || err?.code || 0);
+  const raw = String(err?.message || err || "").toLowerCase();
+  return status === 503 || status === 500 || status === 502 || status === 504 || raw.includes('"code":503') || raw.includes("unavailable") || raw.includes("high demand") || raw.includes("overloaded") || raw.includes("try again later") || raw.includes("timeout") || raw.includes("econnreset") || raw.includes("etimedout") || raw.includes("fetch failed");
+}
+function markGeminiModelCooldown(model, durationMs) {
+  geminiModelCooldownUntil.set(model, Date.now() + durationMs);
+}
+function markGeminiModelQuotaExhausted(model, err) {
+  const durationMs = isGeminiDailyQuotaError(err) ? 30 * 60 * 1e3 : 75 * 1e3;
+  geminiModelQuotaUntil.set(model, Date.now() + durationMs);
+  geminiModelCooldownUntil.set(model, Date.now() + durationMs);
+}
+function clearGeminiModelHealth(model) {
+  geminiModelCooldownUntil.delete(model);
+  geminiModelQuotaUntil.delete(model);
+}
+function sortCandidatesByHealth(candidates, options) {
+  const now = Date.now();
+  const skipQuota = options?.skipQuotaExhausted !== false;
+  const naoExauridos = candidates.filter((c) => (geminiModelQuotaUntil.get(c.model) || 0) <= now);
+  const pool = skipQuota && naoExauridos.length > 0 ? naoExauridos : candidates;
+  const saudaveis = pool.filter((c) => (geminiModelCooldownUntil.get(c.model) || 0) <= now);
+  const emCooldown = pool.filter((c) => (geminiModelCooldownUntil.get(c.model) || 0) > now).sort((a, b) => (geminiModelCooldownUntil.get(a.model) || 0) - (geminiModelCooldownUntil.get(b.model) || 0));
+  return [...saudaveis, ...emCooldown];
+}
+function withGeminiTimeout(promise, ms, label) {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timeout de ${Math.round(ms / 1e3)}s no modelo ${label}`)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 var MOCK_FALLBACK_USERS = {
   "diretor@clovis.com": { id: "usr-diretor", nome: "Diretor Escolar", email: "diretor@clovis.com", cargo: "DIRETOR", nivel: "DIRETOR", nivelAcesso: "DIRETOR", acesso_total: true },
   "vice@clovis.com": { id: "usr-vice", nome: "Vice-Diretor Escolar", email: "vice@clovis.com", cargo: "VICE_DIRETOR", nivel: "VICE_DIRETOR", nivelAcesso: "VICE_DIRETOR", acesso_total: true },
@@ -1058,11 +2680,12 @@ var MOCK_FALLBACK_USERS = {
 function normalizarRoleBackend(rawRole) {
   if (!rawRole) return "PROFESSOR";
   const str = String(rawRole).trim().toUpperCase();
+  if (str === "SENIOR_GOE" || str === "S\xCANIOR/GOE" || str === "SENIOR/GOE" || str === "GOE" || str === "S\xCANIOR" || str === "SENIOR" || str.includes("SENIOR") || str.includes("S\xCANIOR") || /\bGOE\b/.test(str) || str === "EXTENDIDO" || str === "ESTENDIDO" || str.includes("EXTENDIDO") || str.includes("ESTENDIDO")) return "SENIOR_GOE";
   if (str === "DIRETOR" || str === "DIRE\xC7\xC3O" || str === "DIRECAO" || str === "ADMIN") return "DIRETOR";
   if (str.includes("VICE") || str === "VICE_DIRETOR" || str === "VICE-DIRETOR") return "VICE_DIRETOR";
   if (str.includes("CGPG") || str.includes("COORDENA") || str.includes("CGPCG")) return "CGPG";
   if (str.includes("SECRETARIA")) return "SECRETARIA";
-  if (str === "PAAC" || str === "PROFESSOR_PAAC" || str.includes("PAAC") && !str.includes("PROFESSOR")) return "PAAC";
+  if (str === "PAAC" || str === "PROFESSOR_PAAC" || str.includes("PAAC")) return "PAAC";
   if (str.includes("PROFESSOR") || str.includes("TUTOR") || str.includes("DOCENTE")) return "PROFESSOR";
   if (str.includes("DIRETOR")) return "DIRETOR";
   return "PROFESSOR";
@@ -1583,6 +3206,79 @@ async function sincronizarSegmentosAlunosPorTurmaNoBanco() {
   }
   return { alunosAtualizados: bulkOps.length, ensinoFundamental, ensinoMedio };
 }
+async function normalizarAnoFrequenciaDiariaNoBanco() {
+  const db = await getDatabase();
+  const col = db.collection("frequencia_diaria");
+  const docs = await col.find({}).toArray();
+  let normalizados = 0;
+  let mesclados = 0;
+  const extrairDataDoc = (d) => {
+    const raw = String(d?.data || d?.dataChamada || "").trim();
+    const mRaw = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (mRaw) return mRaw[1];
+    const idStr = String(d?.id || "").trim();
+    const mId = idStr.match(/(\d{4}-\d{2}-\d{2})/);
+    return mId ? mId[1] : "";
+  };
+  for (const d of docs) {
+    if (d?.encerradoNaVirada === true || d?.arquivadoVirada === true) continue;
+    const dataIso = extrairDataDoc(d);
+    if (!dataIso) continue;
+    const anoReal = dataIso.slice(0, 4);
+    const idAtual = String(d.id || "").trim();
+    const anoAtualDoc = String(d.anoLetivo || "").trim();
+    const idEsperado = `chamada_${dataIso}_${anoReal}`;
+    const precisaCorrigirAno = anoAtualDoc !== anoReal;
+    const precisaCorrigirId = idAtual.startsWith("chamada_") && idAtual !== idEsperado;
+    if (!precisaCorrigirAno && !precisaCorrigirId) continue;
+    const destinoExistente = await col.findOne({
+      id: idEsperado,
+      _id: { $ne: d._id }
+    });
+    if (destinoExistente) {
+      const regAntigo = d.registros && typeof d.registros === "object" ? d.registros : {};
+      const regDestino = destinoExistente.registros && typeof destinoExistente.registros === "object" ? destinoExistente.registros : {};
+      const mergedRegistros = { ...regAntigo, ...regDestino };
+      const turmasSet = /* @__PURE__ */ new Set([
+        ...Array.isArray(d.turmasConcluidas) ? d.turmasConcluidas : [],
+        ...Array.isArray(destinoExistente.turmasConcluidas) ? destinoExistente.turmasConcluidas : []
+      ]);
+      await col.updateOne(
+        { _id: destinoExistente._id },
+        {
+          $set: {
+            data: dataIso,
+            anoLetivo: anoReal,
+            registros: mergedRegistros,
+            turmasConcluidas: Array.from(turmasSet),
+            statusChamada: destinoExistente.statusChamada === "concluida" || d.statusChamada === "concluida" ? "concluida" : destinoExistente.statusChamada || d.statusChamada || "em_andamento"
+          }
+        }
+      );
+      await col.deleteOne({ _id: d._id });
+      mesclados++;
+    } else {
+      await col.updateOne(
+        { _id: d._id },
+        {
+          $set: {
+            id: idEsperado,
+            data: dataIso,
+            anoLetivo: anoReal
+          }
+        }
+      );
+      normalizados++;
+    }
+  }
+  if (normalizados > 0 || mesclados > 0) {
+    invalidateCollectionCache("frequencia_diaria");
+    console.log(
+      `[Normaliza\xE7\xE3o Frequ\xEAncia Di\xE1ria] ${normalizados} chamada(s) corrigida(s) para o ano letivo da data real e ${mesclados} duplicidade(s) mesclada(s).`
+    );
+  }
+  return { normalizados, mesclados };
+}
 function signSessionToken(payload) {
   const data = {
     ...payload,
@@ -1653,8 +3349,8 @@ async function authorizeDbOperation(realUser, op) {
   const role = realUser ? normalizarRoleBackend(realUser.realRole) : "";
   const ADMIN_ONLY_COLLECTIONS = /* @__PURE__ */ new Set(["regras_acesso_rbac", "config_sistema", "configuracoes"]);
   const isSensitiveAdminCol = ADMIN_ONLY_COLLECTIONS.has(realCol) || realCol === "usuarios";
-  const isConfigEscolaPermissionDoc = realCol === "config_escola" && (!op.id || ["regras_acesso_rbac", "permissoes", "rbac", "config_geral"].includes(String(op.id).toLowerCase()));
-  const requiresAuth = op.type === "delete" || Boolean(op.isBulkDelete) || isSensitiveAdminCol || isConfigEscolaPermissionDoc || realCol === "config_escola" || realCol === "atas_escolares" || realCol === "alunos";
+  const isConfigEscolaPermissionDoc = realCol === "config_escola" && (!op.id || ["regras_acesso_rbac", "permissoes", "rbac", "config_geral", "ano_letivo_vigente", "parametros_sistema", "identidade_visual", "colunas_alunos"].includes(String(op.id).toLowerCase()));
+  const requiresAuth = op.type === "delete" || Boolean(op.isBulkDelete) || isSensitiveAdminCol || isConfigEscolaPermissionDoc || realCol === "config_escola" || realCol === "atas_escolares" || realCol === "conselhos_bimestre" || realCol === "professores_anotacoes" || realCol === "alunos";
   if (requiresAuth && !realUser) {
     return {
       allowed: false,
@@ -1680,7 +3376,7 @@ async function authorizeDbOperation(realUser, op) {
     return { allowed: true, status: 200, message: "OK" };
   }
   if (realCol === "config_escola") {
-    if (!["DIRETOR", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(role)) {
+    if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(role)) {
       return {
         allowed: false,
         status: 403,
@@ -1713,7 +3409,7 @@ async function authorizeDbOperation(realUser, op) {
         };
       }
       const incomingData = op.data || {};
-      const attemptedRoleChange = incomingData.cargo && normalizarRoleBackend(incomingData.cargo) !== role || incomingData.nivel && normalizarRoleBackend(incomingData.nivel) !== role || incomingData.nivelAcesso && normalizarRoleBackend(incomingData.nivelAcesso) !== role || incomingData.acesso_total === true && role !== "DIRETOR" && role !== "VICE_DIRETOR";
+      const attemptedRoleChange = incomingData.cargo && normalizarRoleBackend(incomingData.cargo) !== role || incomingData.nivel && normalizarRoleBackend(incomingData.nivel) !== role || incomingData.nivelAcesso && normalizarRoleBackend(incomingData.nivelAcesso) !== role || incomingData.acesso_total === true && role !== "DIRETOR" && role !== "SENIOR_GOE" && role !== "VICE_DIRETOR";
       if (attemptedRoleChange) {
         return {
           allowed: false,
@@ -1725,33 +3421,151 @@ async function authorizeDbOperation(realUser, op) {
     return { allowed: true, status: 200, message: "OK" };
   }
   if (realCol === "atas_escolares") {
-    if (!["DIRETOR", "VICE_DIRETOR", "CGPG"].includes(role)) {
+    if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(role)) {
       return {
         allowed: false,
         status: 403,
-        message: `Acesso negado: O Gerador de Atas \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG (perfil real: ${role}).`
+        message: `Acesso negado: O Gerador de Atas \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG, PAAC e GOE (perfil real: ${role}).`
       };
+    }
+  }
+  if (realCol === "conselhos_bimestre") {
+    if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(role)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Acesso negado: O M\xF3dulo Especial de Conselho de Bimestre \xE9 restrito \xE0 Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG (perfil real: ${role}).`
+      };
+    }
+  }
+  if (realCol === "professores_anotacoes") {
+    if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"].includes(role)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Acesso negado: Apenas Gest\xE3o, CGPG, PAAC e Secretaria podem registrar ou gerenciar anota\xE7\xF5es no m\xF3dulo Professores (perfil real: ${role}).`
+      };
+    }
+  }
+  if ((realCol === "ocorrencias" || realCol === "registros") && (op.type === "update" || op.type === "set")) {
+    if (!realUser) {
+      return {
+        allowed: false,
+        status: 401,
+        message: "Autentica\xE7\xE3o obrigat\xF3ria no servidor para editar registros. Fa\xE7a login novamente."
+      };
+    }
+    const isGestaoOuSecretaria = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(role);
+    if (!isGestaoOuSecretaria) {
+      const isPedagogicoOuTutoriaServidor = (obj) => {
+        if (!obj || typeof obj !== "object") return false;
+        const origemUpper = String(obj.origem || "").toUpperCase().trim();
+        if (origemUpper === "BUSCA_ATIVA" || origemUpper === "ATA_ESCOLAR") return false;
+        if (obj.isDispensa === true || obj.isAtraso === true || obj.registradoConviva === true || obj.registrado_conviva === true || obj.isConviva === true) {
+          return false;
+        }
+        const textoTipo = `${obj.tipo || ""} ${obj.categoria || ""} ${obj.subtipo || ""}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
+        if (!textoTipo && obj.isTutoria !== true) return false;
+        const termosBloqueados = [
+          "DISCIPLINAR",
+          "ATRASO",
+          "DISPENSA",
+          "AFASTAMENTO",
+          "SAIDA ANTECIPADA",
+          "BUSCA ATIVA",
+          "CONSELHO TUTELAR",
+          "MINISTERIO PUBLICO",
+          "REGISTRO NA SED",
+          "CONVIVA",
+          "WHATSAPP",
+          "LIGACAO",
+          "OFICIO",
+          "EMISSAO DE DOCUMENTO"
+        ];
+        if (termosBloqueados.some((t) => textoTipo.includes(t))) return false;
+        return obj.isTutoria === true || textoTipo.includes("TUTORIA") || textoTipo.includes("ACOLHIMENTO") || textoTipo.includes("PEDAGOGIC");
+      };
+      const incoming = op.data && typeof op.data === "object" ? op.data : {};
+      const tentouCamposRestritos = incoming.isDispensa === true || incoming.isAtraso === true || incoming.registradoConviva === true || incoming.registrado_conviva === true || Boolean(String(incoming.codigoConviva || incoming.protocoloConviva || "").trim());
+      if (tentouCamposRestritos) {
+        return {
+          allowed: false,
+          status: 403,
+          message: "Acesso negado: Professores n\xE3o podem alterar campos de Dispensa, Atraso ou CONVIVA."
+        };
+      }
+      if (incoming.tipo || incoming.categoria) {
+        if (!isPedagogicoOuTutoriaServidor(incoming)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: "Acesso negado: Professores podem editar apenas registros de Quest\xE3o Pedag\xF3gica ou Tutoria e Acolhimento."
+          };
+        }
+      }
+      if (op.id) {
+        const existingDoc = await getDocFresh(realCol, op.id);
+        if (existingDoc && !isPedagogicoOuTutoriaServidor(existingDoc)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: "Acesso negado: Este registro n\xE3o pertence \xE0s categorias Pedag\xF3gica ou Tutoria e n\xE3o pode ser editado pelo perfil docente."
+          };
+        }
+      }
     }
   }
   if (op.type === "delete") {
     if (realCol === "alunos") {
-      if (!["DIRETOR", "VICE_DIRETOR", "SECRETARIA"].includes(role)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "SECRETARIA"].includes(role)) {
         return {
           allowed: false,
           status: 403,
           message: `Acesso negado: Perfil real "${role}" n\xE3o tem permiss\xE3o para excluir estudantes.`
         };
       }
-    } else if (["ocorrencias", "busca_ativa", "registros", "atas_escolares", "notificacoes_tutor"].includes(realCol)) {
-      if (!["DIRETOR", "VICE_DIRETOR", "CGPG"].includes(role)) {
+    } else if (realCol === "atas_escolares") {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(role)) {
+        if (role === "PAAC") {
+          const existingAta = op.id ? await getDocFresh("atas_escolares", op.id) : null;
+          const autorEmail = String(existingAta?.autorEmail || "").trim().toLowerCase();
+          if (!existingAta || !autorEmail || autorEmail !== realUser.email) {
+            return {
+              allowed: false,
+              status: 403,
+              message: `Acesso negado: PAAC pode excluir apenas atas registradas por si mesmo.`
+            };
+          }
+        } else {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Perfil real "${role}" n\xE3o tem permiss\xE3o para excluir atas.`
+          };
+        }
+      }
+    } else if (["ocorrencias", "busca_ativa", "registros", "notificacoes_tutor"].includes(realCol)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(role)) {
         return {
           allowed: false,
           status: 403,
-          message: `Acesso negado: Perfil real "${role}" n\xE3o tem permiss\xE3o para excluir ocorr\xEAncias, atas ou registros de busca ativa.`
+          message: `Acesso negado: Perfil real "${role}" n\xE3o tem permiss\xE3o para excluir ocorr\xEAncias ou registros de busca ativa.`
         };
       }
+    } else if (realCol === "professores_anotacoes") {
+      if (!["DIRETOR", "SENIOR_GOE"].includes(role)) {
+        const existingAnot = op.id ? await getDocFresh("professores_anotacoes", op.id) : null;
+        const autorEmail = String(existingAnot?.autorEmail || "").trim().toLowerCase();
+        if (!existingAnot || !autorEmail || autorEmail !== realUser.email) {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Apenas a Dire\xE7\xE3o ou o pr\xF3prio autor pode excluir esta anota\xE7\xE3o do m\xF3dulo Professores.`
+          };
+        }
+      }
     } else {
-      if (!["DIRETOR", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(role)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(role)) {
         return {
           allowed: false,
           status: 403,
@@ -1915,7 +3729,63 @@ async function startServer() {
       delete queryParams._order;
     }
     try {
+      const realColGet = resolveCollectionName(collection);
+      if (realColGet === "conselhos_bimestre") {
+        const realUserGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(realUserGet.realRole)) {
+          return res.status(403).json({
+            error: "Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG podem consultar dados do Conselho de Bimestre Especial."
+          });
+        }
+      }
+      if (realColGet === "atas_escolares") {
+        const realUserGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(realUserGet.realRole)) {
+          return res.status(403).json({
+            error: "Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG, PAAC e GOE podem consultar atas escolares."
+          });
+        }
+      }
+      const ROLES_MODULO_PROFESSORES = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"];
+      const podeVerAnotacaoProfessorServer = (realRole, item) => {
+        if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realRole)) {
+          return true;
+        }
+        const nivelPorCargo = {
+          DIRETOR: 1,
+          SENIOR_GOE: 1,
+          VICE_DIRETOR: 2,
+          CGPG: 3,
+          PAAC: 4,
+          SECRETARIA: 5
+        };
+        const cargoNorm = normalizarRoleBackend(item?.autorCargo);
+        const nivelRaw = Number(item?.autorNivel);
+        const nivelItem = Number.isFinite(nivelRaw) && nivelRaw > 0 ? nivelRaw : nivelPorCargo[cargoNorm] ?? 999;
+        if (realRole === "SECRETARIA") {
+          return nivelItem === 5 || cargoNorm === "SECRETARIA" || String(item?.autorCargo || "").toUpperCase().includes("SECRETAR");
+        }
+        const viewerNivel = nivelPorCargo[realRole] ?? 999;
+        return nivelItem >= viewerNivel;
+      };
+      let realUserProfessoresGet = null;
+      if (realColGet === "professores_anotacoes") {
+        realUserProfessoresGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserProfessoresGet) {
+          return res.status(401).json({
+            error: "Autentica\xE7\xE3o obrigat\xF3ria para consultar anota\xE7\xF5es do m\xF3dulo Professores."
+          });
+        }
+        if (!ROLES_MODULO_PROFESSORES.includes(realUserProfessoresGet.realRole)) {
+          return res.status(403).json({
+            error: `Acesso restrito: o perfil "${realUserProfessoresGet.realRole}" n\xE3o possui permiss\xE3o no m\xF3dulo Professores.`
+          });
+        }
+      }
       let docs = await getDocs(collection, queryParams, { limit, sort });
+      if (realColGet === "professores_anotacoes" && realUserProfessoresGet) {
+        docs = docs.filter((d) => podeVerAnotacaoProfessorServer(realUserProfessoresGet.realRole, d));
+      }
       if (["mural_recados", "mural_recados_memoria", "mural"].includes(collection)) {
         const limpos = [];
         for (const d of docs) {
@@ -1964,12 +3834,383 @@ async function startServer() {
       });
     }
   });
+  let coldFocoOcorrenciasCache = null;
+  let coldFocoAlunosCache = null;
+  app.get("/api/home/bootstrap", async (req, res) => {
+    const tStart = Date.now();
+    const rawMode = String(req.query.mode || "foco").toLowerCase().trim();
+    const mode = rawMode === "analitico" || rawMode === "completo" ? "analitico" : "foco";
+    const anoParam = parseInt(String(req.query.ano || (/* @__PURE__ */ new Date()).getFullYear()), 10) || (/* @__PURE__ */ new Date()).getFullYear();
+    const ehDoAno = (item) => {
+      if (!item || typeof item !== "object") return true;
+      const anoCampo = Number(item.anoLetivo || item.ano_letivo || item.ano || 0);
+      if (anoCampo >= 2020 && anoCampo <= 2035) return anoCampo === anoParam;
+      const dRaw = String(item.data || item.dataChamada || item.dataEvento || item.criadoEm || item.data_criacao || "").trim();
+      const matchIso = dRaw.match(/^(\d{4})-/);
+      if (matchIso) return Number(matchIso[1]) === anoParam;
+      const matchBr = dRaw.match(/\/(\d{4})$/);
+      if (matchBr) return Number(matchBr[1]) === anoParam;
+      return true;
+    };
+    const parsePct = (v) => {
+      if (v === null || v === void 0 || v === "") return null;
+      if (typeof v === "number" && !isNaN(v)) return v;
+      const s = String(v).replace("%", "").replace(",", ".").trim();
+      const n = parseFloat(s);
+      return isNaN(n) ? null : n;
+    };
+    const projetarAlunoLeve = (a) => {
+      const fn = a.fechamento_notas || a.fechamentos || a.notas;
+      let fechamentoFreq = null;
+      let mapaoPendente = null;
+      if (fn && typeof fn === "object") {
+        for (const bim of ["4B", "3B", "2B", "1B"]) {
+          const bf = parsePct(fn[bim]?.frequencia);
+          if (bf !== null) {
+            fechamentoFreq = bf;
+            break;
+          }
+        }
+        const tem1B = !!(fn["1B"] && fn["1B"].disciplinas && Object.keys(fn["1B"].disciplinas).length > 0);
+        const tem2B = !!(fn["2B"] && fn["2B"].disciplinas && Object.keys(fn["2B"].disciplinas).length > 0);
+        const tem3B = !!(fn["3B"] && fn["3B"].disciplinas && Object.keys(fn["3B"].disciplinas).length > 0);
+        mapaoPendente = !tem1B || !tem2B || !tem3B;
+      }
+      return {
+        id: a.id || a.ra,
+        ra: String(a.ra || a.id || ""),
+        nome: a.nome || "",
+        turma: a.turma || "",
+        segmento: a.segmento || "",
+        status: a.status,
+        situacao: a.situacao,
+        ativo: a.ativo,
+        tutor: a.tutor,
+        tutorNome: a.tutorNome,
+        nomeTutor: a.nomeTutor,
+        tutor_2026: a.tutor_2026,
+        presenca_anual: a.presenca_anual,
+        presenca: a.presenca,
+        frequencia: a.frequencia,
+        freq_sed: a.freq_sed,
+        sed_frequencia: a.sed_frequencia,
+        frequenciaAnual: a.frequenciaAnual,
+        frequencia_atual: a.frequencia_atual,
+        faltasConsecutivas: a.faltasConsecutivas,
+        dias_seguidos_faltando: a.dias_seguidos_faltando,
+        faltas_consecutivas: a.faltas_consecutivas,
+        ultima_auditoria_sed: a.ultima_auditoria_sed,
+        data_auditoria_sed: a.data_auditoria_sed,
+        dataAuditoriaFreq: a.dataAuditoriaFreq,
+        dataAtualizacaoFreq: a.dataAtualizacaoFreq,
+        atualizado_em: a.atualizado_em,
+        updatedAt: a.updatedAt,
+        recomposicao: a.recomposicao,
+        aee: a.aee,
+        _fechamentoFreq: fechamentoFreq,
+        _mapaoPendente: mapaoPendente,
+        _isResumo: true
+      };
+    };
+    const projetarOcorrenciaLeve = (o) => ({
+      id: o.id,
+      ra: o.ra,
+      nomeAluno: o.nomeAluno || o.alunoNome || o.aluno,
+      turma: o.turma || o.alunoTurma,
+      tipo: o.tipo,
+      categoria: o.categoria,
+      origem: o.origem,
+      descricao: typeof o.descricao === "string" && o.descricao.length > 420 ? o.descricao.slice(0, 420) + "\u2026" : o.descricao,
+      observacao: typeof o.observacao === "string" && o.observacao.length > 260 ? o.observacao.slice(0, 260) + "\u2026" : o.observacao,
+      data: o.data,
+      criadoEm: o.criadoEm,
+      horarioAtraso: o.horarioAtraso,
+      motivo: o.motivo,
+      justificado: o.justificado,
+      isAtraso: o.isAtraso,
+      isDispensa: o.isDispensa,
+      autor: o.autor || o.autor_nome,
+      autor_nome: o.autor_nome,
+      autor_cargo: o.autor_cargo,
+      notificarDirecao: o.notificarDirecao,
+      notificar_direcao: o.notificar_direcao,
+      notificarGestao: o.notificarGestao,
+      notificacaoAtendida: o.notificacaoAtendida,
+      atendida: o.atendida,
+      resolvida: o.resolvida,
+      anoLetivo: o.anoLetivo
+    });
+    const projetarRecadoLeve = (r) => ({
+      ...r,
+      cientes: Array.isArray(r.cientes) ? r.cientes.map((c) => typeof c === "string" ? { nome: c } : { nome: c?.nome || "", email: c?.email || "", cargo: c?.cargo || "", data: c?.data || c?.dataCiencia || "" }) : []
+    });
+    const projetarHorarioLeve = (h) => ({
+      id: h.id,
+      dia: h.dia,
+      periodoId: h.periodoId,
+      turma: h.turma,
+      disciplina: h.disciplina,
+      professor: h.professor,
+      sala: h.sala,
+      turno: h.turno,
+      tipo: h.tipo,
+      ativo: h.ativo
+    });
+    try {
+      const agora = /* @__PURE__ */ new Date();
+      const inicioMesIso = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}-01`;
+      const carregarOcorrenciasParaModo = async () => {
+        if (mode === "analitico" || isCollectionCached("ocorrencias")) {
+          const todas = await getDocs("ocorrencias");
+          const doAno = todas.filter(ehDoAno);
+          doAno.sort((a, b) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime());
+          if (mode === "analitico") {
+            return { list: doAno.map(projetarOcorrenciaLeve), total: doAno.length, parcial: false };
+          }
+          const seen = /* @__PURE__ */ new Set();
+          const focoList = [];
+          const addItem = (o) => {
+            const k = String(o.id || "");
+            if (k && seen.has(k)) return;
+            if (k) seen.add(k);
+            focoList.push(projetarOcorrenciaLeve(o));
+          };
+          for (const o of doAno) {
+            const isNotif = (o.notificarDirecao === true || o.notificar_direcao === true || o.notificarGestao === true) && !(o.notificacaoAtendida === true || o.atendida === true || o.resolvida === true);
+            const dataStr = String(o.data || o.criadoEm || "").slice(0, 10);
+            const isAtrasoMes = dataStr >= inicioMesIso && (o.isAtraso === true || String(o.tipo || "").toUpperCase().includes("ATRASO") || String(o.categoria || "").toUpperCase().includes("ATRASO"));
+            if (isNotif || isAtrasoMes) addItem(o);
+          }
+          for (const o of doAno.slice(0, 40)) {
+            addItem(o);
+          }
+          return { list: focoList, total: doAno.length, parcial: true };
+        }
+        if (coldFocoOcorrenciasCache && Date.now() - coldFocoOcorrenciasCache.ts < 6e4) {
+          return { list: coldFocoOcorrenciasCache.list, total: coldFocoOcorrenciasCache.total, parcial: true };
+        }
+        const db = await getDatabase();
+        const ocProjection = {
+          id: 1,
+          ra: 1,
+          nomeAluno: 1,
+          alunoNome: 1,
+          aluno: 1,
+          turma: 1,
+          alunoTurma: 1,
+          tipo: 1,
+          categoria: 1,
+          origem: 1,
+          descricao: 1,
+          observacao: 1,
+          data: 1,
+          criadoEm: 1,
+          horarioAtraso: 1,
+          motivo: 1,
+          justificado: 1,
+          isAtraso: 1,
+          isDispensa: 1,
+          autor: 1,
+          autor_nome: 1,
+          autor_cargo: 1,
+          notificarDirecao: 1,
+          notificar_direcao: 1,
+          notificarGestao: 1,
+          notificacaoAtendida: 1,
+          atendida: 1,
+          resolvida: 1,
+          anoLetivo: 1
+        };
+        const recentesRaw = await db.collection("ocorrencias").find({}, { projection: ocProjection }).sort({ _id: -1 }).limit(200).toArray();
+        const formatted = recentesRaw.map((rawDoc) => formatMongoDoc(rawDoc)).filter((fmt) => Boolean(fmt && ehDoAno(fmt)));
+        formatted.sort((a, b) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime());
+        const projectedList = formatted.map(projetarOcorrenciaLeve);
+        coldFocoOcorrenciasCache = { list: projectedList, total: projectedList.length, ts: Date.now() };
+        return { list: projectedList, total: projectedList.length, parcial: true };
+      };
+      const carregarAlunosParaModo = async () => {
+        if (mode === "analitico" || isCollectionCached("alunos")) {
+          const todos = await getDocs("alunos");
+          return todos.map(projetarAlunoLeve);
+        }
+        if (coldFocoAlunosCache && Date.now() - coldFocoAlunosCache.ts < 6e4) {
+          return coldFocoAlunosCache.list;
+        }
+        const db = await getDatabase();
+        const rawDocs = await db.collection("alunos").find({}, {
+          projection: {
+            id: 1,
+            ra: 1,
+            nome: 1,
+            turma: 1,
+            segmento: 1,
+            status: 1,
+            situacao: 1,
+            ativo: 1,
+            tutor: 1,
+            tutorNome: 1,
+            nomeTutor: 1,
+            tutor_2026: 1,
+            presenca_anual: 1,
+            presenca: 1,
+            frequencia: 1,
+            freq_sed: 1,
+            sed_frequencia: 1,
+            frequenciaAnual: 1,
+            frequencia_atual: 1,
+            faltasConsecutivas: 1,
+            dias_seguidos_faltando: 1,
+            faltas_consecutivas: 1,
+            ultima_auditoria_sed: 1,
+            data_auditoria_sed: 1,
+            dataAuditoriaFreq: 1,
+            dataAtualizacaoFreq: 1,
+            atualizado_em: 1,
+            updatedAt: 1,
+            recomposicao: 1,
+            aee: 1
+          },
+          batchSize: 1e3
+        }).toArray();
+        const projected = rawDocs.map((d) => formatMongoDoc(d)).filter(Boolean).map(projetarAlunoLeve);
+        coldFocoAlunosCache = { list: projected, ts: Date.now() };
+        return projected;
+      };
+      const [
+        usuariosRaw,
+        recadosRaw,
+        tarefasRaw,
+        eventosRaw,
+        horariosRaw,
+        substituicoesRaw,
+        frequenciaDiariaRaw,
+        notificacoesTutorRaw,
+        alunosResumo,
+        ocorrenciasPack
+      ] = await Promise.all([
+        getDocs("usuarios").catch(() => []),
+        getDocs("mural_recados").catch(() => []),
+        getDocs("rotina_equipe").catch(() => []),
+        getDocs("eventos").catch(() => []),
+        getDocs("horarios").catch(() => []),
+        getDocs("substituicoes_diarias").catch(() => []),
+        getDocs("frequencia_diaria").catch(() => []),
+        getDocs("notificacoes_tutor").catch(() => []),
+        carregarAlunosParaModo().catch(() => []),
+        carregarOcorrenciasParaModo().catch(() => ({ list: [], total: 0, parcial: true }))
+      ]);
+      const recadosFiltrados = recadosRaw.filter((r) => ehDoAno(r) && !isBoasVindasRecado(r) && r.tipo !== "ALERTA_PEDAGOGICO" && !(r.titulo && String(r.titulo).startsWith("ALERTA PEDAG\xD3GICO:"))).filter((r) => mode === "analitico" ? true : !r.arquivado).sort((a, b) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime()).map(projetarRecadoLeve);
+      const tarefasFiltradas = tarefasRaw.filter(ehDoAno);
+      const eventosFiltrados = eventosRaw.filter(ehDoAno).sort((a, b) => new Date(a.data || 0).getTime() - new Date(b.data || 0).getTime());
+      const substituicoesFiltradas = substituicoesRaw.filter(ehDoAno);
+      const frequenciaFiltrada = frequenciaDiariaRaw.filter(ehDoAno);
+      const notificacoesFiltradas = notificacoesTutorRaw.filter(ehDoAno).sort((a, b) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime());
+      res.json({
+        mode,
+        ano: anoParam,
+        usuarios: usuariosRaw,
+        recados: recadosFiltrados,
+        tarefas: tarefasFiltradas,
+        eventos: eventosFiltrados,
+        horarios: horariosRaw.map(projetarHorarioLeve),
+        substituicoes: substituicoesFiltradas,
+        frequenciaDiaria: frequenciaFiltrada,
+        notificacoesTutor: notificacoesFiltradas,
+        alunos: alunosResumo,
+        ocorrencias: ocorrenciasPack.list,
+        meta: {
+          mode,
+          ano: anoParam,
+          totalAlunos: alunosResumo.length,
+          totalOcorrencias: ocorrenciasPack.total,
+          ocorrenciasParciais: ocorrenciasPack.parcial,
+          elapsedMs: Date.now() - tStart,
+          geradoEm: (/* @__PURE__ */ new Date()).toISOString()
+        }
+      });
+    } catch (err) {
+      console.error("[API Home Bootstrap] Erro ao montar pacote inicial:", err?.message || err);
+      res.status(500).json({
+        error: "Erro ao carregar pacote inicial do banco de dados.",
+        details: err?.message || String(err)
+      });
+    }
+  });
   app.get("/api/db/:collection/:id", async (req, res) => {
     const { collection, id } = req.params;
     try {
-      const doc = await getDoc(collection, id);
+      const isFreqDiaria = resolveCollectionName(collection) === "frequencia_diaria";
+      const wantFresh = isFreqDiaria || String(req.query?.fresh || "") === "1";
+      let doc = wantFresh ? await getDocFresh(collection, id) : await getDoc(collection, id);
+      if (!doc && isFreqDiaria) {
+        const matchData = String(id || "").match(/(\d{4}-\d{2}-\d{2})/);
+        if (matchData) {
+          const dataAlvo = matchData[1];
+          const todosFreq = await getDocs("frequencia_diaria");
+          const candidatos = todosFreq.filter((item) => {
+            if (!item || item.encerradoNaVirada === true || item.arquivadoVirada === true) return false;
+            const dIso = String(item.data || item.dataChamada || "").slice(0, 10);
+            return dIso === dataAlvo || String(item.id || "").includes(dataAlvo);
+          }).sort((a, b) => String(a.atualizadoEm || "").localeCompare(String(b.atualizadoEm || "")));
+          if (candidatos.length === 1) {
+            doc = candidatos[0];
+          } else if (candidatos.length > 1) {
+            const ultimo = candidatos[candidatos.length - 1];
+            const mergedRegistros = {};
+            const turmasConcluidasSet = /* @__PURE__ */ new Set();
+            candidatos.forEach((c) => {
+              if (c.registros && typeof c.registros === "object") {
+                Object.assign(mergedRegistros, c.registros);
+              }
+              if (Array.isArray(c.turmasConcluidas)) {
+                c.turmasConcluidas.forEach((t) => turmasConcluidasSet.add(t));
+              }
+            });
+            doc = {
+              ...ultimo,
+              id: String(id),
+              data: dataAlvo,
+              anoLetivo: dataAlvo.slice(0, 4),
+              registros: mergedRegistros,
+              turmasConcluidas: Array.from(turmasConcluidasSet)
+            };
+          }
+        }
+      }
       if (!doc) {
         return res.status(404).json({ error: "Documento n\xE3o encontrado" });
+      }
+      if (resolveCollectionName(collection) === "professores_anotacoes") {
+        const realUserDocGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserDocGet) {
+          return res.status(401).json({
+            error: "Autentica\xE7\xE3o obrigat\xF3ria para consultar anota\xE7\xF5es do m\xF3dulo Professores."
+          });
+        }
+        if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"].includes(realUserDocGet.realRole)) {
+          return res.status(403).json({
+            error: `Acesso restrito: o perfil "${realUserDocGet.realRole}" n\xE3o possui permiss\xE3o no m\xF3dulo Professores.`
+          });
+        }
+        if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realUserDocGet.realRole)) {
+          const nivelPorCargo = {
+            DIRETOR: 1,
+            SENIOR_GOE: 1,
+            VICE_DIRETOR: 2,
+            CGPG: 3,
+            PAAC: 4,
+            SECRETARIA: 5
+          };
+          const cargoNorm = normalizarRoleBackend(doc?.autorCargo);
+          const nivelRaw = Number(doc?.autorNivel);
+          const nivelItem = Number.isFinite(nivelRaw) && nivelRaw > 0 ? nivelRaw : nivelPorCargo[cargoNorm] ?? 999;
+          const permitido = realUserDocGet.realRole === "SECRETARIA" ? nivelItem === 5 || cargoNorm === "SECRETARIA" || String(doc?.autorCargo || "").toUpperCase().includes("SECRETAR") : nivelItem >= (nivelPorCargo[realUserDocGet.realRole] ?? 999);
+          if (!permitido) {
+            return res.status(403).json({
+              error: "Acesso negado: esta anota\xE7\xE3o est\xE1 acima do seu n\xEDvel de visibilidade no m\xF3dulo Professores."
+            });
+          }
+        }
       }
       if (["mural_recados", "mural_recados_memoria", "mural"].includes(collection) && isBoasVindasRecado(doc)) {
         deleteDoc(collection, id).catch(() => {
@@ -2029,6 +4270,102 @@ async function startServer() {
       const dadosLimpos = normalizarPayloadAtrasoDb(collection, { ...req.body });
       delete dadosLimpos.id;
       delete dadosLimpos._id;
+      if (resolveCollectionName(collection) === "frequencia_diaria") {
+        const idDateMatch = String(id || "").match(/(\d{4}-\d{2}-\d{2})/);
+        const bodyDate = typeof dadosLimpos.data === "string" && /^\d{4}-\d{2}-\d{2}/.test(dadosLimpos.data) ? dadosLimpos.data.slice(0, 10) : "";
+        const targetDate = idDateMatch?.[1] || bodyDate;
+        if (idDateMatch?.[1] && bodyDate && idDateMatch[1] !== bodyDate) {
+          return res.status(400).json({
+            error: `Conflito de data detectado: documento ${idDateMatch[1]} n\xE3o aceita registros de ${bodyDate}.`
+          });
+        }
+        const existingDoc = await getDocFresh("frequencia_diaria", id);
+        const existingRegistros = existingDoc?.registros && typeof existingDoc.registros === "object" ? existingDoc.registros : {};
+        const mergedRegistros = { ...existingRegistros };
+        const isSafeRaKey = (k) => Boolean(k) && !k.startsWith("$") && !k.includes(".") && k !== "__proto__" && k !== "constructor" && k !== "prototype";
+        const targetDateFloorMs = targetDate ? Date.parse(`${targetDate}T00:00:00.000Z`) : NaN;
+        const isCrossDateStaleEntry = (entry) => {
+          if (!entry || typeof entry !== "object") return true;
+          if (targetDate && entry.dataReferencia) {
+            const refIso = String(entry.dataReferencia).slice(0, 10);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(refIso) && refIso !== targetDate) {
+              return true;
+            }
+          }
+          if (targetDate && Number.isFinite(targetDateFloorMs) && entry.atualizadoEm) {
+            const entryMs = Date.parse(String(entry.atualizadoEm));
+            if (Number.isFinite(entryMs) && entryMs < targetDateFloorMs) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const isDeltaMode = dadosLimpos.mergeMode === "delta" && dadosLimpos.registrosDelta && typeof dadosLimpos.registrosDelta === "object" && !Array.isArray(dadosLimpos.registrosDelta);
+        const incomingSource = isDeltaMode ? dadosLimpos.registrosDelta : dadosLimpos.registros && typeof dadosLimpos.registros === "object" && !Array.isArray(dadosLimpos.registros) ? dadosLimpos.registros : {};
+        let appliedCount = 0;
+        let rejectedCrossDateCount = 0;
+        for (const [raKey, rawEntry] of Object.entries(incomingSource)) {
+          if (!isSafeRaKey(raKey) || !rawEntry || typeof rawEntry !== "object") continue;
+          const prev = mergedRegistros[raKey];
+          if (isCrossDateStaleEntry(rawEntry)) {
+            if (!prev || prev.atualizadoEm !== rawEntry.atualizadoEm) {
+              rejectedCrossDateCount++;
+            }
+            continue;
+          }
+          const cleanEntry = { ...rawEntry };
+          delete cleanEntry.id;
+          delete cleanEntry._id;
+          if (targetDate) cleanEntry.dataReferencia = targetDate;
+          if (!prev) {
+            mergedRegistros[raKey] = cleanEntry;
+            appliedCount++;
+          } else {
+            const prevTs = String(prev.atualizadoEm || "");
+            const nextTs = String(cleanEntry.atualizadoEm || "");
+            const shouldReplace = !prevTs || nextTs >= prevTs || cleanEntry.manualOverride === true && prev.manualOverride !== true;
+            if (shouldReplace) {
+              mergedRegistros[raKey] = cleanEntry;
+              appliedCount++;
+            }
+          }
+        }
+        delete dadosLimpos.registrosDelta;
+        delete dadosLimpos.mergeMode;
+        if (!existingDoc && Object.keys(mergedRegistros).length === 0) {
+          return res.json({
+            success: true,
+            id,
+            ignored: true,
+            appliedCount: 0,
+            rejectedCrossDateCount,
+            doc: null
+          });
+        }
+        const turmasConcluidasMerged = Array.from(
+          /* @__PURE__ */ new Set([
+            ...Array.isArray(existingDoc?.turmasConcluidas) ? existingDoc.turmasConcluidas : [],
+            ...Array.isArray(dadosLimpos.turmasConcluidas) ? dadosLimpos.turmasConcluidas : []
+          ])
+        );
+        const agoraIso = (/* @__PURE__ */ new Date()).toISOString();
+        const payloadFinal = {
+          ...dadosLimpos,
+          ...targetDate ? { data: targetDate, anoLetivo: dadosLimpos.anoLetivo || targetDate.slice(0, 4) } : {},
+          registros: mergedRegistros,
+          turmasConcluidas: turmasConcluidasMerged,
+          statusChamada: existingDoc?.statusChamada === "concluida" || dadosLimpos.statusChamada === "concluida" ? "concluida" : dadosLimpos.statusChamada || existingDoc?.statusChamada || "em_andamento",
+          atualizadoEm: agoraIso
+        };
+        await setDoc(collection, id, payloadFinal, { merge: true });
+        return res.json({
+          success: true,
+          id,
+          appliedCount,
+          rejectedCrossDateCount,
+          doc: { ...existingDoc || {}, ...payloadFinal, id }
+        });
+      }
       await setDoc(collection, id, dadosLimpos, { merge: true });
       res.json({ success: true, id });
     } catch (err) {
@@ -2094,8 +4431,7 @@ async function startServer() {
       if (fileBase64) {
         const cleanBase64 = String(fileBase64).replace(/^data:application\/pdf;base64,/, "");
         const buffer = Buffer.from(cleanBase64, "base64");
-        const pdfData = await pdfParse(buffer);
-        extractedText = pdfData.text || "";
+        extractedText = await extractPdfTextFromBuffer(buffer);
       } else if (textParam) {
         extractedText = String(textParam);
       } else {
@@ -2105,10 +4441,9 @@ async function startServer() {
         return res.status(400).json({ error: "N\xE3o foi poss\xEDvel extrair texto leg\xEDvel do arquivo PDF enviado." });
       }
       let parsedData = parseBoletimSEDText(extractedText);
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      if (apiKey && (!parsedData.sucesso || parsedData.totalDisciplinas === 0)) {
+      const ai = getSharedGeminiClient();
+      if (ai && (!parsedData.sucesso || parsedData.totalDisciplinas === 0)) {
         try {
-          const ai = new GoogleGenAI({ apiKey });
           const prompt = `Analise este Boletim Escolar oficial da SED (Secretaria da Educa\xE7\xE3o do Estado de S\xE3o Paulo) e extraia um JSON estruturado com os dados cadastrais do aluno e o quadro completo de notas e faltas dos 4 bimestres (1B, 2B, 3B, 4B).
 Rigorosamente retorne APENAS um JSON v\xE1lido no formato:
 {
@@ -2157,7 +4492,7 @@ Rigorosamente retorne APENAS um JSON v\xE1lido no formato:
           if (fileBase64) {
             const cleanBase64 = String(fileBase64).replace(/^data:application\/pdf;base64,/, "");
             aiResponse = await ai.models.generateContent({
-              model: "gemini-3.8-flash",
+              model: "gemini-4-hydrogen",
               contents: [
                 {
                   role: "user",
@@ -2173,7 +4508,7 @@ Rigorosamente retorne APENAS um JSON v\xE1lido no formato:
             });
           } else {
             aiResponse = await ai.models.generateContent({
-              model: "gemini-3.8-flash",
+              model: "gemini-4-hydrogen",
               contents: [
                 {
                   role: "user",
@@ -2240,20 +4575,7 @@ ${extractedText}` }
       } catch (dbErr) {
         console.warn("[API Frequ\xEAncia SED] Banco de dados inacess\xEDvel para pareamento:", dbErr);
       }
-      const extractTextFromBuffer = async (buffer) => {
-        const uint8 = new Uint8Array(buffer);
-        const PDFClass = pdfParseModule.PDFParse || pdfParseModule.default?.PDFParse;
-        if (PDFClass) {
-          const parser = new PDFClass(uint8);
-          await parser.load();
-          const pdfData = await parser.getText();
-          return typeof pdfData === "string" ? pdfData : pdfData.text || "";
-        } else if (typeof pdfParse === "function") {
-          const pdfData = await pdfParse(buffer);
-          return pdfData.text || "";
-        }
-        return "";
-      };
+      const extractTextFromBuffer = extractPdfTextFromBuffer;
       const turmasProcessadas = [];
       if (Array.isArray(files) && files.length > 0) {
         for (const item of files) {
@@ -2337,13 +4659,1590 @@ ${extractedText}` }
       });
     }
   });
+  const ROLES_CONSELHO_ESPECIAL = /* @__PURE__ */ new Set(["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"]);
+  async function requireConselhoEspecialUser(req, res) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para acessar o M\xF3dulo Especial do Conselho de Bimestre." });
+      return null;
+    }
+    if (!ROLES_CONSELHO_ESPECIAL.has(realUser.realRole)) {
+      res.status(403).json({
+        error: `Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG podem acessar o M\xF3dulo Especial (perfil: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+  app.post("/api/conselho-especial/parse-mapao", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const { files, fileBase64, fileName, text: textParam } = req.body || {};
+      const extractTextFromBuffer = extractPdfTextFromBuffer;
+      const itens = Array.isArray(files) && files.length > 0 ? files : [{ fileBase64, fileName: fileName || "mapao_sed.pdf", text: textParam }];
+      const mapoes = [];
+      const erros = [];
+      for (const item of itens) {
+        const nomeArq = String(item?.fileName || "mapao_sed.pdf");
+        try {
+          let texto = "";
+          if (item?.fileBase64) {
+            const cleanB64 = String(item.fileBase64).replace(/^data:[^;]+;base64,/, "");
+            const buf = Buffer.from(cleanB64, "base64");
+            texto = await extractTextFromBuffer(buf);
+          } else if (item?.text) {
+            texto = String(item.text);
+          }
+          if (!texto || texto.trim().length < 20) {
+            erros.push(`${nomeArq}: arquivo PDF sem texto leg\xEDvel.`);
+            continue;
+          }
+          const parsed = parseMapaoConselhoText(texto, nomeArq);
+          if (parsed.sucesso && parsed.alunos.length > 0) {
+            mapoes.push(parsed);
+          } else {
+            erros.push(`${nomeArq}: ${parsed.mensagem || "nenhum estudante localizado no Map\xE3o."}`);
+          }
+        } catch (itemErr) {
+          erros.push(`${nomeArq}: ${itemErr?.message || "erro ao ler PDF."}`);
+        }
+      }
+      if (mapoes.length === 0) {
+        return res.status(400).json({
+          sucesso: false,
+          error: erros[0] || "Nenhum Map\xE3o v\xE1lido foi identificado nos arquivos enviados.",
+          erros
+        });
+      }
+      res.json({
+        sucesso: true,
+        mapoes,
+        erros
+      });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao processar Map\xE3o:", err);
+      res.status(500).json({ error: "Erro ao processar o PDF do Map\xE3o.", details: err.message });
+    }
+  });
+  app.get("/api/conselho-especial/turmas", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const db = await getDatabase();
+      const filter = {};
+      if (req.query.bimestreKey && String(req.query.bimestreKey).toUpperCase() !== "TODOS") {
+        filter["metadata.bimestreKey"] = String(req.query.bimestreKey).toUpperCase();
+      }
+      if (req.query.anoLetivo) {
+        const ano = parseInt(String(req.query.anoLetivo), 10);
+        if (!Number.isNaN(ano)) filter["metadata.anoLetivo"] = ano;
+      }
+      const docs = await db.collection("conselhos_bimestre").find(filter).toArray();
+      const formatados = docs.map((d) => {
+        const { _id, id: _legacyId, ...rest } = d;
+        return {
+          ...rest,
+          docId: _id?.toString?.() || rest.chaveTurmaBimestre
+        };
+      });
+      res.json({ sucesso: true, turmas: formatados });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao listar turmas:", err);
+      res.status(500).json({ error: "Erro ao carregar conselhos salvos.", details: err.message });
+    }
+  });
+  app.post("/api/conselho-especial/salvar-turma", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const { metadata, alunosRaw, observacoesGeraisTurma, sincronizarBoletimAlunos = true } = req.body || {};
+      if (!metadata || !metadata.turmaNormalizada || !Array.isArray(alunosRaw)) {
+        return res.status(400).json({ error: "Dados do Map\xE3o incompletos para grava\xE7\xE3o." });
+      }
+      const bimKey = String(metadata.bimestreKey || "3B").toUpperCase();
+      const chaveTurmaBimestre = gerarChaveTurmaBimestre(
+        Number(metadata.anoLetivo) || 2026,
+        bimKey,
+        String(metadata.turmaNormalizada)
+      );
+      const db = await getDatabase();
+      const col = db.collection("conselhos_bimestre");
+      const existing = await col.findOne({ chaveTurmaBimestre });
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const payload = {
+        chaveTurmaBimestre,
+        metadata,
+        alunosRaw,
+        origemDados: "MAPAO_UPLOAD",
+        deliberacoes: existing?.deliberacoes && typeof existing.deliberacoes === "object" ? existing.deliberacoes : {},
+        observacoesGeraisTurma: observacoesGeraisTurma !== void 0 ? String(observacoesGeraisTurma) : String(existing?.observacoesGeraisTurma || ""),
+        ...existing?.ataConselho ? { ataConselho: existing.ataConselho } : {},
+        importadoPor: user.nome || user.email,
+        importadoEm: existing?.importadoEm || nowIso,
+        atualizadoEm: nowIso
+      };
+      await col.updateOne(
+        { chaveTurmaBimestre },
+        { $set: payload },
+        { upsert: true }
+      );
+      let alunosBoletimSincronizados = 0;
+      if (sincronizarBoletimAlunos !== false && alunosRaw.length > 0) {
+        try {
+          const alunosCol = db.collection("alunos");
+          const allAlunosDb = await alunosCol.find({}, { projection: { _id: 1, id: 1, ra: 1, nome: 1, turma: 1, serie: 1 } }).toArray();
+          const turmaChaveAlvo = gerarChaveTurma(String(metadata.turmaNormalizada || metadata.turmaOriginal || ""));
+          const byTurma = allAlunosDb.filter(
+            (a) => gerarChaveTurma(String(a.turma || a.serie || "")) === turmaChaveAlvo
+          );
+          const findAlunoMatch = (nomeMapao) => {
+            const norm = normalizarTextoComparacao(nomeMapao);
+            if (!norm) return null;
+            const exMesma = byTurma.find((a) => normalizarTextoComparacao(a.nome) === norm);
+            if (exMesma) return exMesma;
+            const exEscola = allAlunosDb.find((a) => normalizarTextoComparacao(a.nome) === norm);
+            if (exEscola) return exEscola;
+            const tokens = norm.split(" ").filter(Boolean);
+            if (tokens.length >= 2) {
+              const pool = byTurma.length > 0 ? byTurma : allAlunosDb;
+              return pool.find((a) => {
+                const aTok = normalizarTextoComparacao(a.nome).split(" ").filter(Boolean);
+                if (aTok.length < 2) return false;
+                if (aTok[0] !== tokens[0] || aTok[aTok.length - 1] !== tokens[tokens.length - 1]) return false;
+                const setA = new Set(aTok);
+                const comuns = tokens.filter((t) => setA.has(t)).length;
+                return comuns >= Math.min(aTok.length, tokens.length) * 0.7;
+              }) || null;
+            }
+            return null;
+          };
+          const bulkOps = [];
+          for (const al of alunosRaw) {
+            if (!al?.nome) continue;
+            const matched = findAlunoMatch(al.nome);
+            if (!matched) continue;
+            const disciplinasSync = {};
+            if (al.disciplinas && typeof al.disciplinas === "object") {
+              for (const [dKey, dVal] of Object.entries(al.disciplinas)) {
+                const cleanNome = limparNomeDisciplina(dVal?.nome || dKey);
+                if (!cleanNome) continue;
+                disciplinasSync[cleanNome] = {
+                  nome: cleanNome,
+                  codigo: String(dVal?.codigo || ""),
+                  mencaoNota: String(dVal?.mencao ?? "-"),
+                  notaNum: dVal?.notaNum ?? null,
+                  faltas: Number(dVal?.faltas || 0) || 0,
+                  ausenciaCompensada: Number(dVal?.ausenciaCompensada || 0) || 0,
+                  aulasDadas: dVal?.aulasDadas ?? null,
+                  numChamada: Number(al.numChamada || 0) || void 0,
+                  abaixoBasico: Boolean(dVal?.notaVermelha)
+                };
+              }
+            }
+            const fechPayload = {
+              bimestre: Number(metadata.bimestre) || 3,
+              bimestreKey: bimKey,
+              anoLetivo: Number(metadata.anoLetivo) || 2026,
+              turmaOriginal: String(metadata.turmaOriginal || metadata.turmaNormalizada || ""),
+              tipoFechamento: String(metadata.tipoFechamento || ""),
+              totalAulasDadas: Number(metadata.totalAulasDadas || 0) || 0,
+              totalAulasDadasEletiva: Number(metadata.totalAulasDadasEletiva || 0) || 0,
+              totalFaltas: Number(al.totalFaltasBimestre || 0) || 0,
+              frequenciaBimestre: String(al.freqBimestreStr || "\u2014"),
+              faltasTotalAno: Number(al.faltasTotalAno ?? al.totalFaltasBimestre ?? 0) || 0,
+              frequenciaTotalAno: String(al.freqAnualStr || al.freqBimestreStr || "\u2014"),
+              mediaGeral: al.mediaGlobalNotas ?? null,
+              qtdAbaixoBasico: Number(al.qtdNotasVermelhas || 0) || 0,
+              disciplinas: disciplinasSync,
+              atualizadoEm: nowIso
+            };
+            const setFields = {
+              [`fechamento_notas.${bimKey}`]: fechPayload,
+              ultima_atualizacao_notas: nowIso
+            };
+            if (bimKey === "FINAL" && al.situacao) {
+              setFields.situacao_final_ano = String(al.situacao);
+            }
+            bulkOps.push({
+              updateOne: {
+                filter: { _id: matched._id },
+                update: { $set: setFields }
+              }
+            });
+          }
+          if (bulkOps.length > 0) {
+            await alunosCol.bulkWrite(bulkOps, { ordered: false });
+            alunosBoletimSincronizados = bulkOps.length;
+          }
+        } catch (syncErr) {
+          console.warn("[API Conselho Especial] Aviso ao sincronizar fechamento_notas:", syncErr?.message || syncErr);
+        }
+      }
+      res.json({ sucesso: true, turma: payload, alunosBoletimSincronizados });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao salvar turma:", err);
+      res.status(500).json({ error: "Erro ao salvar Map\xE3o do Conselho no banco de dados.", details: err.message });
+    }
+  });
+  const sincronizarConselhoFinalNoDossieAlunos = async (db, metadata, alunosRaw, deliberacoesMap, chavesAlvo, userName, nowIso) => {
+    try {
+      const bimKey = String(metadata?.bimestreKey || "").toUpperCase();
+      if (bimKey !== "FINAL" || !Array.isArray(chavesAlvo) || chavesAlvo.length === 0) return 0;
+      const alunosCol = db.collection("alunos");
+      const allAlunosDb = await alunosCol.find({}, { projection: { _id: 1, ra: 1, nome: 1, turma: 1, serie: 1 } }).toArray();
+      if (!allAlunosDb.length) return 0;
+      const turmaChaveAlvo = gerarChaveTurma(String(metadata?.turmaNormalizada || metadata?.turmaOriginal || ""));
+      const byTurma = allAlunosDb.filter(
+        (a) => gerarChaveTurma(String(a.turma || a.serie || "")) === turmaChaveAlvo
+      );
+      const findAlunoMatch = (nomeMapao) => {
+        const norm = normalizarTextoComparacao(nomeMapao);
+        if (!norm) return null;
+        const exMesma = byTurma.find((a) => normalizarTextoComparacao(a.nome) === norm);
+        if (exMesma) return exMesma;
+        const exEscola = allAlunosDb.find((a) => normalizarTextoComparacao(a.nome) === norm);
+        if (exEscola) return exEscola;
+        const tokens = norm.split(" ").filter(Boolean);
+        if (tokens.length >= 2) {
+          const pool = byTurma.length > 0 ? byTurma : allAlunosDb;
+          return pool.find((a) => {
+            const aTok = normalizarTextoComparacao(a.nome).split(" ").filter(Boolean);
+            if (aTok.length < 2) return false;
+            if (aTok[0] !== tokens[0] || aTok[aTok.length - 1] !== tokens[tokens.length - 1]) return false;
+            const setA = new Set(aTok);
+            const comuns = tokens.filter((t) => setA.has(t)).length;
+            return comuns >= Math.min(aTok.length, tokens.length) * 0.7;
+          }) || null;
+        }
+        return null;
+      };
+      const anoLetivo = Number(metadata?.anoLetivo) || 2026;
+      const turmaOrigem = String(metadata?.turmaNormalizada || metadata?.turmaOriginal || "");
+      const rawMap = /* @__PURE__ */ new Map();
+      (Array.isArray(alunosRaw) ? alunosRaw : []).forEach((al) => {
+        if (al?.nome) {
+          rawMap.set(gerarChaveAlunoConselho(Number(al.numChamada) || 0, String(al.nome)), al);
+        }
+      });
+      const bulkOps = [];
+      for (const chaveAluno of chavesAlvo) {
+        const delib = deliberacoesMap?.[chaveAluno];
+        if (!delib || typeof delib !== "object") continue;
+        const alRaw = rawMap.get(chaveAluno);
+        const nomeFallback = chaveAluno.replace(/^n\d+_/, "").replace(/_/g, " ");
+        const nomeAlvo = alRaw?.nome || nomeFallback;
+        const matched = findAlunoMatch(nomeAlvo);
+        if (!matched) continue;
+        const statusKey = String(delib.status || "PENDENTE");
+        const resFinalKey = String(delib.resultadoFinal || "PENDENTE");
+        const statusLabel = DELIBERACAO_LABELS[statusKey] || statusKey;
+        const resFinalLabel = RESULTADO_FINAL_LABELS[resFinalKey] || resFinalKey;
+        const registroConselhoFinal = {
+          anoLetivo,
+          turmaOrigem,
+          statusEncaminhamento: statusKey,
+          statusEncaminhamentoLabel: statusLabel,
+          resultadoFinal: resFinalKey,
+          resultadoFinalLabel: resFinalLabel,
+          turmaAnoSeguinte: String(delib.turmaAnoSeguinte || ""),
+          parecer: String(delib.parecer || ""),
+          atualizadoPor: String(delib.atualizadoPor || userName),
+          atualizadoEm: String(delib.atualizadoEm || nowIso)
+        };
+        const setFields = {
+          conselho_final: registroConselhoFinal,
+          [`conselhos_finais_historico.${anoLetivo}`]: registroConselhoFinal
+        };
+        if (registroConselhoFinal.turmaAnoSeguinte) {
+          setFields.turma_ano_seguinte = registroConselhoFinal.turmaAnoSeguinte;
+        }
+        if (resFinalKey !== "PENDENTE") {
+          setFields.situacao_final_ano = resFinalLabel;
+        }
+        bulkOps.push({
+          updateOne: {
+            filter: { _id: matched._id },
+            update: { $set: setFields }
+          }
+        });
+      }
+      if (bulkOps.length > 0) {
+        await alunosCol.bulkWrite(bulkOps, { ordered: false });
+        return bulkOps.length;
+      }
+    } catch (err) {
+      console.warn("[API Conselho Especial] Aviso ao sincronizar Conselho Final no dossi\xEA:", err?.message || err);
+    }
+    return 0;
+  };
+  app.patch("/api/conselho-especial/deliberacao", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const {
+        chaveTurmaBimestre,
+        chaveAluno,
+        deliberacao,
+        observacoesGeraisTurma,
+        ataConselho,
+        metadataFallback,
+        alunosRawFallback
+      } = req.body || {};
+      if (!chaveTurmaBimestre) {
+        return res.status(400).json({ error: "Chave da turma/bimestre \xE9 obrigat\xF3ria." });
+      }
+      const db = await getDatabase();
+      const col = db.collection("conselhos_bimestre");
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const setPayload = { atualizadoEm: nowIso };
+      const userName = user.nome || user.email;
+      if (chaveAluno && deliberacao && typeof deliberacao === "object") {
+        const cleanDelib = {
+          status: String(deliberacao.status || "PENDENTE"),
+          parecer: String(deliberacao.parecer || ""),
+          atualizadoPor: userName,
+          atualizadoEm: nowIso
+        };
+        if (deliberacao.aeeManual !== void 0) cleanDelib.aeeManual = deliberacao.aeeManual;
+        if (deliberacao.resultadoFinal !== void 0) cleanDelib.resultadoFinal = String(deliberacao.resultadoFinal);
+        if (deliberacao.turmaAnoSeguinte !== void 0) cleanDelib.turmaAnoSeguinte = String(deliberacao.turmaAnoSeguinte);
+        setPayload[`deliberacoes.${chaveAluno}`] = cleanDelib;
+      }
+      if (observacoesGeraisTurma !== void 0) {
+        setPayload.observacoesGeraisTurma = String(observacoesGeraisTurma);
+      }
+      if (ataConselho && typeof ataConselho === "object") {
+        const { id: _ignId, _id: _ignUnder, ...cleanAta } = ataConselho;
+        setPayload.ataConselho = {
+          ...cleanAta,
+          atualizadoPor: userName,
+          atualizadoEm: nowIso
+        };
+      }
+      const existing = await col.findOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) });
+      if (!existing) {
+        if (metadataFallback && Array.isArray(alunosRawFallback)) {
+          const novoDoc = {
+            chaveTurmaBimestre: String(chaveTurmaBimestre),
+            metadata: metadataFallback,
+            alunosRaw: alunosRawFallback,
+            origemDados: "BOLETIM_SISTEMA",
+            deliberacoes: {},
+            observacoesGeraisTurma: observacoesGeraisTurma !== void 0 ? String(observacoesGeraisTurma) : "",
+            importadoPor: userName,
+            importadoEm: nowIso,
+            ...setPayload
+          };
+          if (chaveAluno && setPayload[`deliberacoes.${chaveAluno}`]) {
+            novoDoc.deliberacoes = { [chaveAluno]: setPayload[`deliberacoes.${chaveAluno}`] };
+            delete novoDoc[`deliberacoes.${chaveAluno}`];
+          }
+          await col.updateOne(
+            { chaveTurmaBimestre: String(chaveTurmaBimestre) },
+            { $set: novoDoc },
+            { upsert: true }
+          );
+          const alunosDossieSincronizados2 = chaveAluno && setPayload[`deliberacoes.${chaveAluno}`] ? await sincronizarConselhoFinalNoDossieAlunos(
+            db,
+            metadataFallback,
+            alunosRawFallback,
+            novoDoc.deliberacoes,
+            [chaveAluno],
+            userName,
+            nowIso
+          ) : 0;
+          return res.json({
+            sucesso: true,
+            atualizadoEm: nowIso,
+            atualizadoPor: userName,
+            alunosDossieSincronizados: alunosDossieSincronizados2
+          });
+        }
+        return res.status(404).json({ error: "Turma n\xE3o encontrada neste bimestre." });
+      }
+      await col.updateOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) }, { $set: setPayload });
+      const alunosDossieSincronizados = chaveAluno && setPayload[`deliberacoes.${chaveAluno}`] ? await sincronizarConselhoFinalNoDossieAlunos(
+        db,
+        existing.metadata || metadataFallback,
+        existing.alunosRaw || alunosRawFallback || [],
+        { [chaveAluno]: setPayload[`deliberacoes.${chaveAluno}`] },
+        [chaveAluno],
+        userName,
+        nowIso
+      ) : 0;
+      res.json({
+        sucesso: true,
+        atualizadoEm: nowIso,
+        atualizadoPor: userName,
+        alunosDossieSincronizados
+      });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao salvar delibera\xE7\xE3o:", err);
+      res.status(500).json({ error: "Erro ao atualizar delibera\xE7\xE3o do conselho.", details: err.message });
+    }
+  });
+  app.post("/api/conselho-especial/deliberacoes-lote", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const { chaveTurmaBimestre, updates, metadataFallback, alunosRawFallback } = req.body || {};
+      if (!chaveTurmaBimestre || !updates || typeof updates !== "object") {
+        return res.status(400).json({ error: "Chave da turma e mapa de atualiza\xE7\xF5es s\xE3o obrigat\xF3rios." });
+      }
+      const db = await getDatabase();
+      const col = db.collection("conselhos_bimestre");
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const existing = await col.findOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) });
+      const deliberacoesAtuais = existing?.deliberacoes && typeof existing.deliberacoes === "object" ? { ...existing.deliberacoes } : {};
+      for (const [chaveAluno, patch] of Object.entries(updates)) {
+        if (!chaveAluno || !patch || typeof patch !== "object") continue;
+        const atual = deliberacoesAtuais[chaveAluno] || { status: "PENDENTE", parecer: "" };
+        const merged = {
+          status: String(patch.status ?? atual.status ?? "PENDENTE"),
+          parecer: String(patch.parecer ?? atual.parecer ?? ""),
+          atualizadoPor: user.nome || user.email,
+          atualizadoEm: nowIso
+        };
+        if (patch.aeeManual !== void 0 || atual.aeeManual !== void 0) {
+          merged.aeeManual = patch.aeeManual !== void 0 ? patch.aeeManual : atual.aeeManual;
+        }
+        if (patch.resultadoFinal !== void 0 || atual.resultadoFinal !== void 0) {
+          merged.resultadoFinal = String(patch.resultadoFinal ?? atual.resultadoFinal);
+        }
+        if (patch.turmaAnoSeguinte !== void 0 || atual.turmaAnoSeguinte !== void 0) {
+          merged.turmaAnoSeguinte = String(patch.turmaAnoSeguinte ?? atual.turmaAnoSeguinte);
+        }
+        deliberacoesAtuais[chaveAluno] = merged;
+      }
+      if (!existing) {
+        if (!metadataFallback || !Array.isArray(alunosRawFallback)) {
+          return res.status(404).json({ error: "Turma n\xE3o encontrada para atualiza\xE7\xE3o em lote." });
+        }
+        await col.updateOne(
+          { chaveTurmaBimestre: String(chaveTurmaBimestre) },
+          {
+            $set: {
+              chaveTurmaBimestre: String(chaveTurmaBimestre),
+              metadata: metadataFallback,
+              alunosRaw: alunosRawFallback,
+              origemDados: "BOLETIM_SISTEMA",
+              deliberacoes: deliberacoesAtuais,
+              observacoesGeraisTurma: "",
+              importadoPor: user.nome || user.email,
+              importadoEm: nowIso,
+              atualizadoEm: nowIso
+            }
+          },
+          { upsert: true }
+        );
+      } else {
+        await col.updateOne(
+          { chaveTurmaBimestre: String(chaveTurmaBimestre) },
+          { $set: { deliberacoes: deliberacoesAtuais, atualizadoEm: nowIso } }
+        );
+      }
+      const alunosDossieSincronizados = await sincronizarConselhoFinalNoDossieAlunos(
+        db,
+        existing?.metadata || metadataFallback,
+        existing?.alunosRaw || alunosRawFallback || [],
+        deliberacoesAtuais,
+        Object.keys(updates),
+        user.nome || user.email,
+        nowIso
+      );
+      res.json({
+        sucesso: true,
+        deliberacoes: deliberacoesAtuais,
+        atualizadoEm: nowIso,
+        atualizadoPor: user.nome || user.email,
+        alunosDossieSincronizados
+      });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao salvar lote de delibera\xE7\xF5es:", err);
+      res.status(500).json({ error: "Erro ao atualizar lote do conselho.", details: err.message });
+    }
+  });
+  app.get("/api/conselho-especial/participantes", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const db = await getDatabase();
+      const usuariosDocs = await db.collection("usuarios").find({}, { projection: { senha: 0, password: 0, hash: 0, _id: 0 } }).toArray();
+      const seen = /* @__PURE__ */ new Map();
+      for (const u of usuariosDocs) {
+        const nome = String(u?.nome || "").trim();
+        if (!nome || nome.length < 2) continue;
+        const roleNorm = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || u?.role);
+        const key = normalizarTextoComparacao(nome);
+        if (!seen.has(key)) {
+          seen.set(key, {
+            nome,
+            cargo: String(u?.cargo || roleNorm).trim(),
+            roleNorm,
+            disciplina: String(u?.disciplina || u?.componente || "").trim()
+          });
+        }
+      }
+      const lista = Array.from(seen.values()).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const gestao = lista.filter((p) => ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(p.roleNorm));
+      const professores = lista.filter((p) => ["PROFESSOR", "PAAC"].includes(p.roleNorm));
+      res.json({
+        sucesso: true,
+        gestao,
+        professores,
+        todos: lista
+      });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao listar participantes:", err);
+      res.status(500).json({ error: "Erro ao carregar lista de participantes.", details: err.message });
+    }
+  });
+  app.delete("/api/conselho-especial/turma/:chave", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const chave = String(req.params.chave || "").trim();
+      if (!chave) {
+        return res.status(400).json({ error: "Chave da turma obrigat\xF3ria." });
+      }
+      const db = await getDatabase();
+      await db.collection("conselhos_bimestre").deleteOne({ chaveTurmaBimestre: chave });
+      res.json({ sucesso: true });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao remover turma:", err);
+      res.status(500).json({ error: "Erro ao excluir turma do conselho.", details: err.message });
+    }
+  });
+  const ROLES_DIRECAO_ESTRITA = /* @__PURE__ */ new Set(["DIRETOR", "VICE_DIRETOR"]);
+  async function requireDirecaoEstritaUser(req, res) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para acessar o Gerador de Hor\xE1rios da Dire\xE7\xE3o." });
+      return null;
+    }
+    if (!ROLES_DIRECAO_ESTRITA.has(realUser.realRole)) {
+      res.status(403).json({
+        error: `Acesso restrito: este m\xF3dulo \xE9 exclusivo da Dire\xE7\xE3o e Vice-Dire\xE7\xE3o (perfil atual: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+  app.get("/api/direcao/horario-gerador/load", async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+      const draft = await getDocFresh("config_escola", "direcao_gerador_horario_draft");
+      if (!draft) {
+        return res.json({ ok: true, draft: null });
+      }
+      const { id: _ignId, _id: _ignUnder, ...cleanDraft } = draft;
+      res.json({ ok: true, draft: cleanDraft });
+    } catch (err) {
+      console.error("[API Dire\xE7\xE3o Gerador Hor\xE1rio] Erro ao carregar rascunho:", err);
+      res.status(500).json({ error: "Erro ao carregar rascunho do gerador de hor\xE1rios." });
+    }
+  });
+  app.post("/api/direcao/horario-gerador/save", async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+      const body = req.body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return res.status(400).json({ error: "Corpo da requisi\xE7\xE3o inv\xE1lido." });
+      }
+      const safeSourceName = typeof body.sourceName === "string" ? body.sourceName.slice(0, 200) : "";
+      const turmas = Array.isArray(body.turmas) ? body.turmas : [];
+      const teachers = Array.isArray(body.teachers) ? body.teachers : [];
+      const allocations = Array.isArray(body.allocations) ? body.allocations : [];
+      const parseWarnings = Array.isArray(body.parseWarnings) ? body.parseWarnings.map((w) => String(w)) : [];
+      const atpcaDays = body.atpcaDays && typeof body.atpcaDays === "object" && !Array.isArray(body.atpcaDays) ? body.atpcaDays : {};
+      const teacherNameMap = body.teacherNameMap && typeof body.teacherNameMap === "object" && !Array.isArray(body.teacherNameMap) ? body.teacherNameMap : {};
+      const salasAmbientes = sanitizeSalasAmbientesInput(body.salasAmbientes);
+      const regrasSalas = sanitizeRegrasSalasInput(body.regrasSalas);
+      const timetable = body.timetable && typeof body.timetable === "object" && !Array.isArray(body.timetable) ? body.timetable : null;
+      await setDoc("config_escola", "direcao_gerador_horario_draft", {
+        sourceName: safeSourceName,
+        turmas,
+        teachers,
+        allocations,
+        parseWarnings,
+        atpcaDays,
+        teacherNameMap,
+        ...salasAmbientes ? { salasAmbientes } : {},
+        ...regrasSalas ? { regrasSalas } : {},
+        preferDoubles: Boolean(body.preferDoubles),
+        avoidPureLpMatThuFri: Boolean(body.avoidPureLpMatThuFri),
+        clusterTecnicoDays: Boolean(body.clusterTecnicoDays),
+        forceSameTecnicoRoom: Boolean(body.forceSameTecnicoRoom),
+        tecnicoRoomId: typeof body.tecnicoRoomId === "string" && body.tecnicoRoomId.trim() ? body.tecnicoRoomId.trim().toUpperCase().slice(0, 40) : "16 HUM",
+        timetable,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        updatedBy: user.email || user.nome || "DIRETOR"
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[API Dire\xE7\xE3o Gerador Hor\xE1rio] Erro ao salvar rascunho:", err);
+      res.status(500).json({ error: "Erro ao salvar rascunho do gerador de hor\xE1rios." });
+    }
+  });
+  function sanitizeSalasAmbientesInput(raw) {
+    if (!Array.isArray(raw)) return void 0;
+    const validTipos = /* @__PURE__ */ new Set(["TEMATICA", "INFORMATICA", "QUADRA", "LABORATORIO", "MULTIPLA"]);
+    const validAreas = /* @__PURE__ */ new Set(["LGG", "MAT", "CN", "CH", "TEC", "OUTRAS"]);
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of raw.slice(0, 60)) {
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id || "").trim().toUpperCase().slice(0, 40);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const nome = String(item.nome || id).trim().slice(0, 100) || id;
+      const rawTipo = String(item.tipo || "TEMATICA").toUpperCase();
+      const tipo = validTipos.has(rawTipo) ? rawTipo : "TEMATICA";
+      const areasPreferenciais = Array.isArray(item.areasPreferenciais) ? Array.from(
+        new Set(
+          item.areasPreferenciais.map((a) => String(a || "").toUpperCase().trim()).filter((a) => validAreas.has(a))
+        )
+      ) : [];
+      const disciplinasPreferenciais = Array.isArray(item.disciplinasPreferenciais) ? Array.from(
+        new Set(
+          item.disciplinasPreferenciais.map((d) => String(d || "").toUpperCase().trim().slice(0, 60)).filter(Boolean)
+        )
+      ).slice(0, 40) : [];
+      const capNum = Number(item.capacidadeSimultanea ?? 1);
+      const capacidadeSimultanea = Number.isFinite(capNum) ? Math.max(1, Math.min(6, Math.round(capNum))) : 1;
+      out.push({
+        id,
+        nome,
+        tipo,
+        areasPreferenciais,
+        disciplinasPreferenciais,
+        exclusiva: Boolean(item.exclusiva),
+        ativa: item.ativa !== false,
+        capacidadeSimultanea
+      });
+    }
+    return out;
+  }
+  function sanitizeRegrasSalasInput(raw) {
+    if (!Array.isArray(raw)) return void 0;
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of raw.slice(0, 40)) {
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id || "").trim().slice(0, 60);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const nome = String(item.nome || id).trim().slice(0, 140) || id;
+      const disciplinas = Array.isArray(item.disciplinas) ? Array.from(
+        new Set(
+          item.disciplinas.map((d) => String(d || "").toUpperCase().trim().slice(0, 60)).filter(Boolean)
+        )
+      ).slice(0, 20) : [];
+      const salaIds = Array.isArray(item.salaIds) ? Array.from(
+        new Set(
+          item.salaIds.map((s) => String(s || "").toUpperCase().trim().slice(0, 40)).filter(Boolean)
+        )
+      ).slice(0, 20) : [];
+      if (disciplinas.length === 0 || salaIds.length === 0) continue;
+      const modo = item.modo === "POR_SEMANA" ? "POR_SEMANA" : "TODAS";
+      const minNum = Number(item.minAulasSemana ?? 1);
+      const minAulasSemana = Number.isFinite(minNum) ? Math.max(1, Math.min(10, Math.round(minNum))) : 1;
+      const maxNum = Number(item.maxAulasSemana ?? Math.max(minAulasSemana, 2));
+      const maxAulasSemana = Number.isFinite(maxNum) ? Math.max(minAulasSemana, Math.min(15, Math.round(maxNum))) : Math.max(minAulasSemana, 2);
+      out.push({
+        id,
+        nome,
+        disciplinas,
+        exactMatch: item.exactMatch !== false,
+        salaIds,
+        modo,
+        minAulasSemana,
+        maxAulasSemana,
+        ativa: item.ativa !== false
+      });
+    }
+    return out;
+  }
+  function sanitizeTeacherNameMapInput(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k || "").trim().slice(0, 120);
+      const val = String(v || "").trim().slice(0, 120);
+      if (key && val) out[key] = val;
+    }
+    return out;
+  }
+  async function carregarContextoLiveHorariosPei() {
+    const db = await getDatabase();
+    const horariosColName = resolveCollectionName("horarios");
+    const [
+      usuariosRawDocs,
+      cadProfsDoc,
+      cadBaseDoc,
+      gradeCustomDoc,
+      indisponibDoc,
+      backupDoc,
+      cacheRawDocs
+    ] = await Promise.all([
+      db.collection("usuarios").find({}).toArray(),
+      getDocFresh("config_escola", "cadastro_professores"),
+      getDocFresh("config_escola", "cadastros_base"),
+      getDocFresh("config_escola", "grade_horarios_custom"),
+      getDocFresh("config_escola", "indisponibilidade_professores"),
+      getDocFresh("config_escola", "backup_antes_integracao_horario"),
+      db.collection(horariosColName).find({}).toArray()
+    ]);
+    const existingUsers = usuariosRawDocs.map((d) => formatMongoDoc(d)).filter(Boolean);
+    const existingCacheSlots = cacheRawDocs.map((d) => formatMongoDoc(d)).filter(Boolean);
+    const existingGradeSlots = existingCacheSlots.length > 0 ? existingCacheSlots : Array.isArray(gradeCustomDoc?.grade) ? gradeCustomDoc.grade : [];
+    const existingCadProfs = Array.isArray(cadProfsDoc?.professores) ? cadProfsDoc.professores : [];
+    return {
+      db,
+      horariosColName,
+      existingUsers,
+      cadProfsDoc,
+      cadBaseDoc,
+      gradeCustomDoc,
+      indisponibDoc,
+      backupDoc,
+      cacheRawDocs,
+      existingCacheSlots,
+      existingGradeSlots,
+      existingCadProfs
+    };
+  }
+  app.post("/api/direcao/horario-gerador/integrar-preview", async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+      const body = req.body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return res.status(400).json({ error: "Dados inv\xE1lidos para simula\xE7\xE3o." });
+      }
+      const timetable = body.timetable;
+      const teachers = Array.isArray(body.teachers) ? body.teachers : [];
+      const turmas = Array.isArray(body.turmas) ? body.turmas : [];
+      if (!timetable || !Array.isArray(timetable.slots) || timetable.slots.length === 0 || teachers.length === 0) {
+        return res.status(400).json({ error: "Gere uma grade completa antes de simular a integra\xE7\xE3o." });
+      }
+      const teacherNameMap = sanitizeTeacherNameMapInput(body.teacherNameMap);
+      const salasAmbientes = sanitizeSalasAmbientesInput(body.salasAmbientes);
+      const ctx = await carregarContextoLiveHorariosPei();
+      const bundle = buildHorariosPeiIntegrationPayload({
+        timetable,
+        teachers,
+        turmas,
+        salasAmbientes,
+        teacherNameMap,
+        existingUsers: ctx.existingUsers,
+        existingCadProfs: ctx.existingCadProfs,
+        existingCadBase: ctx.cadBaseDoc || null,
+        existingGradeSlots: ctx.existingGradeSlots,
+        existingGradeCount: Array.isArray(ctx.gradeCustomDoc?.grade) ? ctx.gradeCustomDoc.grade.length : 0,
+        existingCacheCount: ctx.existingCacheSlots.length,
+        editor: {
+          nome: user.nome || "DIRE\xC7\xC3O ESCOLAR",
+          email: user.email || "",
+          cargo: user.realRole
+        }
+      });
+      const existingUsersCatalog = ctx.existingUsers.map((u) => ({
+        id: String(u.id || ""),
+        nome: String(u.nome || ""),
+        email: String(u.email || ""),
+        cargo: String(u.nivel || u.cargo || "PROFESSOR"),
+        professorVinculado: String(u.professorVinculado || "")
+      })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const existingCadProfsCatalog = ctx.existingCadProfs.map((p) => ({
+        nome: String(p?.nome || ""),
+        disciplina: String(p?.disciplina || ""),
+        area: String(p?.area || ""),
+        turno: String(p?.turno || "")
+      })).filter((p) => p.nome).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const backupMeta = ctx.backupDoc ? {
+        exists: true,
+        backupAt: ctx.backupDoc.backupAt || null,
+        backupBy: ctx.backupDoc.backupBy || null,
+        cacheCount: Array.isArray(ctx.backupDoc.cacheDocs) ? ctx.backupDoc.cacheDocs.length : 0
+      } : { exists: false, backupAt: null, backupBy: null, cacheCount: 0 };
+      res.json({
+        ok: true,
+        dryRun: true,
+        ...bundle,
+        existingUsersCatalog,
+        existingCadProfsCatalog,
+        backupMeta
+      });
+    } catch (err) {
+      console.error("[API Dire\xE7\xE3o Integra\xE7\xE3o Preview] Erro:", err);
+      res.status(500).json({ error: "Erro ao simular integra\xE7\xE3o ao Hor\xE1rios PEI." });
+    }
+  });
+  app.post("/api/direcao/horario-gerador/integrar-aplicar", async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+      const body = req.body;
+      if (!body || typeof body !== "object" || Array.isArray(body) || body.confirmApply !== true) {
+        return res.status(400).json({ error: "Confirma\xE7\xE3o expl\xEDcita obrigat\xF3ria para aplicar no banco de dados." });
+      }
+      const timetable = body.timetable;
+      const teachers = Array.isArray(body.teachers) ? body.teachers : [];
+      const turmas = Array.isArray(body.turmas) ? body.turmas : [];
+      if (!timetable || !Array.isArray(timetable.slots) || timetable.slots.length === 0 || teachers.length === 0) {
+        return res.status(400).json({ error: "Grade vazia ou inv\xE1lida para publica\xE7\xE3o." });
+      }
+      const teacherNameMap = sanitizeTeacherNameMapInput(body.teacherNameMap);
+      const salasAmbientes = sanitizeSalasAmbientesInput(body.salasAmbientes);
+      const atualizarVinculosUsuarios = body.atualizarVinculosUsuarios === true;
+      const atualizarCargosPaac = body.atualizarCargosPaac === true;
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const ctx = await carregarContextoLiveHorariosPei();
+      const bundle = buildHorariosPeiIntegrationPayload({
+        timetable,
+        teachers,
+        turmas,
+        salasAmbientes,
+        teacherNameMap,
+        existingUsers: ctx.existingUsers,
+        existingCadProfs: ctx.existingCadProfs,
+        existingCadBase: ctx.cadBaseDoc || null,
+        existingGradeSlots: ctx.existingGradeSlots,
+        existingGradeCount: Array.isArray(ctx.gradeCustomDoc?.grade) ? ctx.gradeCustomDoc.grade.length : 0,
+        existingCacheCount: ctx.existingCacheSlots.length,
+        editor: {
+          nome: user.nome || "DIRE\xC7\xC3O ESCOLAR",
+          email: user.email || "",
+          cargo: user.realRole
+        },
+        nowIso
+      });
+      const backupCacheDocs = ctx.existingCacheSlots.map(({ _id: _ign, ...rest }) => rest);
+      await setDoc(
+        "config_escola",
+        "backup_antes_integracao_horario",
+        {
+          backupAt: nowIso,
+          backupBy: user.email || user.nome || "DIRETOR",
+          backupCargo: user.realRole,
+          cacheDocs: backupCacheDocs,
+          gradeCustom: ctx.gradeCustomDoc || null,
+          cadastroProfessores: ctx.cadProfsDoc || null,
+          cadastrosBase: ctx.cadBaseDoc || null,
+          indisponibilidade: ctx.indisponibDoc || null
+        },
+        { merge: false }
+      );
+      const docsToInsert = bundle.slots.map((slot) => {
+        const oid = new ObjectId2();
+        const { id: _tempId, ...slotClean } = slot;
+        return {
+          _id: oid,
+          id: oid.toHexString(),
+          ...slotClean
+        };
+      });
+      const synchronizedSlots = docsToInsert.map(({ _id, ...rest }) => rest);
+      const colHorarios = ctx.db.collection(ctx.horariosColName);
+      await colHorarios.deleteMany({});
+      try {
+        if (docsToInsert.length > 0) {
+          await colHorarios.insertMany(docsToInsert);
+        }
+      } catch (insertErr) {
+        if (ctx.cacheRawDocs.length > 0) {
+          await colHorarios.insertMany(ctx.cacheRawDocs).catch(() => {
+          });
+        }
+        throw insertErr;
+      }
+      await setDoc(
+        "config_escola",
+        "grade_horarios_custom",
+        {
+          grade: synchronizedSlots,
+          deletedIds: [],
+          initialized: true,
+          atualizadoEm: nowIso,
+          integradoPor: user.email || user.nome || "DIRETOR"
+        },
+        { merge: false }
+      );
+      await setDoc(
+        "config_escola",
+        "cadastro_professores",
+        {
+          professores: bundle.cadastroProfessores,
+          atualizadoEm: nowIso
+        },
+        { merge: false }
+      );
+      await setDoc("config_escola", "cadastros_base", bundle.cadastrosBase, { merge: false });
+      await setDoc(
+        "config_escola",
+        "indisponibilidade_professores",
+        {
+          matriz: bundle.indisponibilidadeMatriz,
+          atualizadoEm: nowIso
+        },
+        { merge: false }
+      );
+      let updatedUsersCount = 0;
+      if ((atualizarVinculosUsuarios || atualizarCargosPaac) && user.realRole === "DIRETOR") {
+        for (const m of bundle.usuariosDiff.matched) {
+          if (!m.id) continue;
+          const patch = {};
+          if (atualizarVinculosUsuarios && m.precisaAtualizarVinculo) {
+            patch.professorVinculado = m.professorNomeNovo;
+          }
+          if (atualizarCargosPaac && !m.isGestaoComAula && m.precisaAtualizarCargo) {
+            patch.cargo = m.cargoSugerido;
+            patch.nivel = m.cargoSugerido;
+          }
+          if (Object.keys(patch).length > 0) {
+            await updateDoc("usuarios", m.id, patch);
+            updatedUsersCount += 1;
+          }
+        }
+      }
+      invalidateCollectionCache("horarios");
+      invalidateCollectionCache("config_escola");
+      if (updatedUsersCount > 0) {
+        invalidateCollectionCache("usuarios");
+      }
+      await getDocs("horarios").catch(() => {
+      });
+      res.json({
+        ok: true,
+        applied: true,
+        nowIso,
+        backupSavedAt: nowIso,
+        updatedUsersCount,
+        synchronizedSlots,
+        ...bundle
+      });
+    } catch (err) {
+      console.error("[API Dire\xE7\xE3o Integra\xE7\xE3o Aplicar] Erro:", err);
+      res.status(500).json({ error: "Erro ao aplicar integra\xE7\xE3o ao Hor\xE1rios PEI." });
+    }
+  });
+  app.post("/api/direcao/horario-gerador/integrar-restaurar-backup", async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+      const body = req.body;
+      if (!body || typeof body !== "object" || body.confirmRestore !== true) {
+        return res.status(400).json({ error: "Confirma\xE7\xE3o obrigat\xF3ria para restaurar o backup anterior." });
+      }
+      const backupDoc = await getDocFresh("config_escola", "backup_antes_integracao_horario");
+      if (!backupDoc) {
+        return res.status(404).json({ error: "Nenhum backup anterior de integra\xE7\xE3o foi encontrado." });
+      }
+      const db = await getDatabase();
+      const horariosColName = resolveCollectionName("horarios");
+      const colHorarios = db.collection(horariosColName);
+      const backupCacheDocs = Array.isArray(backupDoc.cacheDocs) ? backupDoc.cacheDocs : [];
+      const docsToRestore = backupCacheDocs.map((slot) => {
+        const { _id: _ign, ...rest } = slot || {};
+        const oid = typeof rest.id === "string" && ObjectId2.isValid(rest.id) && rest.id.length === 24 ? new ObjectId2(rest.id) : new ObjectId2();
+        return {
+          _id: oid,
+          ...rest,
+          id: rest.id || oid.toHexString()
+        };
+      });
+      await colHorarios.deleteMany({});
+      if (docsToRestore.length > 0) {
+        await colHorarios.insertMany(docsToRestore);
+      }
+      if (backupDoc.gradeCustom) {
+        const { id: _idG, _id: _uG, ...cleanGrade } = backupDoc.gradeCustom;
+        await setDoc("config_escola", "grade_horarios_custom", cleanGrade, { merge: false });
+      }
+      if (backupDoc.cadastroProfessores) {
+        const { id: _idP, _id: _uP, ...cleanProfs } = backupDoc.cadastroProfessores;
+        await setDoc("config_escola", "cadastro_professores", cleanProfs, { merge: false });
+      }
+      if (backupDoc.cadastrosBase) {
+        const { id: _idB, _id: _uB, ...cleanBase } = backupDoc.cadastrosBase;
+        await setDoc("config_escola", "cadastros_base", cleanBase, { merge: false });
+      }
+      if (backupDoc.indisponibilidade) {
+        const { id: _idI, _id: _uI, ...cleanIndisp } = backupDoc.indisponibilidade;
+        await setDoc("config_escola", "indisponibilidade_professores", cleanIndisp, { merge: false });
+      }
+      invalidateCollectionCache("horarios");
+      invalidateCollectionCache("config_escola");
+      await getDocs("horarios").catch(() => {
+      });
+      const restoredSlots = docsToRestore.map(({ _id, ...rest }) => rest);
+      res.json({
+        ok: true,
+        restored: true,
+        backupAt: backupDoc.backupAt || null,
+        restoredCacheCount: restoredSlots.length,
+        restoredSlots,
+        restoredCadProfs: backupDoc.cadastroProfessores?.professores || [],
+        restoredIndisponib: backupDoc.indisponibilidade?.matriz || {}
+      });
+    } catch (err) {
+      console.error("[API Dire\xE7\xE3o Integra\xE7\xE3o Restaurar] Erro:", err);
+      res.status(500).json({ error: "Erro ao restaurar backup anterior do Hor\xE1rios PEI." });
+    }
+  });
+  async function requireDiretorUser(req, res) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para esta opera\xE7\xE3o administrativa." });
+      return null;
+    }
+    if (realUser.realRole !== "DIRETOR") {
+      res.status(403).json({
+        error: `Acesso negado: apenas o perfil real de DIRETOR pode executar a Virada de Ano Letivo (perfil atual: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+  function isAlunoAtivoBackend(aluno) {
+    if (!aluno) return false;
+    const sit = String(
+      aluno.status ?? aluno.situacao ?? aluno.situacaoMatricula ?? aluno.situacao_matricula ?? aluno.status_aluno ?? aluno.situacao_aluno ?? "ATIVO"
+    ).trim().toUpperCase();
+    if (sit.includes("TRANSF") || sit.includes("CANCEL") || sit.includes("CESS") || sit.includes("INATIV") || sit.includes("EVAD") || sit.includes("ABANDON") || sit.includes("FALEC") || sit.includes("CONCLU") || sit.includes("DESIST") || sit.includes("REMANEJ") || sit.includes("N\xC3O FREQUENTA") || sit.includes("NAO FREQUENTA") || sit.includes("DESLIGADO") || sit.includes("EGRESSO") || sit.includes("FORMADO") || sit === "INATIVO" || sit === "INATIVA" || sit === "N" || sit === "NAO" || sit === "N\xC3O" || sit === "FALSE") {
+      return false;
+    }
+    if (sit === "ATIVO" || sit === "ATIVA" || sit === "REGULAR" || sit === "MATRICULADO" || sit === "MATRICULADA" || sit === "FREQUENTANDO" || sit === "SIM" || sit === "S" || sit === "TRUE" || sit.startsWith("ATIV")) {
+      return true;
+    }
+    return sit === "" || sit === "ATIVO";
+  }
+  function inferirSegmentoPorTurmaBackend(turmaStr) {
+    const t = String(turmaStr || "").toUpperCase().trim();
+    if (!t || t === "EGRESSO" || t === "FORMADO") return "EGRESSO";
+    if (t.includes("EM") || t.includes("M\xC9DIO") || t.includes("MEDIO") || t.includes("S\xC9RIE") || t.includes("SERIE") || /^[123][ªº°\s\-]/.test(t) || /^[123][A-Z]$/.test(t)) {
+      return "ENSINO M\xC9DIO";
+    }
+    if (t.includes("ANO") || /^[6789][ªº°\s\-A-Z]?/.test(t)) {
+      return "ENSINO FUNDAMENTAL";
+    }
+    return "";
+  }
+  function promoverTurmaFallbackBackend(turmaAtual) {
+    if (!turmaAtual) return { turma: "SEM TURMA", status: "ativo", segmento: "" };
+    const raw = String(turmaAtual).trim().toUpperCase();
+    if (raw.includes("EGRESSO") || raw.includes("FORMADO") || raw.includes("CONCLU")) {
+      return { turma: "EGRESSO", status: "inativo", segmento: "EGRESSO" };
+    }
+    if (/^3([ªº°\s\-]*)(S[EÉ]RIE|EM|ANO)?\s*([A-Z0-9]+)?$/i.test(raw) || raw.startsWith("3\xBA") || raw.startsWith("3\xAA") || raw.startsWith("3A") || raw.startsWith("3 EM") || raw.startsWith("3EM")) {
+      return { turma: "EGRESSO", status: "inativo", segmento: "EGRESSO" };
+    }
+    const match = raw.match(/^([1-9])([ªº°\s\-]*)(S[EÉ]RIE|ANO|EM)?\s*([A-Z0-9]+)?$/i);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      const letter = (match[4] || "").trim();
+      const suffix = letter ? ` ${letter}` : "";
+      if (num >= 6 && num <= 8) {
+        const turma = `${num + 1}\xBA ANO${suffix}`.trim();
+        return { turma, status: "ativo", segmento: "ENSINO FUNDAMENTAL" };
+      }
+      if (num === 9) {
+        const turma = `1\xAA S\xC9RIE${suffix}`.trim();
+        return { turma, status: "ativo", segmento: "ENSINO M\xC9DIO" };
+      }
+      if (num === 1 || num === 2) {
+        const turma = `${num + 1}\xAA S\xC9RIE${suffix}`.trim();
+        return { turma, status: "ativo", segmento: "ENSINO M\xC9DIO" };
+      }
+    }
+    return { turma: raw, status: "ativo", segmento: inferirSegmentoPorTurmaBackend(raw) };
+  }
+  async function obterAnoLetivoConfigServer(db) {
+    const colCfg = db.collection(resolveCollectionName("config_escola"));
+    const docCfg = await colCfg.findOne({ $or: [{ id: "ano_letivo_vigente" }, { docId: "ano_letivo_vigente" }] });
+    const anoAtual = Number(docCfg?.anoLetivo);
+    const anoLetivo = Number.isFinite(anoAtual) && anoAtual >= 2024 && anoAtual <= 2100 ? anoAtual : 2026;
+    return {
+      anoLetivo,
+      anoAnterior: docCfg?.anoAnterior ? Number(docCfg.anoAnterior) : null,
+      ultimaViradaEm: docCfg?.ultimaViradaEm || null,
+      executadoPor: docCfg?.executadoPor || null
+    };
+  }
+  async function construirMapaDestinoConselhoFinal(db, anoAtual) {
+    const conselhosFinalDocs = await db.collection("conselhos_bimestre").find({
+      "metadata.bimestreKey": "FINAL",
+      "metadata.anoLetivo": { $in: [anoAtual, String(anoAtual)] }
+    }).toArray();
+    const byRa = /* @__PURE__ */ new Map();
+    const byTurmaNome = /* @__PURE__ */ new Map();
+    const byNome = /* @__PURE__ */ new Map();
+    for (const cDoc of conselhosFinalDocs) {
+      const delibs = cDoc?.deliberacoes && typeof cDoc.deliberacoes === "object" ? cDoc.deliberacoes : {};
+      const alunosRaw = Array.isArray(cDoc?.alunosRaw) ? cDoc.alunosRaw : [];
+      const turmaOrig = String(cDoc?.metadata?.turmaNormalizada || cDoc?.metadata?.turmaOriginal || "").trim();
+      const normTurma = normalizarTextoComparacao(turmaOrig);
+      const rawMap = /* @__PURE__ */ new Map();
+      alunosRaw.forEach((al) => {
+        if (al?.nome) {
+          rawMap.set(gerarChaveAlunoConselho(Number(al.numChamada) || 0, String(al.nome)), al);
+        }
+      });
+      for (const [chave, delib] of Object.entries(delibs)) {
+        if (!delib || typeof delib !== "object") continue;
+        const alRaw = rawMap.get(chave);
+        const nomeFallback = chave.replace(/^n\d+_/, "").replace(/_/g, " ");
+        const nomeAlvo = String(alRaw?.nome || nomeFallback || "").trim();
+        if (!nomeAlvo) continue;
+        const normNome = normalizarTextoComparacao(nomeAlvo);
+        const raClean = String(alRaw?.ra || delib?.ra || "").replace(/\D/g, "");
+        const entry = {
+          resultadoFinal: String(delib.resultadoFinal || "PENDENTE").trim().toUpperCase(),
+          turmaAnoSeguinte: String(delib.turmaAnoSeguinte || "").trim(),
+          parecer: String(delib.parecer || "").trim(),
+          statusEncaminhamento: String(delib.status || "PENDENTE").trim().toUpperCase(),
+          turmaOrigem: turmaOrig,
+          atualizadoPor: String(delib.atualizadoPor || ""),
+          atualizadoEm: String(delib.atualizadoEm || "")
+        };
+        if (raClean) byRa.set(raClean, entry);
+        if (normTurma && normNome) byTurmaNome.set(`${normTurma}|${normNome}`, entry);
+        if (normNome) byNome.set(normNome, entry);
+      }
+    }
+    const resolverParaAluno = (al) => {
+      const raClean = String(al?.ra || "").replace(/\D/g, "");
+      const normNome = normalizarTextoComparacao(al?.nome || "");
+      const normTurma = normalizarTextoComparacao(al?.turma || "");
+      const histAno = al?.conselhos_finais_historico && typeof al.conselhos_finais_historico === "object" && (al.conselhos_finais_historico[String(anoAtual)] || al.conselhos_finais_historico[anoAtual]);
+      const directCf = al?.conselho_final && Number(al.conselho_final.anoLetivo) === anoAtual ? al.conselho_final : null;
+      const fromDb = (raClean ? byRa.get(raClean) : null) || (normTurma && normNome ? byTurmaNome.get(`${normTurma}|${normNome}`) : null) || (normNome ? byNome.get(normNome) : null);
+      const candidate = [fromDb, histAno, directCf].find(
+        (c) => c && (String(c.turmaAnoSeguinte || "").trim() !== "" || c.resultadoFinal && c.resultadoFinal !== "PENDENTE")
+      ) || fromDb || histAno || directCf || null;
+      return candidate;
+    };
+    return {
+      totalTurmasConselhoFinal: conselhosFinalDocs.length,
+      resolverParaAluno
+    };
+  }
+  function resolverDestinoViradaAluno(al, delibCf) {
+    if (delibCf) {
+      const resFinal = String(delibCf.resultadoFinal || "PENDENTE").toUpperCase().trim();
+      const destRaw = String(delibCf.turmaAnoSeguinte || "").trim().toUpperCase();
+      if (resFinal === "TRANSFERIDO_BAIXA" || destRaw.includes("EGRESSO") || destRaw.includes("FORMADO") || destRaw.includes("CONCLU")) {
+        return {
+          turma: "EGRESSO",
+          status: "inativo",
+          segmento: "EGRESSO",
+          origemDestino: "CONSELHO_FINAL"
+        };
+      }
+      if (destRaw) {
+        return {
+          turma: destRaw,
+          status: "ativo",
+          segmento: inferirSegmentoPorTurmaBackend(destRaw) || String(al?.segmento || ""),
+          origemDestino: "CONSELHO_FINAL"
+        };
+      }
+    }
+    const fb = promoverTurmaFallbackBackend(al?.turma || "");
+    return {
+      ...fb,
+      segmento: fb.segmento || String(al?.segmento || ""),
+      origemDestino: "FALLBACK_PROMOCAO"
+    };
+  }
+  app.get("/api/config/ano-letivo", async (_req, res) => {
+    try {
+      const db = await getDatabase();
+      const cfg = await obterAnoLetivoConfigServer(db);
+      res.json({ sucesso: true, ...cfg });
+    } catch (err) {
+      console.error("[API Ano Letivo] Erro ao consultar ano letivo:", err);
+      res.status(500).json({ error: "Erro ao consultar ano letivo vigente." });
+    }
+  });
+  app.get("/api/admin/virada-ano-preview", async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+      const db = await getDatabase();
+      const cfg = await obterAnoLetivoConfigServer(db);
+      const anoAtual = cfg.anoLetivo;
+      const anoNovo = anoAtual + 1;
+      const alunos = await db.collection("alunos").find({}).toArray();
+      const { totalTurmasConselhoFinal, resolverParaAluno } = await construirMapaDestinoConselhoFinal(db, anoAtual);
+      let alunosNaoAtivosExcluir = 0;
+      let alunosAtivos = 0;
+      let alunosComConselhoFinal = 0;
+      let alunosFallbackPromocao = 0;
+      let alunosEgressos = 0;
+      for (const al of alunos) {
+        if (!isAlunoAtivoBackend(al)) {
+          alunosNaoAtivosExcluir++;
+          continue;
+        }
+        alunosAtivos++;
+        const cf = resolverParaAluno(al);
+        const destino = resolverDestinoViradaAluno(al, cf);
+        if (destino.origemDestino === "CONSELHO_FINAL") {
+          alunosComConselhoFinal++;
+        } else {
+          alunosFallbackPromocao++;
+        }
+        if (destino.status === "inativo") {
+          alunosEgressos++;
+        }
+      }
+      const muralCol = db.collection(resolveCollectionName("mural_recados"));
+      const muralArquivadasExcluir = await muralCol.countDocuments({
+        $or: [{ arquivado: true }, { arquivado: "true" }, { status: "arquivado" }, { status: "ARQUIVADO" }]
+      });
+      const taskFilterDone = {
+        $or: [
+          { concluido: true },
+          { concluido: "true" },
+          { concluida: true },
+          { concluida: "true" },
+          { status: { $in: ["concluido", "concluida", "CONCLUIDO", "CONCLUIDA"] } },
+          { "concluidaPor.0": { $exists: true } },
+          { "concluidoPor.0": { $exists: true } }
+        ]
+      };
+      const tarefasEquipeDone = await db.collection(resolveCollectionName("rotina_equipe")).countDocuments(taskFilterDone);
+      const rotinaPdcaDone = await db.collection(resolveCollectionName("rotina_pdca")).countDocuments(taskFilterDone);
+      const eventosDone = await db.collection(resolveCollectionName("eventos")).countDocuments({
+        $or: [
+          { concluido: true },
+          { concluido: "true" },
+          { status: { $in: ["concluido", "concluida", "CONCLUIDO", "CONCLUIDA"] } }
+        ]
+      });
+      res.json({
+        sucesso: true,
+        anoAtual,
+        anoNovo,
+        totalTurmasConselhoFinal,
+        alunosTotal: alunos.length,
+        alunosAtivos,
+        alunosNaoAtivosExcluir,
+        alunosComConselhoFinal,
+        alunosFallbackPromocao,
+        alunosEgressos,
+        muralArquivadasExcluir,
+        tarefasCumpridasExcluir: tarefasEquipeDone + rotinaPdcaDone + eventosDone
+      });
+    } catch (err) {
+      console.error("[API Virada Ano Preview] Erro:", err);
+      res.status(500).json({ error: "Erro ao calcular pr\xE9via da Virada de Ano.", details: err.message });
+    }
+  });
+  app.post("/api/admin/virada-ano-letivo", async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+      const { confirmacao, backupConfirmado } = req.body || {};
+      if (String(confirmacao || "").trim().toUpperCase() !== "VIRADA DE ANO") {
+        return res.status(400).json({ error: "Frase de confirma\xE7\xE3o inv\xE1lida. Digite exatamente VIRADA DE ANO." });
+      }
+      if (!backupConfirmado) {
+        return res.status(400).json({
+          error: "O backup integral do banco precisa ser gerado antes de executar a Virada de Ano."
+        });
+      }
+      const db = await getDatabase();
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const cfg = await obterAnoLetivoConfigServer(db);
+      const anoAtual = cfg.anoLetivo;
+      const anoNovo = anoAtual + 1;
+      const userNome = user.nome || user.email || "DIRETOR";
+      const alunosCol = db.collection("alunos");
+      const todosAlunos = await alunosCol.find({}).toArray();
+      const { resolverParaAluno } = await construirMapaDestinoConselhoFinal(db, anoAtual);
+      const idsNaoAtivos = [];
+      const bulkAlunosOps = [];
+      let alunosPromovidosConselho = 0;
+      let alunosPromovidosFallback = 0;
+      let alunosEgressos = 0;
+      for (const al of todosAlunos) {
+        if (!isAlunoAtivoBackend(al)) {
+          idsNaoAtivos.push(al._id);
+          continue;
+        }
+        const delibCf = resolverParaAluno(al);
+        const destino = resolverDestinoViradaAluno(al, delibCf);
+        if (destino.origemDestino === "CONSELHO_FINAL") {
+          alunosPromovidosConselho++;
+        } else {
+          alunosPromovidosFallback++;
+        }
+        if (destino.status === "inativo") {
+          alunosEgressos++;
+        }
+        const historicoFreqAnos = al.historico_frequencia_anos && typeof al.historico_frequencia_anos === "object" ? { ...al.historico_frequencia_anos } : {};
+        if (al.presenca_anual || al.presenca_atual || al.frequencia_atual || al.atrasos) {
+          historicoFreqAnos[String(anoAtual)] = {
+            anoLetivo: anoAtual,
+            turma: String(al.turma || ""),
+            presenca_anual: al.presenca_anual || al.presenca_atual || al.presenca || "",
+            frequencia_atual: al.frequencia_atual || null,
+            atrasos: Number(al.atrasos) || 0,
+            encerradoEm: nowIso
+          };
+        }
+        const historicoCf = al.conselhos_finais_historico && typeof al.conselhos_finais_historico === "object" ? { ...al.conselhos_finais_historico } : {};
+        if (delibCf && !historicoCf[String(anoAtual)]) {
+          historicoCf[String(anoAtual)] = {
+            anoLetivo: anoAtual,
+            turmaOrigem: delibCf.turmaOrigem || String(al.turma || ""),
+            statusEncaminhamento: delibCf.statusEncaminhamento || "PENDENTE",
+            statusEncaminhamentoLabel: delibCf.statusEncaminhamentoLabel || delibCf.statusEncaminhamento || "Pendente",
+            resultadoFinal: delibCf.resultadoFinal || "PENDENTE",
+            resultadoFinalLabel: delibCf.resultadoFinalLabel || delibCf.resultadoFinal || "Pendente",
+            turmaAnoSeguinte: delibCf.turmaAnoSeguinte || destino.turma,
+            parecer: delibCf.parecer || "",
+            atualizadoPor: delibCf.atualizadoPor || userNome,
+            atualizadoEm: delibCf.atualizadoEm || nowIso
+          };
+        } else if (al.conselho_final && Number(al.conselho_final.anoLetivo) === anoAtual && !historicoCf[String(anoAtual)]) {
+          historicoCf[String(anoAtual)] = al.conselho_final;
+        }
+        const marcarArrayEncerrado = (arr) => Array.isArray(arr) ? arr.map(
+          (item) => item && typeof item === "object" && !item.encerradoNaVirada && !(Number(item.anoLetivoRegistro) >= anoNovo) ? { ...item, encerradoNaVirada: true, anoLetivoRegistro: Number(item.anoLetivoRegistro) || anoAtual } : item
+        ) : arr;
+        const updateSet = {
+          turma: destino.turma,
+          ...destino.segmento ? { segmento: destino.segmento } : {},
+          status: destino.status,
+          anoLetivoAtivo: anoNovo,
+          historico_frequencia_anos: historicoFreqAnos,
+          conselhos_finais_historico: historicoCf,
+          // 1. Limpar Notas
+          fechamento_notas: {},
+          fechamentos: {},
+          notas: {},
+          boletim: {},
+          media_geral: null,
+          situacao_final_ano: "",
+          turma_ano_seguinte: "",
+          // 2. Limpar Eletivas
+          eletivas: "",
+          eletiva: "",
+          eletiva_1_2026: "",
+          eletiva_2_sem: "",
+          eletiva_1: "",
+          eletiva1: "",
+          eletiva_2026: "",
+          disciplinaEletiva: "",
+          // 3. Limpar Clubes
+          clube: "",
+          clube_juvenil: "",
+          clubes: "",
+          clubeJuvenil: "",
+          clube_2026: "",
+          // 4. Limpar Tutor
+          tutor: "",
+          tutor_2026: "",
+          tutor_2027: "",
+          tutor_pei: "",
+          tutoria: "",
+          tutor2026: "",
+          professorTutor: "",
+          // 5. Zerar frequência e alertas vigentes para o novo ano letivo (histórico preservado em historico_frequencia_anos)
+          presenca_anual: "",
+          presenca_26_06: "",
+          presenca_15_06: "",
+          presenca_1_sem: "",
+          presenca_2_sem: "",
+          presenca_atual: "",
+          presenca: "",
+          frequencia_atual: null,
+          frequencia_anterior: null,
+          frequencia_ajustada_direcao: false,
+          motivo_ajuste_frequencia: "",
+          justificativa_ajuste_frequencia: "",
+          historico_presenca: [],
+          atrasos: 0,
+          sla_busca_ativa: "",
+          ultimo_contato_ba: ""
+        };
+        if (Array.isArray(al.ocorrencias)) updateSet.ocorrencias = marcarArrayEncerrado(al.ocorrencias);
+        if (Array.isArray(al.registros)) updateSet.registros = marcarArrayEncerrado(al.registros);
+        if (Array.isArray(al.acoes)) updateSet.acoes = marcarArrayEncerrado(al.acoes);
+        bulkAlunosOps.push({
+          updateOne: {
+            filter: { _id: al._id },
+            update: { $set: updateSet }
+          }
+        });
+      }
+      let alunosNaoAtivosDeletados = 0;
+      if (idsNaoAtivos.length > 0) {
+        const delAlRes = await alunosCol.deleteMany({ _id: { $in: idsNaoAtivos } });
+        alunosNaoAtivosDeletados = delAlRes.deletedCount || idsNaoAtivos.length;
+      }
+      if (bulkAlunosOps.length > 0) {
+        await alunosCol.bulkWrite(bulkAlunosOps, { ordered: false });
+      }
+      const muralCol = db.collection(resolveCollectionName("mural_recados"));
+      const delMuralRes = await muralCol.deleteMany({
+        $or: [{ arquivado: true }, { arquivado: "true" }, { status: "arquivado" }, { status: "ARQUIVADO" }]
+      });
+      const muralArquivadasDeletadas = delMuralRes.deletedCount || 0;
+      const taskFilterDone = {
+        $or: [
+          { concluido: true },
+          { concluido: "true" },
+          { concluida: true },
+          { concluida: "true" },
+          { status: { $in: ["concluido", "concluida", "CONCLUIDO", "CONCLUIDA"] } },
+          { "concluidaPor.0": { $exists: true } },
+          { "concluidoPor.0": { $exists: true } }
+        ]
+      };
+      const tarefasEquipeCol = db.collection(resolveCollectionName("rotina_equipe"));
+      const rotinaPdcaCol = db.collection(resolveCollectionName("rotina_pdca"));
+      const eventosCol = db.collection(resolveCollectionName("eventos"));
+      const delTarefasEquipe = await tarefasEquipeCol.deleteMany(taskFilterDone);
+      const delRotinaPdca = await rotinaPdcaCol.deleteMany(taskFilterDone);
+      const delEventosDone = await eventosCol.deleteMany({
+        $or: [
+          { concluido: true },
+          { concluido: "true" },
+          { status: { $in: ["concluido", "concluida", "CONCLUIDO", "CONCLUIDA"] } }
+        ]
+      });
+      const tarefasCumpridasDeletadas = (delTarefasEquipe.deletedCount || 0) + (delRotinaPdca.deletedCount || 0) + (delEventosDone.deletedCount || 0);
+      const cutoffSet = {
+        $set: {
+          encerradoNaVirada: true,
+          anoLetivoRegistro: anoAtual,
+          anoCorteVigencia: anoNovo
+        }
+      };
+      const cutoffFilter = {
+        encerradoNaVirada: { $ne: true },
+        $or: [
+          { anoLetivo: { $lte: anoAtual } },
+          { anoLetivo: { $lte: String(anoAtual) } },
+          { anoLetivo: { $exists: false } },
+          { anoLetivo: null },
+          { data: { $lt: `${anoNovo}-01-01` } }
+        ]
+      };
+      const colecoesOperacionaisAno = [
+        "ocorrencias",
+        "busca_ativa",
+        "frequencia_diaria",
+        "notificacoes_tutor",
+        "auditoria_frequencia",
+        "substituicoes_diarias",
+        "substituicoes_pei",
+        "atas_escolares",
+        "historico_atrasos",
+        "professores_anotacoes",
+        "fechamento_notas"
+      ];
+      let registrosOperacionaisEncerrados = 0;
+      for (const colNome of colecoesOperacionaisAno) {
+        try {
+          const targetCol = db.collection(resolveCollectionName(colNome));
+          const upRes = await targetCol.updateMany(cutoffFilter, cutoffSet);
+          registrosOperacionaisEncerrados += upRes.modifiedCount || 0;
+        } catch {
+        }
+      }
+      const upMural = await muralCol.updateMany(cutoffFilter, cutoffSet);
+      registrosOperacionaisEncerrados += upMural.modifiedCount || 0;
+      const upEventos = await eventosCol.updateMany(
+        {
+          encerradoNaVirada: { $ne: true },
+          data: { $lt: `${anoNovo}-01-01` }
+        },
+        cutoffSet
+      );
+      registrosOperacionaisEncerrados += upEventos.modifiedCount || 0;
+      const upTarefasPontuais = await tarefasEquipeCol.updateMany(
+        {
+          encerradoNaVirada: { $ne: true },
+          $or: [
+            { frequencia: { $regex: /pontual/i } },
+            { prazo: { $lt: `${anoNovo}-01-01` } },
+            { dataLimite: { $lt: `${anoNovo}-01-01` } }
+          ]
+        },
+        cutoffSet
+      );
+      registrosOperacionaisEncerrados += upTarefasPontuais.modifiedCount || 0;
+      const colConfigEscola = db.collection(resolveCollectionName("config_escola"));
+      await colConfigEscola.updateOne(
+        { $or: [{ id: "ano_letivo_vigente" }, { docId: "ano_letivo_vigente" }] },
+        {
+          $set: {
+            id: "ano_letivo_vigente",
+            docId: "ano_letivo_vigente",
+            anoLetivo: anoNovo,
+            anoAnterior: anoAtual,
+            ultimaViradaEm: nowIso,
+            executadoPor: userNome
+          }
+        },
+        { upsert: true }
+      );
+      await db.collection("audit_logs").insertOne({
+        modulo: "Virada de Ano Letivo",
+        acao: "VIRADA_ANO_LETIVO_AUTOMATICA",
+        descricao: `Virada de Ano Letivo ${anoAtual} \u2192 ${anoNovo} executada por ${userNome}: ${alunosNaoAtivosDeletados} n\xE3o-ativos removidos, ${muralArquivadasDeletadas} recados arquivados removidos, ${tarefasCumpridasDeletadas} tarefas cumpridas removidas, ${bulkAlunosOps.length} alunos ativos consolidados (${alunosPromovidosConselho} via Conselho Final, ${alunosPromovidosFallback} via regra l\xF3gica).`,
+        usuario: userNome,
+        role: user.realRole,
+        data: nowIso,
+        detalhes: {
+          anoAtual,
+          anoNovo,
+          alunosNaoAtivosDeletados,
+          alunosAtivosConsolidados: bulkAlunosOps.length,
+          alunosPromovidosConselho,
+          alunosPromovidosFallback,
+          alunosEgressos,
+          muralArquivadasDeletadas,
+          tarefasCumpridasDeletadas,
+          registrosOperacionaisEncerrados
+        }
+      });
+      res.json({
+        sucesso: true,
+        anoAnterior: anoAtual,
+        anoNovo,
+        resumo: {
+          alunosNaoAtivosDeletados,
+          alunosAtivosConsolidados: bulkAlunosOps.length,
+          alunosPromovidosConselho,
+          alunosPromovidosFallback,
+          alunosEgressos,
+          muralArquivadasDeletadas,
+          tarefasCumpridasDeletadas,
+          registrosOperacionaisEncerrados
+        }
+      });
+    } catch (err) {
+      console.error("[API Virada de Ano] Erro fatal na virada:", err);
+      res.status(500).json({ error: "Erro ao executar a Virada de Ano Letivo.", details: err.message });
+    }
+  });
   app.post("/api/frequencia-sed/salvar-lote", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
         return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para gravar frequ\xEAncia SED no banco." });
       }
-      if (!["DIRETOR", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(realUser.realRole)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(realUser.realRole)) {
         return res.status(403).json({
           error: `Acesso negado: Perfil real "${realUser.realRole}" n\xE3o tem permiss\xE3o para gravar frequ\xEAncia SED em lote.`
         });
@@ -2472,8 +6371,7 @@ ${extractedText}` }
       if (!aluno || !aluno.nome) {
         return res.status(400).json({ error: "Dados do estudante s\xE3o obrigat\xF3rios para a an\xE1lise individualizada." });
       }
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+      const ai = getSharedGeminiClient();
       const nomeAluno = String(aluno.nome || "").toUpperCase();
       const turmaAluno = String(aluno.turma || aluno.serie || "N\xE3o informada").toUpperCase();
       const raAluno = String(aluno.ra || "").trim();
@@ -2554,21 +6452,27 @@ ${ocorrenciasFormatadas}
 DIRETRIZ DE EST\xC1GIO:
 ${estagioDesejado && estagioDesejado !== "auto" ? `O operador solicitou explicitamente o est\xE1gio: "${estagioDesejado}". Ajuste a mensagem para atender com precis\xE3o esta etapa.` : "Identifique AUTOMATICAMENTE o est\xE1gio ideal conforme a Resolu\xE7\xE3o SEDUC n\xBA 39/2023, avaliando o excesso de contatos sem resposta, hist\xF3rico de reincid\xEAncia, gravidade das aus\xEAncias e se j\xE1 esgotou as inst\xE2ncias escolares para Conselho Tutelar ou Minist\xE9rio P\xFAblico."}
 `;
-      const modelosDisponiveis = ["gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-flash-latest"];
+      const modelosDisponiveis = sortCandidatesByHealth([
+        { model: "gemini-3.1-flash-lite" },
+        { model: "gemini-4-hydrogen" }
+      ]).map((c) => c.model);
       let jsonResult;
       let sucesso = false;
       if (ai) {
         for (const modelo of modelosDisponiveis) {
           if (sucesso) break;
           try {
+            const configPayload = {
+              systemInstruction,
+              responseMimeType: "application/json"
+            };
+            if (modelo !== "gemini-4-hydrogen") {
+              configPayload.temperature = 0.3;
+            }
             const response = await ai.models.generateContent({
               model: modelo,
               contents: promptUser,
-              config: {
-                systemInstruction,
-                temperature: 0.3,
-                responseMimeType: "application/json"
-              }
+              config: configPayload
             });
             const responseText = response.text || "{}";
             try {
@@ -2901,7 +6805,10 @@ ${resumoDossieTexto ? `
 \u2022 S\xEDntese Integrada do Dossi\xEA:
 ${resumoDossieTexto}` : ""}
 --- FIM DO DOSSI\xCA ---`;
-      const modelosDisponiveis = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+      const modelosDisponiveis = sortCandidatesByHealth([
+        { model: "gemini-3.1-flash-lite" },
+        { model: "gemini-4-hydrogen" }
+      ]).map((c) => c.model);
       let textoGerado = "";
       if (ai) {
         for (const modelo of modelosDisponiveis) {
@@ -2968,15 +6875,25 @@ ${resumoDossieTexto}` : ""}
   });
   app.post("/api/ai/gravar-ata", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({
+          error: "Autentica\xE7\xE3o obrigat\xF3ria para utilizar o Gerador de Atas por Voz."
+        });
+      }
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: `Acesso restrito: O Gerador de Atas \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG, PAAC e GOE (perfil: "${realUser.realRole}").`
+        });
+      }
       const { audioBase64, mimeType, tipoDocumento, tituloContexto, participantesIniciais } = req.body;
       if (!audioBase64) {
         return res.status(400).json({ error: "Nenhum \xE1udio fornecido para transcri\xE7\xE3o e diariza\xE7\xE3o." });
       }
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      if (!apiKey) {
+      const ai = getSharedGeminiClient();
+      if (!ai) {
         return res.status(500).json({ error: "Chave do servi\xE7o de Intelig\xEAncia Artificial n\xE3o configurada." });
       }
-      const ai = new GoogleGenAI({ apiKey });
       const cleanBase64 = String(audioBase64).replace(/^data:audio\/[a-zA-Z0-9\-\.\+]+;base64,/, "").replace(/^data:application\/[a-zA-Z0-9\-\.\+]+;base64,/, "");
       const audioMimeType = mimeType || "audio/webm";
       const tipo = tipoDocumento || "ata_reuniao";
@@ -3046,7 +6963,7 @@ Processe o \xE1udio em anexo, diferencie todas as vozes e retorne o JSON estrutu
         }
       };
       const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
+        model: "gemini-4-hydrogen",
         contents: [
           {
             role: "user",
@@ -3072,7 +6989,6 @@ Processe o \xE1udio em anexo, diferencie todas as vozes e retorne o JSON estrutu
       });
     }
   });
-  let cachedGeminiAtaClient = null;
   const limparMarkdownParaPlainText = (txt) => String(txt || "").replace(/^```[\s\S]*?\n/, "").replace(/```$/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\*([^*]+)\*/g, "$1").replace(/^#{1,6}\s+/gm, "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   app.post("/api/ai/estruturar-ata", async (req, res) => {
     try {
@@ -3082,9 +6998,9 @@ Processe o \xE1udio em anexo, diferencie todas as vozes e retorne o JSON estrutu
           error: "Autentica\xE7\xE3o obrigat\xF3ria para utilizar o Gerador de Atas Inteligentes."
         });
       }
-      if (!["DIRETOR", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(realUser.realRole)) {
         return res.status(403).json({
-          error: `Acesso restrito: O Gerador de Atas \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG (perfil: "${realUser.realRole}").`
+          error: `Acesso restrito: O Gerador de Atas \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG, PAAC e GOE (perfil: "${realUser.realRole}").`
         });
       }
       const {
@@ -3103,23 +7019,12 @@ Processe o \xE1udio em anexo, diferencie todas as vozes e retorne o JSON estrutu
           error: "Preencha o campo de Notas Brutas com os pontos principais da reuni\xE3o ou atendimento para estruturar a ata."
         });
       }
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      if (!apiKey) {
+      const ai = getSharedGeminiClient();
+      if (!ai) {
         return res.status(500).json({
           error: "Chave da API Gemini n\xE3o configurada no servidor (GEMINI_API_KEY)."
         });
       }
-      if (!cachedGeminiAtaClient) {
-        cachedGeminiAtaClient = new GoogleGenAI({
-          apiKey,
-          httpOptions: {
-            headers: {
-              "User-Agent": "aistudio-build"
-            }
-          }
-        });
-      }
-      const ai = cachedGeminiAtaClient;
       const agora = /* @__PURE__ */ new Date();
       let refDate = agora;
       if (dataAta && /^\d{4}-\d{2}-\d{2}$/.test(String(dataAta).trim())) {
@@ -3179,43 +7084,91 @@ Processe o \xE1udio em anexo, diferencie todas as vozes e retorne o JSON estrutu
       const mesPorExtenso = mesesExtenso[refDate.getMonth()] || "novembro";
       const anoNum = refDate.getFullYear();
       const horarioStr = String(horarioAta || "").trim() || agora.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-      const listaEstudantesTxt = Array.isArray(estudantes) && estudantes.length > 0 ? estudantes.map((e) => `${String(e.nome || "").trim()}${e.turma ? ` (${e.turma})` : ""}${e.ra ? ` - RA ${e.ra}` : ""}`).join("; ") : "Nenhum estudante vinculado.";
-      const listaFuncionariosTxt = Array.isArray(funcionarios) && funcionarios.length > 0 ? funcionarios.map((f) => `${String(f.nome || "").trim()}${f.cargo ? ` (${f.cargo})` : ""}`).join("; ") : "Nenhum funcion\xE1rio selecionado.";
-      const outrosTxt = String(outrosParticipantes || "").trim() || "Nenhum outro participante.";
+      const ataCfg = getTipoAtaConfig(tipoAta);
+      const localEfetivo = String(localAta || "").trim() || ataCfg.defaultLocal;
+      const estudantesEfetivos = ataCfg.showEstudantes && Array.isArray(estudantes) ? estudantes : [];
+      const funcionariosEfetivos = ataCfg.showFuncionarios && Array.isArray(funcionarios) ? funcionarios : [];
+      const outrosEfetivo = ataCfg.showOutros ? String(outrosParticipantes || "").trim() : "";
+      const listaEstudantesTxt = estudantesEfetivos.length > 0 ? estudantesEfetivos.map((e) => `${String(e.nome || "").trim()}${e.turma ? ` (${e.turma})` : ""}${e.ra ? ` - RA ${e.ra}` : ""}`).join("; ") : "Nenhum estudante vinculado.";
+      const listaFuncionariosTxt = funcionariosEfetivos.length > 0 ? funcionariosEfetivos.map((f) => `${String(f.nome || "").trim()}${f.cargo ? ` (${f.cargo})` : ""}`).join("; ") : "Nenhum funcion\xE1rio selecionado.";
+      const outrosTxt = outrosEfetivo || "Nenhum outro participante.";
+      const participantesLinhas = [];
+      if (ataCfg.showFuncionarios) {
+        participantesLinhas.push(`Funcion\xE1rios: ${listaFuncionariosTxt}`);
+      }
+      if (ataCfg.showEstudantes) {
+        participantesLinhas.push(`Estudantes: ${listaEstudantesTxt}`);
+      }
+      if (ataCfg.showOutros) {
+        participantesLinhas.push(`Outros Presentes: ${outrosTxt}`);
+      }
       const systemInstruction = `Voc\xEA \xE9 o Redator Oficial da E.E. Cl\xF3vis de Lucca (PEI / SEDUC-SP). Transforme as notas brutas em ATA FORMAL no padr\xE3o tradicional do Estado de S\xE3o Paulo para Livro Ata f\xEDsico.
 
 REGRAS:
-1. Abertura obrigat\xF3ria: "Aos ${diaPorExtenso} dias do m\xEAs de ${mesPorExtenso} do ano de ${anoNum}, \xE0s ${horarioStr}, nas ${localAta}, reuniram-se..." citando o tipo ("${tipoAta}") e todos os presentes.
-2. Redija de 3 a 4 par\xE1grafos longos, coesos e impessoais (3\xAA pessoa: "registrou-se", "esclareceu-se", "pactuou-se").
-3. Linguagem estritamente t\xE9cnica, polida, diplom\xE1tica e juridicamente segura: elimine g\xEDrias, ju\xEDzos de valor, r\xF3tulos cl\xEDnicos ou termos que exponham a equipe escolar ou estudantes, mantendo fidelidade aos fatos e encaminhamentos.
-4. SA\xCDDA SOMENTE EM TEXTO SIMPLES (plain text): proibido Markdown (**, *, #, -, \u2022) ou t\xEDtulos. Separe par\xE1grafos apenas com uma linha em branco (\\n\\n).
-5. Encerre no molde cl\xE1ssico: "Nada mais havendo a tratar, deu-se por encerrada a presente reuni\xE3o, da qual, para constar, eu, na qualidade de respons\xE1vel pela lavratura, redigi a presente ata que, lida e achada conforme, segue assinada pelos presentes."
-6. Logo ap\xF3s o encerramento, adicione exatamente uma linha contendo apenas "---RESUMO_DOSSIE---" seguida de 1 a 2 frases curtas, impessoais e objetivas resumindo o que foi tratado e decidido para constar no Dossi\xEA do estudante.`;
-      const promptUser = `Tipo: ${tipoAta} | Data/Hora: ${refDate.toLocaleDateString("pt-BR")} \xE0s ${horarioStr}
-Funcion\xE1rios: ${listaFuncionariosTxt}
-Estudantes: ${listaEstudantesTxt}
-Outros Presentes: ${outrosTxt}
+1. Abertura obrigat\xF3ria: "Aos ${diaPorExtenso} dias do m\xEAs de ${mesPorExtenso} do ano de ${anoNum}, \xE0s ${horarioStr}, nas ${localEfetivo}, reuniram-se..." citando o tipo ("${tipoAta}") e exclusivamente os participantes pertinentes a esta natureza de reuni\xE3o.
+2. Natureza espec\xEDfica deste tipo de ata (${tipoAta}): ${ataCfg.promptContexto}
+3. Redija de 3 a 4 par\xE1grafos longos, coesos e impessoais (3\xAA pessoa: "registrou-se", "esclareceu-se", "pactuou-se").
+4. Linguagem estritamente t\xE9cnica, polida, diplom\xE1tica e juridicamente segura: elimine g\xEDrias, ju\xEDzos de valor, r\xF3tulos cl\xEDnicos ou termos que exponham a equipe escolar ou estudantes, mantendo fidelidade aos fatos e encaminhamentos.
+5. SA\xCDDA SOMENTE EM TEXTO SIMPLES (plain text): proibido Markdown (**, *, #, -, \u2022) ou t\xEDtulos. Separe par\xE1grafos apenas com uma linha em branco (\\n\\n).
+6. Encerre no molde cl\xE1ssico: "Nada mais havendo a tratar, deu-se por encerrada a presente reuni\xE3o, da qual, para constar, eu, na qualidade de respons\xE1vel pela lavratura, redigi a presente ata que, lida e achada conforme, segue assinada pelos presentes."
+7. Logo ap\xF3s o encerramento, adicione exatamente uma linha contendo apenas "---RESUMO_DOSSIE---" seguida de 1 a 2 frases curtas, impessoais e objetivas resumindo o que foi tratado e decidido para constar no ${ataCfg.showEstudantes ? "Dossi\xEA dos envolvidos e hist\xF3rico da equipe" : "hist\xF3rico funcional da equipe escolar"}.`;
+      const promptUser = `Tipo: ${tipoAta} | Categoria: ${ataCfg.categoriaLabel} | Data/Hora: ${refDate.toLocaleDateString("pt-BR")} \xE0s ${horarioStr}
+${participantesLinhas.join("\n")}
 Notas Brutas:
 ${String(notasBrutas).trim()}`;
       const formatarErroGeminiAmigavel = (err) => {
         const rawMsg = String(err?.message || err || "");
-        const is429 = err?.status === 429 || rawMsg.includes('"code":429') || rawMsg.includes("RESOURCE_EXHAUSTED") || rawMsg.includes("quota");
-        if (is429) {
+        const lower = rawMsg.toLowerCase();
+        if (isGeminiDailyQuotaError(err)) {
           return {
             status: 429,
-            message: "Limite di\xE1rio de requisi\xE7\xF5es gratuitas da API Gemini atingido (429 RESOURCE_EXHAUSTED). Para aumentar a cota imediatamente, selecione ou vincule uma chave com faturamento ativo no painel Settings > Secrets."
+            message: "A cota di\xE1ria gratuita da chave Gemini API foi atingida (429). Para aumentar o limite imediatamente, selecione uma chave com faturamento ativo em Settings > Secrets ou aguarde a renova\xE7\xE3o di\xE1ria.",
+            retryable: false
           };
         }
-        const is403 = err?.status === 403 || rawMsg.includes("PERMISSION_DENIED");
+        if (isGeminiQuotaError(err)) {
+          return {
+            status: 429,
+            message: "Limite tempor\xE1rio de requisi\xE7\xF5es por minuto da API Gemini atingido (429). Aguarde cerca de 30 segundos e tente novamente, ou utilize uma chave com faturamento ativo em Settings > Secrets.",
+            retryable: false
+          };
+        }
+        const is403 = err?.status === 403 || rawMsg.includes("PERMISSION_DENIED") || rawMsg.includes("API_KEY_INVALID");
         if (is403) {
           return {
             status: 403,
-            message: "Permiss\xE3o negada na chave da API Gemini (403). Verifique a chave configurada em Settings > Secrets."
+            message: "Permiss\xE3o negada ou chave da API Gemini inv\xE1lida (403). Verifique a chave configurada em Settings > Secrets.",
+            retryable: false
+          };
+        }
+        const isTimeout = lower.includes("timeout") || lower.includes("etimedout");
+        if (isTimeout) {
+          return {
+            status: 504,
+            message: "O servi\xE7o de IA demorou mais do que o esperado para responder. Aguarde alguns segundos e clique novamente em Estruturar Ata com IA.",
+            retryable: true
+          };
+        }
+        const is503 = err?.status === 503 || rawMsg.includes('"code":503') || rawMsg.includes("UNAVAILABLE") || lower.includes("high demand") || lower.includes("overloaded");
+        if (is503) {
+          return {
+            status: 503,
+            message: "O servi\xE7o Gemini AI est\xE1 temporariamente com alta demanda nos servidores do Google (503). Aguarde alguns segundos e clique novamente em Estruturar Ata com IA.",
+            retryable: true
+          };
+        }
+        const is404 = err?.status === 404 || rawMsg.includes('"code":404') || rawMsg.includes("NOT_FOUND");
+        if (is404) {
+          return {
+            status: 502,
+            message: "Modelo Gemini indispon\xEDvel no momento (404). Tente novamente em instantes.",
+            retryable: true
           };
         }
         return {
           status: err?.status === 400 ? 400 : 500,
-          message: rawMsg.length > 260 ? "Erro ao consultar o servi\xE7o Gemini AI. Tente novamente em instantes." : rawMsg || "Erro ao estruturar ata com Gemini AI."
+          message: rawMsg.length > 260 ? "Erro ao consultar o servi\xE7o Gemini AI. Tente novamente em instantes." : rawMsg || "Erro ao estruturar ata com Gemini AI.",
+          retryable: err?.status !== 400
         };
       };
       const extrairAtaEResumo = (rawFull) => {
@@ -3224,10 +7177,38 @@ ${String(notasBrutas).trim()}`;
         const resumoLimpo2 = limparMarkdownParaPlainText(partes[1] || "");
         return { textoAtaLimpo: textoAtaLimpo2, resumoLimpo: resumoLimpo2 };
       };
-      const ataCandidates = [
-        { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL },
-        { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW }
+      const ataCandidatesBase = [
+        { model: "gemini-3.1-flash-lite", timeoutMs: 16e3 },
+        { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22e3 }
       ];
+      const ataCandidates = sortCandidatesByHealth(ataCandidatesBase);
+      const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const retryDelaysMs = [0, 1500, 2500, 3500, 4500, 5500];
+      const withJitter = (baseMs) => baseMs <= 0 ? 0 : baseMs + Math.floor(Math.random() * 500);
+      const isFatalAuthOrBadReq = (err) => {
+        const status = Number(err?.status || err?.code || 0);
+        const raw = String(err?.message || err || "");
+        return status === 403 || status === 400 || raw.includes("PERMISSION_DENIED") || raw.includes("API_KEY_INVALID");
+      };
+      const isTimeoutErr = (err) => {
+        const raw = String(err?.message || err || "").toLowerCase();
+        return raw.includes("timeout") || raw.includes("etimedout");
+      };
+      const consumirStreamComPrazo = async (responseStream, maxMs, label, onDelta, shouldStop) => {
+        const iterator = responseStream[Symbol.asyncIterator]();
+        const deadline = Date.now() + maxMs;
+        while (true) {
+          if (shouldStop()) break;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            throw new Error(`Timeout de ${Math.round(maxMs / 1e3)}s no modelo ${label}`);
+          }
+          const nextStep = await withGeminiTimeout(iterator.next(), remaining, label);
+          if (nextStep.done) break;
+          const delta = nextStep.value?.text || "";
+          if (delta) onDelta(delta);
+        }
+      };
       if (stream) {
         res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
         res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -3236,59 +7217,150 @@ ${String(notasBrutas).trim()}`;
         if (typeof res.flushHeaders === "function") {
           res.flushHeaders();
         }
+        let clientClosed = false;
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            clientClosed = true;
+          }
+        });
+        const heartbeatTimer = setInterval(() => {
+          if (!clientClosed && !res.writableEnded) {
+            try {
+              res.write(`: keep-alive
+
+`);
+              if (typeof res.flush === "function") res.flush();
+            } catch {
+            }
+          }
+        }, 2500);
         let fullText = "";
         let modeloUsado2 = ataCandidates[0].model;
         let lastErr2 = null;
-        let streamIniciado = false;
-        for (const cand of ataCandidates) {
-          try {
-            fullText = "";
-            modeloUsado2 = cand.model;
-            const responseStream = await ai.models.generateContentStream({
-              model: cand.model,
-              contents: promptUser,
-              config: {
-                systemInstruction,
-                thinkingConfig: { thinkingLevel: cand.thinkingLevel }
-              }
-            });
-            let enviadoLen = 0;
-            for await (const chunk of responseStream) {
-              const delta = chunk.text || "";
-              if (!delta) continue;
-              streamIniciado = true;
-              fullText += delta;
-              const markerPos = fullText.search(/---+\s*RESUMO_DOSSIE/i);
-              const safeLimit = markerPos >= 0 ? markerPos : Math.max(0, fullText.length - 18);
-              if (safeLimit > enviadoLen) {
-                const novoTrecho = fullText.slice(enviadoLen, safeLimit);
-                enviadoLen = safeLimit;
-                if (novoTrecho) {
-                  res.write(`data: ${JSON.stringify({ chunk: novoTrecho })}
+        let lastTransientErr2 = null;
+        let lastQuotaErr2 = null;
+        let streamCompleted = false;
+        let enviouAlgumChunk = false;
+        const rateLimitedModels2 = /* @__PURE__ */ new Set();
+        try {
+          outerStreamLoop:
+            for (let round = 0; round < retryDelaysMs.length; round++) {
+              if (clientClosed) break;
+              if (retryDelaysMs[round] > 0) {
+                res.write(`data: ${JSON.stringify({ status: `Alta demanda na IA \u2014 tentativa ${round + 1} de ${retryDelaysMs.length}...` })}
 
 `);
-                  if (typeof res.flush === "function") res.flush();
+                if (typeof res.flush === "function") res.flush();
+                await sleepMs(withJitter(retryDelaysMs[round]));
+              }
+              let anyTransient = false;
+              const roundCandidates = sortCandidatesByHealth(ataCandidatesBase).filter((c) => !rateLimitedModels2.has(c.model));
+              if (roundCandidates.length === 0) break;
+              const usarDiretoNestaRodada = round % 2 === 1;
+              for (const cand of roundCandidates) {
+                if (clientClosed) break outerStreamLoop;
+                try {
+                  if (enviouAlgumChunk) {
+                    res.write(`data: ${JSON.stringify({ reset: true })}
+
+`);
+                    if (typeof res.flush === "function") res.flush();
+                    enviouAlgumChunk = false;
+                  }
+                  fullText = "";
+                  modeloUsado2 = cand.model;
+                  const configObj = { systemInstruction };
+                  if (cand.thinkingLevel) {
+                    configObj.thinkingConfig = { thinkingLevel: cand.thinkingLevel };
+                  }
+                  if (usarDiretoNestaRodada) {
+                    const directResp = await withGeminiTimeout(
+                      ai.models.generateContent({
+                        model: cand.model,
+                        contents: promptUser,
+                        config: configObj
+                      }),
+                      cand.timeoutMs + 4e3,
+                      cand.model
+                    );
+                    fullText = (directResp.text || "").trim();
+                  } else {
+                    const responseStream = await withGeminiTimeout(
+                      ai.models.generateContentStream({
+                        model: cand.model,
+                        contents: promptUser,
+                        config: configObj
+                      }),
+                      cand.timeoutMs,
+                      cand.model
+                    );
+                    let enviadoLen = 0;
+                    await consumirStreamComPrazo(
+                      responseStream,
+                      cand.timeoutMs + 1e4,
+                      cand.model,
+                      (delta) => {
+                        fullText += delta;
+                        const markerPos = fullText.search(/---+\s*RESUMO_DOSSIE/i);
+                        const safeLimit = markerPos >= 0 ? markerPos : Math.max(0, fullText.length - 18);
+                        if (safeLimit > enviadoLen) {
+                          const novoTrecho = fullText.slice(enviadoLen, safeLimit);
+                          enviadoLen = safeLimit;
+                          if (novoTrecho) {
+                            enviouAlgumChunk = true;
+                            res.write(`data: ${JSON.stringify({ chunk: novoTrecho })}
+
+`);
+                            if (typeof res.flush === "function") res.flush();
+                          }
+                        }
+                      },
+                      () => clientClosed
+                    );
+                  }
+                  if (fullText.trim()) {
+                    clearGeminiModelHealth(cand.model);
+                    lastErr2 = null;
+                    lastTransientErr2 = null;
+                    streamCompleted = true;
+                    break outerStreamLoop;
+                  }
+                } catch (candErr) {
+                  lastErr2 = candErr;
+                  fullText = "";
+                  if (isFatalAuthOrBadReq(candErr)) {
+                    console.warn(`[API AI Estruturar Ata Stream] Erro fatal em ${cand.model}:`, String(candErr?.message || candErr || "").slice(0, 180));
+                    break outerStreamLoop;
+                  }
+                  if (isGeminiQuotaError(candErr)) {
+                    lastQuotaErr2 = candErr;
+                    rateLimitedModels2.add(cand.model);
+                    markGeminiModelQuotaExhausted(cand.model, candErr);
+                  } else if (isTransientGeminiError(candErr) || isTimeoutErr(candErr)) {
+                    lastTransientErr2 = candErr;
+                    anyTransient = true;
+                    markGeminiModelCooldown(cand.model, 15e3);
+                  }
+                  console.warn(`[API AI Estruturar Ata Stream][rodada ${round + 1}/${retryDelaysMs.length}][${usarDiretoNestaRodada ? "direto" : "stream"}] Falha em ${cand.model}:`, String(candErr?.message || candErr || "").slice(0, 180));
                 }
               }
+              if (!anyTransient) break;
             }
-            lastErr2 = null;
-            break;
-          } catch (candErr) {
-            lastErr2 = candErr;
-            console.warn(`[API AI Estruturar Ata Stream] Falha em ${cand.model}:`, candErr?.message || candErr);
-            if (streamIniciado) break;
-          }
+        } finally {
+          clearInterval(heartbeatTimer);
         }
-        if (lastErr2 && !fullText.trim()) {
-          const amigavel = formatarErroGeminiAmigavel(lastErr2);
-          res.write(`data: ${JSON.stringify({ error: amigavel.message })}
+        if (clientClosed) return;
+        if (!streamCompleted || lastErr2 && !fullText.trim()) {
+          const erroReportado = isFatalAuthOrBadReq(lastErr2) ? lastErr2 : lastTransientErr2 || lastQuotaErr2 || lastErr2 || new Error("N\xE3o foi poss\xEDvel obter resposta completa do servi\xE7o de IA.");
+          const amigavel = formatarErroGeminiAmigavel(erroReportado);
+          res.write(`data: ${JSON.stringify({ error: amigavel.message, retryable: amigavel.retryable, statusCode: amigavel.status })}
 
 `);
           return res.end();
         }
         const { textoAtaLimpo: textoAtaLimpo2, resumoLimpo: resumoLimpo2 } = extrairAtaEResumo(fullText);
         if (!textoAtaLimpo2) {
-          res.write(`data: ${JSON.stringify({ error: "O modelo Gemini n\xE3o retornou texto estruturado. Detalhe melhor as notas brutas." })}
+          res.write(`data: ${JSON.stringify({ error: "O modelo Gemini n\xE3o retornou texto estruturado. Detalhe melhor as notas brutas.", retryable: false })}
 
 `);
         } else {
@@ -3301,30 +7373,64 @@ ${String(notasBrutas).trim()}`;
       let rawText = "";
       let modeloUsado = ataCandidates[0].model;
       let lastErr = null;
-      for (const cand of ataCandidates) {
-        try {
-          modeloUsado = cand.model;
-          const response = await ai.models.generateContent({
-            model: cand.model,
-            contents: promptUser,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: cand.thinkingLevel }
-            }
-          });
-          rawText = (response.text || "").trim();
-          if (rawText) {
-            lastErr = null;
-            break;
+      let lastTransientErr = null;
+      let lastQuotaErr = null;
+      const rateLimitedModels = /* @__PURE__ */ new Set();
+      outerNonStreamLoop:
+        for (let round = 0; round < retryDelaysMs.length; round++) {
+          if (retryDelaysMs[round] > 0) {
+            await sleepMs(withJitter(retryDelaysMs[round]));
           }
-        } catch (candErr) {
-          lastErr = candErr;
-          console.warn(`[API AI Estruturar Ata] Falha em ${cand.model}:`, candErr?.message || candErr);
+          let anyTransient = false;
+          const roundCandidates = sortCandidatesByHealth(ataCandidatesBase).filter((c) => !rateLimitedModels.has(c.model));
+          if (roundCandidates.length === 0) break;
+          for (const cand of roundCandidates) {
+            try {
+              modeloUsado = cand.model;
+              const configObj = { systemInstruction };
+              if (cand.thinkingLevel) {
+                configObj.thinkingConfig = { thinkingLevel: cand.thinkingLevel };
+              }
+              const response = await withGeminiTimeout(
+                ai.models.generateContent({
+                  model: cand.model,
+                  contents: promptUser,
+                  config: configObj
+                }),
+                cand.timeoutMs + 4e3,
+                cand.model
+              );
+              rawText = (response.text || "").trim();
+              if (rawText) {
+                clearGeminiModelHealth(cand.model);
+                lastErr = null;
+                lastTransientErr = null;
+                break outerNonStreamLoop;
+              }
+            } catch (candErr) {
+              lastErr = candErr;
+              if (isFatalAuthOrBadReq(candErr)) {
+                console.warn(`[API AI Estruturar Ata] Erro fatal em ${cand.model}:`, String(candErr?.message || candErr || "").slice(0, 180));
+                break outerNonStreamLoop;
+              }
+              if (isGeminiQuotaError(candErr)) {
+                lastQuotaErr = candErr;
+                rateLimitedModels.add(cand.model);
+                markGeminiModelQuotaExhausted(cand.model, candErr);
+              } else if (isTransientGeminiError(candErr) || isTimeoutErr(candErr)) {
+                lastTransientErr = candErr;
+                anyTransient = true;
+                markGeminiModelCooldown(cand.model, 15e3);
+              }
+              console.warn(`[API AI Estruturar Ata][rodada ${round + 1}/${retryDelaysMs.length}] Falha em ${cand.model}:`, String(candErr?.message || candErr || "").slice(0, 180));
+            }
+          }
+          if (!anyTransient) break;
         }
-      }
       if (lastErr && !rawText) {
-        const amigavel = formatarErroGeminiAmigavel(lastErr);
-        return res.status(amigavel.status).json({ error: amigavel.message });
+        const erroReportado = isFatalAuthOrBadReq(lastErr) ? lastErr : lastTransientErr || lastQuotaErr || lastErr;
+        const amigavel = formatarErroGeminiAmigavel(erroReportado);
+        return res.status(amigavel.status).json({ error: amigavel.message, retryable: amigavel.retryable });
       }
       const { textoAtaLimpo, resumoLimpo } = extrairAtaEResumo(rawText);
       if (!textoAtaLimpo) {
@@ -3340,7 +7446,7 @@ ${String(notasBrutas).trim()}`;
       });
     } catch (err) {
       console.error("[API AI Estruturar Ata] Erro:", err?.message || err);
-      const status = err?.status === 403 || err?.status === 400 || err?.status === 429 ? err.status : 500;
+      const status = err?.status === 403 || err?.status === 400 || err?.status === 429 || err?.status === 503 ? err.status : 500;
       res.status(status).json({
         error: "Erro ao estruturar ata com Gemini AI.",
         details: err?.message || String(err)
@@ -3355,9 +7461,9 @@ ${String(notasBrutas).trim()}`;
           error: "Autentica\xE7\xE3o obrigat\xF3ria para salvar atas e registrar hist\xF3rico nos dossi\xEAs."
         });
       }
-      if (!["DIRETOR", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(realUser.realRole)) {
         return res.status(403).json({
-          error: `Acesso negado: O Gerador de Atas \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG (perfil real: "${realUser.realRole}").`
+          error: `Acesso negado: O Gerador de Atas \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG, PAAC e GOE (perfil real: "${realUser.realRole}").`
         });
       }
       const {
@@ -3380,30 +7486,47 @@ ${String(notasBrutas).trim()}`;
       const dataBR = `${dd}/${mm}/${yyyy}`;
       const anotacaoCurta = `[${dataBR}] - Ata de ${tipoAta} registrada`;
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const ataCfg = getTipoAtaConfig(tipoAta);
+      const estudantesEfetivos = ataCfg.showEstudantes && Array.isArray(estudantes) ? estudantes : [];
+      const funcionariosEfetivos = ataCfg.showFuncionarios && Array.isArray(funcionarios) ? funcionarios : [];
+      const outrosEfetivo = ataCfg.showOutros ? String(outrosParticipantes || "").trim() : "";
       let resumoConversa = String(resumoDossie || "").trim();
       if (!resumoConversa) {
-        const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-        if (apiKey) {
-          try {
-            if (!cachedGeminiAtaClient) {
-              cachedGeminiAtaClient = new GoogleGenAI({
-                apiKey,
-                httpOptions: { headers: { "User-Agent": "aistudio-build" } }
-              });
-            }
-            const sumResp = await cachedGeminiAtaClient.models.generateContent({
-              model: "gemini-3.1-flash-lite",
-              contents: `Resuma em no m\xE1ximo 2 frases curtas e objetivas (texto simples, sem Markdown, linguagem t\xE9cnica e diplom\xE1tica) o assunto principal tratado e os encaminhamentos desta ata (${tipoAta}) para constar no hist\xF3rico do dossi\xEA escolar:
+        const aiResumo = getSharedGeminiClient();
+        if (aiResumo) {
+          const resumoModels = sortCandidatesByHealth([
+            { model: "gemini-3.1-flash-lite" },
+            { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW }
+          ]);
+          for (const rc of resumoModels) {
+            try {
+              const sumResp = await withGeminiTimeout(
+                aiResumo.models.generateContent({
+                  model: rc.model,
+                  contents: `Resuma em no m\xE1ximo 2 frases curtas e objetivas (texto simples, sem Markdown, linguagem t\xE9cnica e diplom\xE1tica) o assunto principal tratado e os encaminhamentos desta ata (${tipoAta}) para constar no ${ataCfg.showEstudantes ? "hist\xF3rico do dossi\xEA escolar" : "hist\xF3rico funcional da equipe"}:
 
 ${textoFinal.slice(0, 3500)}`,
-              config: {
-                systemInstruction: "Voc\xEA sintetiza atas escolares em 1 a 2 frases impessoais, objetivas e seguras para registro em dossi\xEA estudantil/docente. Retorne apenas texto simples, sem asteriscos ou marcadores.",
-                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
+                  config: {
+                    systemInstruction: `Voc\xEA sintetiza atas escolares em 1 a 2 frases impessoais, objetivas e seguras para registro em ${ataCfg.showEstudantes ? "dossi\xEA estudantil/docente" : "hist\xF3rico da equipe escolar"}. Retorne apenas texto simples, sem asteriscos ou marcadores.`,
+                    ...rc.thinkingLevel ? { thinkingConfig: { thinkingLevel: rc.thinkingLevel } } : {}
+                  }
+                }),
+                18e3,
+                rc.model
+              );
+              resumoConversa = limparMarkdownParaPlainText(sumResp.text || "");
+              if (resumoConversa) {
+                clearGeminiModelHealth(rc.model);
+                break;
               }
-            });
-            resumoConversa = limparMarkdownParaPlainText(sumResp.text || "");
-          } catch (sumErr) {
-            console.warn("[API Atas] Aviso ao resumir ata via IA, usando s\xEDntese textual:", sumErr?.message);
+            } catch (sumErr) {
+              if (isGeminiQuotaError(sumErr)) {
+                markGeminiModelQuotaExhausted(rc.model, sumErr);
+              } else if (isTransientGeminiError(sumErr)) {
+                markGeminiModelCooldown(rc.model, 25e3);
+              }
+              console.warn(`[API Atas] Aviso ao resumir ata via IA (${rc.model}):`, sumErr?.message);
+            }
           }
         }
         if (!resumoConversa) {
@@ -3423,17 +7546,17 @@ ${textoFinal.slice(0, 3500)}`,
         dataAta: hojeIso,
         dataBR,
         horarioAta: String(horarioAta || ""),
-        estudantes: Array.isArray(estudantes) ? estudantes.map((e) => ({
+        estudantes: estudantesEfetivos.map((e) => ({
           ra: String(e.ra || "").trim(),
           nome: String(e.nome || "").trim(),
           turma: String(e.turma || "").trim()
-        })) : [],
-        funcionarios: Array.isArray(funcionarios) ? funcionarios.map((f) => ({
+        })),
+        funcionarios: funcionariosEfetivos.map((f) => ({
           nome: String(f.nome || "").trim(),
           email: String(f.email || "").trim(),
           cargo: String(f.cargo || "").trim()
-        })) : [],
-        outrosParticipantes: String(outrosParticipantes || "").trim(),
+        })),
+        outrosParticipantes: outrosEfetivo,
         notasBrutas: String(notasBrutas || "").trim(),
         textoAta: textoFinal,
         resumoDossie: resumoConversa,
@@ -3447,9 +7570,9 @@ ${textoFinal.slice(0, 3500)}`,
       const db = await getDatabase();
       const alunosAtualizados = [];
       const ocorrenciasCriadas = [];
-      if (Array.isArray(estudantes) && estudantes.length > 0) {
+      if (estudantesEfetivos.length > 0) {
         const colAlunos = db.collection("alunos");
-        for (const est of estudantes) {
+        for (const est of estudantesEfetivos) {
           const raStr = String(est?.ra || "").trim();
           const estId = String(est?.id || "").trim();
           const estNome = String(est?.nome || "").trim();
@@ -3524,15 +7647,16 @@ ${linhaAcao}` : linhaAcao;
       const funcionariosAtualizados = [];
       const nivelMap = {
         DIRETOR: 1,
+        SENIOR_GOE: 1,
         VICE_DIRETOR: 2,
         CGPG: 3,
         PAAC: 4,
         SECRETARIA: 5
       };
       const autorNivel = nivelMap[realUser.realRole] || 4;
-      if (Array.isArray(funcionarios) && funcionarios.length > 0) {
+      if (funcionariosEfetivos.length > 0) {
         const colUsuarios = db.collection("usuarios");
-        for (const func of funcionarios) {
+        for (const func of funcionariosEfetivos) {
           const funcId = String(func?.id || "").trim();
           const funcEmail = String(func?.email || "").trim().toLowerCase();
           const funcNome = String(func?.nome || "").trim();
@@ -3630,7 +7754,7 @@ ${linhaFunc}` : linhaFunc;
       if (!realUser) {
         return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria." });
       }
-      if (!["DIRETOR", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
         return res.status(403).json({
           error: `Acesso negado: Apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o ou CGPG podem executar esta limpeza (perfil real: "${realUser.realRole}").`
         });
@@ -3651,7 +7775,7 @@ ${linhaFunc}` : linhaFunc;
       if (!realUser) {
         return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria." });
       }
-      if (!["DIRETOR", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
         return res.status(403).json({
           error: `Acesso negado: Apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o ou CGPG podem executar esta migra\xE7\xE3o (perfil real: "${realUser.realRole}").`
         });
@@ -3685,8 +7809,7 @@ ${linhaFunc}` : linhaFunc;
           error: "\xC9 necess\xE1rio fornecer as mensagens de chamada dos professores ou registros de atrasos para gerar o boletim."
         });
       }
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+      const ai = getSharedGeminiClient();
       let baseAlunos = Array.isArray(alunosCadastrados) && alunosCadastrados.length > 0 ? alunosCadastrados : [];
       if (baseAlunos.length === 0) {
         try {
@@ -3925,24 +8048,30 @@ Voc\xEA deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
   }
 }
 `;
-      const modelosDisponiveis = ["gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-flash-latest"];
+      const modelosDisponiveis = sortCandidatesByHealth([
+        { model: "gemini-3.1-flash-lite" },
+        { model: "gemini-4-hydrogen" }
+      ]).map((c) => c.model);
       let jsonResult;
       let sucesso = false;
       if (ai) {
         for (const modelo of modelosDisponiveis) {
           if (sucesso) break;
           try {
+            const configPayload = {
+              systemInstruction,
+              responseMimeType: "application/json"
+            };
+            if (modelo !== "gemini-4-hydrogen") {
+              configPayload.temperature = 0.2;
+            }
             const generatePromise = ai.models.generateContent({
               model: modelo,
               contents: promptUser,
-              config: {
-                systemInstruction,
-                temperature: 0.2,
-                responseMimeType: "application/json"
-              }
+              config: configPayload
             });
             const timeoutPromise = new Promise(
-              (_, reject) => setTimeout(() => reject(new Error("Timeout de 7s na API do modelo")), 7e3)
+              (_, reject) => setTimeout(() => reject(new Error("Timeout de 12s na API do modelo")), 12e3)
             );
             const response = await Promise.race([generatePromise, timeoutPromise]);
             const responseText = response.text || "{}";
@@ -4127,6 +8256,7 @@ ${linhasSaidas.join("\n")}`
         licencasAfastamentos: Number(st.licencasAfastamentos || 0),
         faltasEfetivas: Number(st.faltasEfetivas ?? Math.max(0, Number(st.faltasTotais || 0) - Number(st.licencasAfastamentos || 0))),
         atrasosAcumulados: Number(st.atrasosAcumulados || 0),
+        atrasosConsecutivos: Number(st.atrasosConsecutivos || 0),
         faltasConsecutivas: Number(st.faltasConsecutivas || 0)
       }));
       let jsonResult = null;
@@ -4431,6 +8561,7 @@ Regras obrigat\xF3rias:
         faltososPorTurma = {},
         atrasadosPorTurma = {},
         faltasConsecutivasAlerta = [],
+        atrasosConsecutivosAlerta = [],
         tomComunicado = "acolhedor"
       } = req.body || {};
       const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
@@ -4460,7 +8591,8 @@ REGRAS ESTRITAS (INVIOL\xC1VEIS):
 - Estat\xEDsticas: ${JSON.stringify(estatisticas)}
 - Estudantes Ausentes por Turma (nomes j\xE1 sanitizados LGPD): ${JSON.stringify(faltososPorTurma)}
 - Estudantes Atrasados por Turma (nomes j\xE1 sanitizados LGPD): ${JSON.stringify(atrasadosPorTurma)}
-- Alertas de Reincid\xEAncia / Faltas Consecutivas (mencionar orienta\xE7\xE3o geral sem expor nome individual com estigma): ${JSON.stringify(faltasConsecutivasAlerta)}`;
+- Alertas de Reincid\xEAncia / Faltas Consecutivas (mencionar orienta\xE7\xE3o geral sem expor nome individual com estigma): ${JSON.stringify(faltasConsecutivasAlerta)}
+- Alertas de Reincid\xEAncia / Atrasos em Dias Seguidos (mencionar acolhimento perguntando \xE0s fam\xEDlias se houve algum imprevisto, sem expor nome com estigma): ${JSON.stringify(atrasosConsecutivosAlerta)}`;
           const response = await ai.models.generateContent({
             model: "gemini-4-hydrogen",
             contents: promptUser,
@@ -4485,6 +8617,7 @@ REGRAS ESTRITAS (INVIOL\xC1VEIS):
           estatisticas,
           faltososPorTurma,
           atrasadosPorTurma,
+          atrasosConsecutivosAlerta,
           tomComunicado
         });
         origem = "fallback";
@@ -4504,6 +8637,308 @@ REGRAS ESTRITAS (INVIOL\xC1VEIS):
       });
     }
   });
+  app.post("/api/ai/resumir-apoio-presencial", async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({
+          error: "Autentica\xE7\xE3o obrigat\xF3ria para analisar PDFs de Apoio Presencial."
+        });
+      }
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: `Acesso negado: Perfil "${realUser.realRole}" n\xE3o tem permiss\xE3o para importar Apoio Presencial no m\xF3dulo Professores.`
+        });
+      }
+      const ai = getSharedGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: "Chave da API Gemini n\xE3o configurada no servidor (GEMINI_API_KEY)."
+        });
+      }
+      const bodyFiles = Array.isArray(req.body?.files) && req.body.files.length > 0 ? req.body.files : req.body?.fileBase64 ? [{ fileName: req.body.fileName || "apoio_presencial.pdf", fileBase64: req.body.fileBase64 }] : [];
+      if (bodyFiles.length === 0) {
+        return res.status(400).json({ error: "Envie ao menos um arquivo PDF de Apoio Presencial." });
+      }
+      if (bodyFiles.length > 10) {
+        return res.status(400).json({ error: "Envie no m\xE1ximo 10 arquivos por requisi\xE7\xE3o para an\xE1lise." });
+      }
+      let usuariosDb = [];
+      try {
+        usuariosDb = await getDocs("usuarios");
+      } catch (dbErr) {
+        console.warn("[API Apoio Presencial] Aviso ao carregar lista de usu\xE1rios:", dbErr?.message);
+      }
+      const normalizarNomeBusca = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+      const encontrarProfessorCorrespondente = (nomeExtraido) => {
+        const alvoNorm = normalizarNomeBusca(nomeExtraido);
+        if (!alvoNorm) return null;
+        const alvoSemEspacos = alvoNorm.replace(/\s+/g, "");
+        const stopWords = /* @__PURE__ */ new Set(["DE", "DA", "DO", "DOS", "DAS", "E"]);
+        const tokensAlvo = alvoNorm.split(" ").filter((t) => t.length > 1 && !stopWords.has(t));
+        let melhor = null;
+        for (const u of usuariosDb) {
+          const uNorm = normalizarNomeBusca(u?.nome || "");
+          if (!uNorm) continue;
+          const uSemEspacos = uNorm.replace(/\s+/g, "");
+          if (uNorm === alvoNorm || uSemEspacos === alvoSemEspacos) {
+            return u;
+          }
+          if (uSemEspacos.includes(alvoSemEspacos) || alvoSemEspacos.includes(uSemEspacos)) {
+            if (!melhor || 0.95 > melhor.score) {
+              melhor = { user: u, score: 0.95 };
+            }
+            continue;
+          }
+          const tokensUser = uNorm.split(" ").filter((t) => t.length > 1 && !stopWords.has(t));
+          if (tokensAlvo.length === 0 || tokensUser.length === 0) continue;
+          const inter = tokensAlvo.filter((t) => tokensUser.some((tu) => tu === t || uSemEspacos.includes(t)));
+          const ratio = inter.length / Math.max(tokensAlvo.length, tokensUser.length);
+          const primeiroBate = tokensAlvo[0] === tokensUser[0] || uSemEspacos.startsWith(tokensAlvo[0]);
+          const ultimoBate = tokensAlvo[tokensAlvo.length - 1] === tokensUser[tokensUser.length - 1];
+          const score = ratio + (primeiroBate ? 0.15 : 0) + (ultimoBate ? 0.15 : 0);
+          if (score >= 0.65 && (!melhor || score > melhor.score)) {
+            melhor = { user: u, score };
+          }
+        }
+        return melhor ? melhor.user : null;
+      };
+      const extractPdfTextSafe = async (buffer) => {
+        try {
+          return await extractPdfTextFromBuffer(buffer);
+        } catch (pdfErr) {
+          console.warn("[API Apoio Presencial] Extra\xE7\xE3o textual fallback:", pdfErr?.message);
+          return "";
+        }
+      };
+      const normalizarDataIso = (rawIso, rawBr) => {
+        const sIso = String(rawIso || "").trim();
+        const sBr = String(rawBr || "").trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(sIso)) {
+          const [y2, m2, d2] = sIso.split("-");
+          return { iso: sIso, br: /^\d{2}\/\d{2}\/\d{4}$/.test(sBr) ? sBr : `${d2}/${m2}/${y2}` };
+        }
+        const mBr = sBr.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        if (mBr) {
+          return { iso: `${mBr[3]}-${mBr[2]}-${mBr[1]}`, br: sBr };
+        }
+        const hoje = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
+        const [y, m, d] = hoje.split("-");
+        return { iso: hoje, br: `${d}/${m}/${y}` };
+      };
+      const systemInstruction = `Voc\xEA \xE9 um Coordenador Pedag\xF3gico da E.E. Cl\xF3vis de Lucca (Programa Ensino Integral - SEDUC/SP).
+Analise o PDF de "Apoio Presencial" (observa\xE7\xE3o de aula e feedback formativo docente) e devolva um JSON estruturado estritamente fiel ao documento.
+
+REGRAS PARA O RESUMINHO ("resumo"):
+1. Escreva em portugu\xEAs claro, profissional e direto (texto simples, sem Markdown como **, *, # ou listas com marcadores).
+2. Em 1 a 2 par\xE1grafos curtos (cerca de 350 a 700 caracteres no total), sintetize: o que foi observado sobre o objetivo da aula, uso/adapta\xE7\xE3o de recursos pedag\xF3gicos, estrat\xE9gias de verifica\xE7\xE3o da aprendizagem, engajamento/gest\xE3o da turma e os principais aspectos positivos observados.
+3. N\xE3o invente dados ausentes no PDF. Se algum campo do cabe\xE7alho estiver em branco ou com "-", retorne string vazia "".
+4. Em "pontosAtencaoECombinados", sintetize de forma objetiva os "Pontos de Aten\xE7\xE3o para a Qualifica\xE7\xE3o da Pr\xE1tica Docente" e os "Combinados para as pr\xF3ximas semanas" para registro no Dossi\xEA do Professor.
+5. Converta datas brasileiras DD/MM/AAAA para ISO AAAA-MM-DD em "dataApoio", "dataFeedback" e "dataConclusaoCiclo".`;
+      const isQuotaErrApoio = (err) => {
+        const status = Number(err?.status || err?.code || 0);
+        const raw = String(err?.message || err || "");
+        const lower = raw.toLowerCase();
+        return status === 429 || raw.includes('"code":429') || raw.includes("RESOURCE_EXHAUSTED") || lower.includes("quota") || lower.includes("rate limit");
+      };
+      const apoioCandidatesBase = [
+        { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22e3 },
+        { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32e3 }
+      ];
+      const apoioResponseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          nomeDocente: { type: Type.STRING, description: "Nome completo do docente observado." },
+          componenteCurricular: { type: Type.STRING, description: "Disciplina ou componente curricular." },
+          turma: { type: Type.STRING, description: "Turma observada." },
+          nomeGestor: { type: Type.STRING, description: "Nome do gestor que realizou o apoio." },
+          cargoGestor: { type: Type.STRING, description: "Cargo do gestor, se informado." },
+          dataApoio: { type: Type.STRING, description: "Data do apoio no formato YYYY-MM-DD." },
+          dataApoioBR: { type: Type.STRING, description: "Data do apoio no formato DD/MM/YYYY." },
+          dataFeedback: { type: Type.STRING, description: "Data do feedback no formato YYYY-MM-DD, ou vazio." },
+          dataConclusaoCiclo: { type: Type.STRING, description: "Data de conclus\xE3o do ciclo no formato YYYY-MM-DD, ou vazio." },
+          tituloSugerido: { type: Type.STRING, description: "T\xEDtulo objetivo para o registro no Dossi\xEA do Professor." },
+          resumo: { type: Type.STRING, description: "Resuminho claro e objetivo da aula observada e aspectos positivos." },
+          pontosAtencaoECombinados: { type: Type.STRING, description: "S\xEDntese dos pontos de aten\xE7\xE3o e combinados para as pr\xF3ximas semanas." }
+        },
+        required: ["nomeDocente", "componenteCurricular", "turma", "dataApoio", "tituloSugerido", "resumo"]
+      };
+      const chamarGeminiApoio = async (parts) => {
+        const retryDelaysMs = [0, 1600, 3200];
+        let lastErr = null;
+        const quotaBlockedModels = /* @__PURE__ */ new Set();
+        for (let round = 0; round < retryDelaysMs.length; round++) {
+          if (retryDelaysMs[round] > 0) {
+            await new Promise((r) => setTimeout(r, retryDelaysMs[round]));
+          }
+          const candidates = sortCandidatesByHealth(apoioCandidatesBase);
+          let shouldRetryRound = false;
+          for (const cand of candidates) {
+            if (round > 0 && quotaBlockedModels.has(cand.model) && quotaBlockedModels.size < candidates.length) {
+              continue;
+            }
+            try {
+              const configObj = {
+                systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema: apoioResponseSchema
+              };
+              if (cand.thinkingLevel) {
+                configObj.thinkingConfig = { thinkingLevel: cand.thinkingLevel };
+              }
+              const resp = await withGeminiTimeout(
+                ai.models.generateContent({
+                  model: cand.model,
+                  contents: [{ role: "user", parts }],
+                  config: configObj
+                }),
+                cand.timeoutMs,
+                cand.model
+              );
+              const rawJson = String(resp.text || "").replace(/```json/gi, "").replace(/```/g, "").trim();
+              const parsed = JSON.parse(rawJson || "{}");
+              clearGeminiModelHealth(cand.model);
+              return parsed;
+            } catch (err) {
+              lastErr = err;
+              if (isQuotaErrApoio(err)) {
+                quotaBlockedModels.add(cand.model);
+                markGeminiModelQuotaExhausted(cand.model, err);
+                shouldRetryRound = true;
+                console.warn(`[API Apoio Presencial][rodada ${round + 1}] 429/Quota em ${cand.model}, tentando fallback...`);
+                continue;
+              }
+              if (isTransientGeminiError(err)) {
+                markGeminiModelCooldown(cand.model, 25e3);
+                shouldRetryRound = true;
+                console.warn(`[API Apoio Presencial][rodada ${round + 1}] Erro transit\xF3rio em ${cand.model}:`, String(err?.message || err).slice(0, 160));
+                continue;
+              }
+              throw err;
+            }
+          }
+          if (!shouldRetryRound) break;
+        }
+        throw lastErr || new Error("Resposta vazia do servi\xE7o de IA.");
+      };
+      const processarArquivoPdf = async (item) => {
+        const fileName = String(item?.fileName || "apoio_presencial.pdf").trim();
+        const rawB64 = String(item?.fileBase64 || "").trim();
+        const cleanBase64 = rawB64.replace(/^data:application\/pdf;base64,/i, "").replace(/\s+/g, "");
+        if (!cleanBase64) {
+          throw new Error(`Arquivo "${fileName}" sem conte\xFAdo PDF v\xE1lido.`);
+        }
+        const buffer = Buffer.from(cleanBase64, "base64");
+        if (buffer.length < 100 || buffer.length > 14 * 1024 * 1024) {
+          throw new Error(`Arquivo "${fileName}" possui tamanho inv\xE1lido (${buffer.length} bytes).`);
+        }
+        if (buffer.subarray(0, 4).toString("latin1") !== "%PDF") {
+          throw new Error(`O arquivo "${fileName}" n\xE3o \xE9 um PDF v\xE1lido.`);
+        }
+        const extractedText = (await extractPdfTextSafe(buffer)).trim();
+        let parsed = null;
+        if (extractedText.length >= 220) {
+          try {
+            const textOnlyPrompt = `Extraia os metadados e gere o resuminho fiel deste documento de Apoio Presencial (arquivo: ${fileName}).
+
+Conte\xFAdo completo extra\xEDdo do PDF:
+${extractedText.slice(0, 14e3)}`;
+            parsed = await chamarGeminiApoio([{ text: textOnlyPrompt }]);
+          } catch (textErr) {
+            if (isQuotaErrApoio(textErr)) {
+              throw textErr;
+            }
+            console.warn("[API Apoio Presencial] Fallback para leitura multimodal do PDF:", textErr?.message);
+          }
+        }
+        if (!parsed || !String(parsed.resumo || "").trim() && !String(parsed.nomeDocente || "").trim()) {
+          const userTextPart = extractedText ? `Extraia os metadados e gere o resuminho fiel deste documento de Apoio Presencial (arquivo: ${fileName}).
+
+Texto extra\xEDdo auxiliar:
+${extractedText.slice(0, 12e3)}` : `Analise o documento PDF anexo de Apoio Presencial (arquivo: ${fileName}), extraia os metadados e gere o resuminho fiel.`;
+          parsed = await chamarGeminiApoio([
+            { inlineData: { mimeType: "application/pdf", data: cleanBase64 } },
+            { text: userTextPart }
+          ]);
+        }
+        const datas = normalizarDataIso(parsed.dataApoio, parsed.dataApoioBR);
+        const nomeDocente = String(parsed.nomeDocente || "").trim();
+        const componenteCurricular = String(parsed.componenteCurricular || "").trim();
+        const turma = String(parsed.turma || "").trim();
+        const nomeGestor = String(parsed.nomeGestor || "").trim();
+        const cargoGestor = String(parsed.cargoGestor || "").replace(/^-$|^\s*$/g, "").trim();
+        const matchedProf = nomeDocente ? encontrarProfessorCorrespondente(nomeDocente) : null;
+        const tituloPadrao = [
+          `Apoio Presencial (${datas.br})`,
+          componenteCurricular || null,
+          turma ? `(${turma})` : null
+        ].filter(Boolean).join(" \u2014 ");
+        return {
+          fileName,
+          nomeDocente,
+          componenteCurricular,
+          turma,
+          nomeGestor,
+          cargoGestor,
+          dataApoio: datas.iso,
+          dataApoioBR: datas.br,
+          dataFeedback: String(parsed.dataFeedback || "").trim(),
+          dataConclusaoCiclo: String(parsed.dataConclusaoCiclo || "").trim(),
+          tituloSugerido: String(parsed.tituloSugerido || "").trim() || tituloPadrao,
+          resumo: String(parsed.resumo || "").trim(),
+          pontosAtencaoECombinados: String(parsed.pontosAtencaoECombinados || "").trim(),
+          professorSugeridoId: matchedProf ? String(matchedProf.id || matchedProf.email || "") : "",
+          professorSugeridoNome: matchedProf ? String(matchedProf.nome || "") : ""
+        };
+      };
+      if (!Array.isArray(req.body?.files)) {
+        const item = await processarArquivoPdf(bodyFiles[0]);
+        return res.json({ success: true, item });
+      }
+      const items = [];
+      for (const f of bodyFiles) {
+        try {
+          const parsedItem = await processarArquivoPdf(f);
+          items.push({ success: true, ...parsedItem });
+        } catch (fileErr) {
+          items.push({
+            success: false,
+            fileName: String(f?.fileName || "arquivo.pdf"),
+            error: isQuotaErrApoio(fileErr) ? "Limite tempor\xE1rio de requisi\xE7\xF5es da IA atingido. Aguarde alguns segundos e clique em Tentar novamente." : fileErr?.message || "Falha ao processar PDF"
+          });
+        }
+      }
+      return res.json({ success: true, items });
+    } catch (err) {
+      console.error("[API Apoio Presencial IA] Erro:", err?.message || err);
+      const status = Number(err?.status || err?.code || 0);
+      const rawMsg = String(err?.message || err || "");
+      const lower = rawMsg.toLowerCase();
+      if (status === 403 || rawMsg.includes("PERMISSION_DENIED") || rawMsg.includes("API_KEY_INVALID")) {
+        return res.status(403).json({
+          error: "N\xE3o foi poss\xEDvel validar a chamada da API Gemini. Verifique a chave configurada em Settings > Secrets.",
+          details: err?.message
+        });
+      }
+      if (status === 429 || rawMsg.includes('"code":429') || rawMsg.includes("RESOURCE_EXHAUSTED") || lower.includes("quota") || lower.includes("rate limit")) {
+        return res.status(429).json({
+          error: "Limite tempor\xE1rio de requisi\xE7\xF5es da IA atingido. Aguarde alguns segundos e tente novamente (ou verifique o limite da chave em Settings > Secrets).",
+          retryAfterSeconds: 6,
+          details: err?.message
+        });
+      }
+      if (status === 400) {
+        return res.status(400).json({
+          error: "Requisi\xE7\xE3o inv\xE1lida ao analisar o PDF de Apoio Presencial.",
+          details: err?.message
+        });
+      }
+      return res.status(500).json({
+        error: err?.message || "Erro interno ao resumir o PDF de Apoio Presencial.",
+        details: err?.message
+      });
+    }
+  });
   function gerarMensagemFaltososDiaFallback(params) {
     const {
       data = (/* @__PURE__ */ new Date()).toISOString().split("T")[0],
@@ -4512,6 +8947,7 @@ REGRAS ESTRITAS (INVIOL\xC1VEIS):
       estatisticas = {},
       faltososPorTurma = {},
       atrasadosPorTurma = {},
+      atrasosConsecutivosAlerta = [],
       tomComunicado = "acolhedor"
     } = params || {};
     const parts = String(data).split("-");
@@ -4577,19 +9013,18 @@ REGRAS ESTRITAS (INVIOL\xC1VEIS):
     msg += `\u26A0\uFE0F *ORIENTA\xC7\xC3O AOS PAIS E RESPONS\xC1VEIS:*
 `;
     if (tomComunicado === "urgente") {
-      msg += `Refor\xE7amos a necessidade imediata de justificativa junto \xE0 Secretaria Escolar e ao Professor Tutor. O ac\xFAmulo de aus\xEAncias e atrasos compromete o rendimento e a perman\xEAncia pedag\xF3gica no Programa Ensino Integral (PEI). Caso haja atestado m\xE9dico, apresent\xE1-lo em at\xE9 48 horas.
-
-`;
+      msg += `Refor\xE7amos a necessidade imediata de justificativa junto \xE0 Secretaria Escolar e ao Professor Tutor. O ac\xFAmulo de aus\xEAncias e atrasos compromete o rendimento e a perman\xEAncia pedag\xF3gica no Programa Ensino Integral (PEI). Caso haja atestado m\xE9dico, apresent\xE1-lo em at\xE9 48 horas.`;
     } else if (tomComunicado === "padrao") {
-      msg += `A frequ\xEAncia e a pontualidade di\xE1rias no Programa Ensino Integral (PEI) s\xE3o indispens\xE1veis para o aproveitamento pedag\xF3gico e o Projeto de Vida do estudante. Em caso de motivo de sa\xFAde, solicitamos encaminhar o atestado \xE0 Secretaria Escolar em at\xE9 48 horas.
-
-`;
+      msg += `A frequ\xEAncia e a pontualidade di\xE1rias no Programa Ensino Integral (PEI) s\xE3o indispens\xE1veis para o aproveitamento pedag\xF3gico e o Projeto de Vida do estudante. Em caso de motivo de sa\xFAde, solicitamos encaminhar o atestado \xE0 Secretaria Escolar em at\xE9 48 horas.`;
     } else {
-      msg += `Contamos sempre com a parceria das fam\xEDlias para fortalecer a pontualidade e o acompanhamento di\xE1rio dos nossos jovens no Programa Ensino Integral (PEI). Caso o estudante tenha precisado se ausentar por motivo de sa\xFAde ou imprevisto, pedimos a gentileza de informar a equipe ou entregar o atestado na Secretaria em at\xE9 48 horas.
-
-`;
+      msg += `Contamos sempre com a parceria das fam\xEDlias para fortalecer a pontualidade e o acompanhamento di\xE1rio dos nossos jovens no Programa Ensino Integral (PEI). Caso o estudante tenha precisado se ausentar por motivo de sa\xFAde ou imprevisto, pedimos a gentileza de informar a equipe ou entregar o atestado na Secretaria em at\xE9 48 horas.`;
     }
-    msg += `Atenciosamente,
+    if (Array.isArray(atrasosConsecutivosAlerta) && atrasosConsecutivosAlerta.length > 0) {
+      msg += ` Em casos de atrasos em dias seguidos, pedimos que procurem a coordena\xE7\xE3o caso tenha acontecido algum imprevisto para que possamos acolher e apoiar o estudante.`;
+    }
+    msg += `
+
+Atenciosamente,
 *Equipe Gestora & Coordena\xE7\xE3o Pedag\xF3gica*
 EE Prof. Cl\xF3vis de Lucca`;
     return msg;
@@ -4609,20 +9044,21 @@ EE Prof. Cl\xF3vis de Lucca`;
       anoLetivoAlvo
     } = params;
     const taxaPresenca = totalMatriculados > 0 ? ((totalPresentes + totalAtrasados) / totalMatriculados * 100).toFixed(1) : "92.5";
-    const alunosCriticos = (Array.isArray(chamadaHoje) ? chamadaHoje : []).filter((a) => a.faltasEfetivas >= 8 || a.atrasosAcumulados >= 2 || a.statusHoje === "falta" || a.faltasConsecutivas >= 2).sort((a, b) => b.faltasEfetivas + b.atrasosAcumulados * 2 - (a.faltasEfetivas + a.atrasosAcumulados * 2)).slice(0, 8);
+    const alunosCriticos = (Array.isArray(chamadaHoje) ? chamadaHoje : []).filter((a) => a.faltasEfetivas >= 8 || a.atrasosConsecutivos >= 2 || a.atrasosAcumulados >= 2 || a.statusHoje === "falta" || a.faltasConsecutivas >= 2).sort((a, b) => b.faltasEfetivas + b.atrasosAcumulados * 2 + (b.atrasosConsecutivos || 0) * 3 - (a.faltasEfetivas + a.atrasosAcumulados * 2 + (a.atrasosConsecutivos || 0) * 3)).slice(0, 8);
     const somaBrutas = Number(estatisticas.somaFaltasTotais ?? totalFaltosos + totalLicencas);
     const somaLicencas = Number(estatisticas.somaLicencas ?? totalLicencas);
     const somaEfetivas = Number(estatisticas.somaFaltasEfetivas ?? Math.max(0, somaBrutas - somaLicencas));
     const diasAnalisados = Number(historicoResumo?.diasRegistrados || 1);
     const diaCritico = historicoResumo?.diaSemanaMaisCritico || "Segunda-feira";
+    const atrasos3Seguidos = Number(estatisticas.atrasos3Seguidos || 0);
     return {
-      diagnosticoGeral: `Apura\xE7\xE3o de Frequ\xEAncia realizada em ${dataReferencia} para ${turma === "TODAS" ? "todas as turmas" : turma} (${diasAnalisados} dia(s) analisado(s) no hist\xF3rico): Taxa de presen\xE7a calculada em ${taxaPresenca}%. Foram registrados ${totalAtrasados} atrasos e ${totalFaltosos} aus\xEAncias injustificadas hoje, al\xE9m de ${totalLicencas} licen\xE7as m\xE9dicas formais. A aplica\xE7\xE3o da 3\xAA m\xE9trica (${somaEfetivas} faltas efetivas desconsiderando ${somaLicencas} afastamentos m\xE9dicos de ${somaBrutas} faltas brutas) revela com precis\xE3o o p\xFAblico que demanda acolhimento imediato pela Tutoria e Busca Ativa para ${anoLetivoAlvo}.`,
+      diagnosticoGeral: `Apura\xE7\xE3o de Frequ\xEAncia realizada em ${dataReferencia} para ${turma === "TODAS" ? "todas as turmas" : turma} (${diasAnalisados} dia(s) analisado(s) no hist\xF3rico): Taxa de presen\xE7a calculada em ${taxaPresenca}%. Foram registrados ${totalAtrasados} atrasos${atrasos3Seguidos > 0 ? ` (${atrasos3Seguidos} estudante(s) em sequ\xEAncia de 3+ dias seguidos chegando atrasado)` : ""} e ${totalFaltosos} aus\xEAncias injustificadas hoje, al\xE9m de ${totalLicencas} licen\xE7as m\xE9dicas formais. A aplica\xE7\xE3o da 3\xAA m\xE9trica (${somaEfetivas} faltas efetivas desconsiderando ${somaLicencas} afastamentos m\xE9dicos de ${somaBrutas} faltas brutas) revela com precis\xE3o o p\xFAblico que demanda acolhimento imediato pela Tutoria e Busca Ativa para ${anoLetivoAlvo}.`,
       padroesDetectados: [
         {
           titulo: `Concentra\xE7\xE3o de Atrasos no 1\xBA Per\xEDodo \u2022 Pico em ${diaCritico}`,
-          descricao: `Dos ${totalAtrasados} atrasos apontados hoje${historicoResumo?.totalAtrasosHistorico ? ` (${historicoResumo.totalAtrasosHistorico} no hist\xF3rico registrado)` : ""}, a maior incid\xEAncia ocorre nos primeiros minutos da manh\xE3, especialmente em ${diaCritico}, impactando o primeiro componente da rotina PEI.`,
+          descricao: `Dos ${totalAtrasados} atrasos apontados hoje${historicoResumo?.totalAtrasosHistorico ? ` (${historicoResumo.totalAtrasosHistorico} no hist\xF3rico registrado)` : ""}, a maior incid\xEAncia ocorre nos primeiros minutos da manh\xE3, especialmente em ${diaCritico}${atrasos3Seguidos > 0 ? `, com ${atrasos3Seguidos} estudante(s) atingindo 3 ou mais dias seguidos de atraso` : ""}.`,
           grau: "ALTO",
-          alunosImpactados: totalAtrasados || alunosCriticos.length || 3
+          alunosImpactados: Math.max(totalAtrasados, atrasos3Seguidos) || alunosCriticos.length || 3
         },
         {
           titulo: "Diferencia\xE7\xE3o Cr\xEDtica: 3\xAA M\xE9trica (Faltas Efetivas vs Licen\xE7as)",
@@ -4632,7 +9068,7 @@ EE Prof. Cl\xF3vis de Lucca`;
         },
         {
           titulo: `Comportamento Preditivo para Transi\xE7\xE3o ${anoLetivoAlvo}`,
-          descricao: `Estudantes com 2 ou mais atrasos sistem\xE1ticos ou faltas efetivas crescentes tendem a ampliar a infrequ\xEAncia no 1\xBA bimestre de ${anoLetivoAlvo} se n\xE3o houver pactua\xE7\xE3o pr\xE9via na Tutoria.`,
+          descricao: `Estudantes com atrasos em dias seguidos (2+ ou 3+ consecutivos) ou faltas efetivas crescentes tendem a ampliar a infrequ\xEAncia no 1\xBA bimestre de ${anoLetivoAlvo} se n\xE3o houver acolhimento familiar e pactua\xE7\xE3o pr\xE9via na Tutoria.`,
           grau: "ALTO",
           alunosImpactados: alunosCriticos.length || 4
         }
@@ -4642,15 +9078,15 @@ EE Prof. Cl\xF3vis de Lucca`;
         totalFaltasBrutas: somaBrutas,
         totalLicencasAfastamentos: somaLicencas,
         totalFaltasEfetivas: somaEfetivas,
-        conclusaoPedagogica: "Priorizar contato telef\xF4nico e visitas familiares exclusivamente para alunos cuja 3\xAA m\xE9trica ultrapassa 10% do teto letivo, orientando o Tutor a incluir a pontualidade no Plano de Tutoria."
+        conclusaoPedagogica: "Priorizar contato telef\xF4nico e visitas familiares exclusivamente para alunos cuja 3\xAA m\xE9trica ultrapassa 10% do teto letivo ou com 3+ atrasos seguidos, orientando o Tutor a incluir a pontualidade no Plano de Tutoria."
       },
       projecaoRisco2027: alunosCriticos.map((a) => ({
         ra: a.ra || "0001098...",
         nome: a.nome || "Estudante em Acompanhamento",
         turma: a.turma || turma,
-        nivelRisco: a.faltasEfetivas >= 12 || a.faltasConsecutivas >= 3 ? "CR\xCDTICO" : "ATEN\xC7\xC3O",
-        motivo: `${a.faltasEfetivas} faltas efetivas (sem licen\xE7a) e ${a.atrasosAcumulados} atraso(s) acumulados.`,
-        acaoTutoria2027: `Pactuar meta de pontualidade no Projeto de Vida e agendar alinhamento individual com respons\xE1veis para o in\xEDcio de ${anoLetivoAlvo}.`
+        nivelRisco: a.faltasEfetivas >= 12 || a.faltasConsecutivas >= 3 || (a.atrasosConsecutivos || 0) >= 3 ? "CR\xCDTICO" : "ATEN\xC7\xC3O",
+        motivo: `${a.faltasEfetivas} faltas efetivas (${a.faltasConsecutivas || 0}d seguidos) e ${a.atrasosAcumulados} atraso(s) reais${(a.atrasosConsecutivos || 0) >= 2 ? ` (${a.atrasosConsecutivos}d seguidos)` : ""}.`,
+        acaoTutoria2027: `Pactuar meta de pontualidade no Projeto de Vida e agendar acolhimento individual com respons\xE1veis para entender poss\xEDveis imprevistos.`
       })),
       acoesImediatas: [
         {
@@ -5286,8 +9722,25 @@ ${par2}`;
   }
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[Servidor Cl\xF3vis] Rodando na porta ${PORT} com suporte oficial ao MongoDB Atlas`);
-    limparFalsosAtrasosNoBanco().catch((err) => console.warn("[Limpeza Atrasos] Erro inicial:", err?.message || err)).then(() => migrarERemoverGatilhosAutomaticosNoBanco()).catch((err) => console.warn("[Migra\xE7\xE3o Gatilhos Tutoria] Erro inicial:", err?.message || err)).then(() => limparLogsSilenciososDossieNoBanco()).catch((err) => console.warn("[Limpeza Logs Silenciosos Dossi\xEA] Erro inicial:", err?.message || err)).then(() => sincronizarSegmentosAlunosPorTurmaNoBanco()).catch((err) => console.warn("[Sincroniza\xE7\xE3o Segmentos] Erro inicial:", err?.message || err)).finally(() => {
-      prewarmCache().catch((err) => console.warn("[MongoDB Prewarm] Erro inicial:", err.message));
+    prewarmCache().catch((err) => console.warn("[MongoDB Prewarm] Erro inicial:", err?.message || err)).finally(async () => {
+      try {
+        const db = await getDatabase();
+        const metaCol = db.collection("sistema_meta");
+        const done = await metaCol.findOne({ chave: "startup_hygiene_v1" });
+        if (done) return;
+        await limparFalsosAtrasosNoBanco().catch((err) => console.warn("[Limpeza Atrasos] Erro inicial:", err?.message || err));
+        await migrarERemoverGatilhosAutomaticosNoBanco().catch((err) => console.warn("[Migra\xE7\xE3o Gatilhos Tutoria] Erro inicial:", err?.message || err));
+        await limparLogsSilenciososDossieNoBanco().catch((err) => console.warn("[Limpeza Logs Silenciosos Dossi\xEA] Erro inicial:", err?.message || err));
+        await sincronizarSegmentosAlunosPorTurmaNoBanco().catch((err) => console.warn("[Sincroniza\xE7\xE3o Segmentos] Erro inicial:", err?.message || err));
+        await normalizarAnoFrequenciaDiariaNoBanco().catch((err) => console.warn("[Normaliza\xE7\xE3o Frequ\xEAncia Di\xE1ria] Erro inicial:", err?.message || err));
+        await metaCol.updateOne(
+          { chave: "startup_hygiene_v1" },
+          { $set: { chave: "startup_hygiene_v1", executadoEm: (/* @__PURE__ */ new Date()).toISOString() } },
+          { upsert: true }
+        );
+      } catch (err) {
+        console.warn("[Startup Hygiene] Aviso:", err?.message || err);
+      }
     });
   });
 }

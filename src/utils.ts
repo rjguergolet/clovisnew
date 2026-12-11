@@ -611,8 +611,14 @@ export function isTeacherAtSchool(
   }
 
   // Turno INTEGRAL (ou padrão): infere a jornada real do docente na escola a partir da grade semanal
-  // (Na EE Clóvis de Lucca existem docentes PEI Manhã 1ª-9ª e docentes PEI Tarde/Noite 6ª-14ª)
+  // (Se a matriz de indisponibilidade já bloqueia os períodos fora de expediente — ex: Turno 3 08:50-17:50 — respeitá-la diretamente)
   if (turno === 'INTEGRAL' || !turno) {
+    if (indisponibilidadeProfs && typeof indisponibilidadeProfs === 'object') {
+      const profKey = Object.keys(indisponibilidadeProfs).find(k => isSameProfessor(k, teacher));
+      if (profKey && indisponibilidadeProfs[profKey] && Object.keys(indisponibilidadeProfs[profKey]).length > 0) {
+        return { atSchool: true, reason: '' };
+      }
+    }
     if (Array.isArray(horariosEscola) && horariosEscola.length > 0) {
       const ordersProf = horariosEscola
         .filter(h => isSameProfessor(h.professor, teacher) && !isBreakOrOffSlot(h))

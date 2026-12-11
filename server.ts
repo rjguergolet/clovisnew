@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import compression from 'compression';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ObjectId } from 'mongodb';
 
 import * as pdfParseModule from 'pdf-parse';
 const pdfParse = (pdfParseModule as any).default || pdfParseModule;
@@ -53,6 +54,7 @@ import {
   RESULTADO_FINAL_LABELS
 } from './src/modules/mapaoConselhoParser.ts';
 import { getTipoAtaConfig } from './src/modules/atasTiposConfig.ts';
+import { buildHorariosPeiIntegrationPayload } from './src/modules/horarioIntegracao.ts';
 
 const AUTH_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'clovis-lucca-2026-hmac-auth-secret-shield';
 
@@ -3226,6 +3228,615 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     } catch (err: any) {
       console.error('[API Conselho Especial] Erro ao remover turma:', err);
       res.status(500).json({ error: 'Erro ao excluir turma do conselho.', details: err.message });
+    }
+  });
+
+  // ==========================================
+  // MÓDULO ESCONDIDO (EXCLUSIVO DIREÇÃO): GERADOR DE HORÁRIOS
+  // ==========================================
+  const ROLES_DIRECAO_ESTRITA = new Set(['DIRETOR', 'VICE_DIRETOR']);
+
+  async function requireDirecaoEstritaUser(req: express.Request, res: express.Response) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: 'Autenticação obrigatória para acessar o Gerador de Horários da Direção.' });
+      return null;
+    }
+    if (!ROLES_DIRECAO_ESTRITA.has(realUser.realRole)) {
+      res.status(403).json({
+        error: `Acesso restrito: este módulo é exclusivo da Direção e Vice-Direção (perfil atual: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+
+  app.get('/api/direcao/horario-gerador/load', async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+      const draft = await getDocFresh('config_escola', 'direcao_gerador_horario_draft');
+      if (!draft) {
+        return res.json({ ok: true, draft: null });
+      }
+      const { id: _ignId, _id: _ignUnder, ...cleanDraft } = draft as Record<string, any>;
+      res.json({ ok: true, draft: cleanDraft });
+    } catch (err: any) {
+      console.error('[API Direção Gerador Horário] Erro ao carregar rascunho:', err);
+      res.status(500).json({ error: 'Erro ao carregar rascunho do gerador de horários.' });
+    }
+  });
+
+  app.post('/api/direcao/horario-gerador/save', async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return res.status(400).json({ error: 'Corpo da requisição inválido.' });
+      }
+
+      const safeSourceName = typeof body.sourceName === 'string' ? body.sourceName.slice(0, 200) : '';
+      const turmas = Array.isArray(body.turmas) ? body.turmas : [];
+      const teachers = Array.isArray(body.teachers) ? body.teachers : [];
+      const allocations = Array.isArray(body.allocations) ? body.allocations : [];
+      const parseWarnings = Array.isArray(body.parseWarnings) ? body.parseWarnings.map((w: any) => String(w)) : [];
+      const atpcaDays = body.atpcaDays && typeof body.atpcaDays === 'object' && !Array.isArray(body.atpcaDays) ? body.atpcaDays : {};
+      const teacherNameMap = body.teacherNameMap && typeof body.teacherNameMap === 'object' && !Array.isArray(body.teacherNameMap) ? body.teacherNameMap : {};
+      const salasAmbientes = sanitizeSalasAmbientesInput(body.salasAmbientes);
+      const regrasSalas = sanitizeRegrasSalasInput(body.regrasSalas);
+      const timetable = body.timetable && typeof body.timetable === 'object' && !Array.isArray(body.timetable) ? body.timetable : null;
+
+      await setDoc('config_escola', 'direcao_gerador_horario_draft', {
+        sourceName: safeSourceName,
+        turmas,
+        teachers,
+        allocations,
+        parseWarnings,
+        atpcaDays,
+        teacherNameMap,
+        ...(salasAmbientes ? { salasAmbientes } : {}),
+        ...(regrasSalas ? { regrasSalas } : {}),
+        preferDoubles: Boolean(body.preferDoubles),
+        avoidPureLpMatThuFri: Boolean(body.avoidPureLpMatThuFri),
+        clusterTecnicoDays: Boolean(body.clusterTecnicoDays),
+        tecnicoRoomMode:
+          body.tecnicoRoomMode === 'UMA_SALA' || body.tecnicoRoomMode === 'DUAS_SALAS'
+            ? body.tecnicoRoomMode
+            : body.forceSameTecnicoRoom
+            ? 'UMA_SALA'
+            : 'LIVRE',
+        forceSameTecnicoRoom:
+          body.tecnicoRoomMode === 'UMA_SALA' ||
+          body.tecnicoRoomMode === 'DUAS_SALAS' ||
+          Boolean(body.forceSameTecnicoRoom),
+        tecnicoRoomId:
+          typeof body.tecnicoRoomId === 'string' && body.tecnicoRoomId.trim()
+            ? body.tecnicoRoomId.trim().toUpperCase().slice(0, 40)
+            : '16 HUM',
+        tecnicoRoomId2:
+          typeof body.tecnicoRoomId2 === 'string' && body.tecnicoRoomId2.trim()
+            ? body.tecnicoRoomId2.trim().toUpperCase().slice(0, 40)
+            : '14 ACESSA',
+        timetable,
+        updatedAt: new Date().toISOString(),
+        updatedBy: user.email || user.nome || 'DIRETOR',
+      });
+
+      res.json({ ok: true });
+    } catch (err: any) {
+      console.error('[API Direção Gerador Horário] Erro ao salvar rascunho:', err);
+      res.status(500).json({ error: 'Erro ao salvar rascunho do gerador de horários.' });
+    }
+  });
+
+  function sanitizeSalasAmbientesInput(raw: any) {
+    if (!Array.isArray(raw)) return undefined;
+    const validTipos = new Set(['TEMATICA', 'INFORMATICA', 'QUADRA', 'LABORATORIO', 'MULTIPLA']);
+    const validAreas = new Set(['LGG', 'MAT', 'CN', 'CH', 'TEC', 'OUTRAS']);
+    const out: Array<{
+      id: string;
+      nome: string;
+      tipo: 'TEMATICA' | 'INFORMATICA' | 'QUADRA' | 'LABORATORIO' | 'MULTIPLA';
+      areasPreferenciais: Array<'LGG' | 'MAT' | 'CN' | 'CH' | 'TEC' | 'OUTRAS'>;
+      disciplinasPreferenciais: string[];
+      exclusiva: boolean;
+      ativa: boolean;
+      capacidadeSimultanea: number;
+    }> = [];
+    const seen = new Set<string>();
+    for (const item of raw.slice(0, 60)) {
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || '').trim().toUpperCase().slice(0, 40);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const nome = String(item.nome || id).trim().slice(0, 100) || id;
+      const rawTipo = String(item.tipo || 'TEMATICA').toUpperCase();
+      const tipo = (validTipos.has(rawTipo) ? rawTipo : 'TEMATICA') as
+        | 'TEMATICA'
+        | 'INFORMATICA'
+        | 'QUADRA'
+        | 'LABORATORIO'
+        | 'MULTIPLA';
+      const areasPreferenciais = Array.isArray(item.areasPreferenciais)
+        ? Array.from(
+            new Set(
+              item.areasPreferenciais
+                .map((a: any) => String(a || '').toUpperCase().trim())
+                .filter((a: string) => validAreas.has(a))
+            )
+          ) as Array<'LGG' | 'MAT' | 'CN' | 'CH' | 'TEC' | 'OUTRAS'>
+        : [];
+      const disciplinasPreferenciais: string[] = Array.isArray(item.disciplinasPreferenciais)
+        ? Array.from(
+            new Set<string>(
+              item.disciplinasPreferenciais
+                .map((d: any): string => String(d || '').toUpperCase().trim().slice(0, 60))
+                .filter(Boolean)
+            )
+          ).slice(0, 40)
+        : [];
+      const capNum = Number(item.capacidadeSimultanea ?? 1);
+      const capacidadeSimultanea = Number.isFinite(capNum) ? Math.max(1, Math.min(6, Math.round(capNum))) : 1;
+      out.push({
+        id,
+        nome,
+        tipo,
+        areasPreferenciais,
+        disciplinasPreferenciais,
+        exclusiva: Boolean(item.exclusiva),
+        ativa: item.ativa !== false,
+        capacidadeSimultanea,
+      });
+    }
+    return out;
+  }
+
+  function sanitizeRegrasSalasInput(raw: any) {
+    if (!Array.isArray(raw)) return undefined;
+    const out: Array<{
+      id: string;
+      nome: string;
+      disciplinas: string[];
+      exactMatch: boolean;
+      salaIds: string[];
+      modo: 'TODAS' | 'POR_SEMANA';
+      minAulasSemana: number;
+      maxAulasSemana: number;
+      ativa: boolean;
+    }> = [];
+    const seen = new Set<string>();
+    for (const item of raw.slice(0, 40)) {
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || '').trim().slice(0, 60);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const nome = String(item.nome || id).trim().slice(0, 140) || id;
+      const disciplinas: string[] = Array.isArray(item.disciplinas)
+        ? Array.from(
+            new Set<string>(
+              item.disciplinas
+                .map((d: any): string => String(d || '').toUpperCase().trim().slice(0, 60))
+                .filter(Boolean)
+            )
+          ).slice(0, 20)
+        : [];
+      const salaIds: string[] = Array.isArray(item.salaIds)
+        ? Array.from(
+            new Set<string>(
+              item.salaIds
+                .map((s: any): string => String(s || '').toUpperCase().trim().slice(0, 40))
+                .filter(Boolean)
+            )
+          ).slice(0, 20)
+        : [];
+      if (disciplinas.length === 0 || salaIds.length === 0) continue;
+      const modo = item.modo === 'POR_SEMANA' ? 'POR_SEMANA' : 'TODAS';
+      const minNum = Number(item.minAulasSemana ?? 1);
+      const minAulasSemana = Number.isFinite(minNum) ? Math.max(1, Math.min(10, Math.round(minNum))) : 1;
+      const maxNum = Number(item.maxAulasSemana ?? Math.max(minAulasSemana, 2));
+      const maxAulasSemana = Number.isFinite(maxNum)
+        ? Math.max(minAulasSemana, Math.min(15, Math.round(maxNum)))
+        : Math.max(minAulasSemana, 2);
+      out.push({
+        id,
+        nome,
+        disciplinas,
+        exactMatch: item.exactMatch !== false,
+        salaIds,
+        modo,
+        minAulasSemana,
+        maxAulasSemana,
+        ativa: item.ativa !== false,
+      });
+    }
+    return out;
+  }
+
+  function sanitizeTeacherNameMapInput(raw: any): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k || '').trim().slice(0, 120);
+      const val = String(v || '').trim().slice(0, 120);
+      if (key && val) out[key] = val;
+    }
+    return out;
+  }
+
+  async function carregarContextoLiveHorariosPei() {
+    const db = await getDatabase();
+    const horariosColName = resolveCollectionName('horarios');
+    const [
+      usuariosRawDocs,
+      cadProfsDoc,
+      cadBaseDoc,
+      gradeCustomDoc,
+      indisponibDoc,
+      backupDoc,
+      cacheRawDocs,
+    ] = await Promise.all([
+      db.collection('usuarios').find({}).toArray(),
+      getDocFresh<Record<string, any>>('config_escola', 'cadastro_professores'),
+      getDocFresh<Record<string, any>>('config_escola', 'cadastros_base'),
+      getDocFresh<Record<string, any>>('config_escola', 'grade_horarios_custom'),
+      getDocFresh<Record<string, any>>('config_escola', 'indisponibilidade_professores'),
+      getDocFresh<Record<string, any>>('config_escola', 'backup_antes_integracao_horario'),
+      db.collection(horariosColName).find({}).toArray(),
+    ]);
+
+    const existingUsers = usuariosRawDocs
+      .map((d) => formatMongoDoc<Record<string, any>>(d)!)
+      .filter(Boolean);
+    const existingCacheSlots = cacheRawDocs
+      .map((d) => formatMongoDoc<Record<string, any>>(d)!)
+      .filter(Boolean);
+    const existingGradeSlots =
+      existingCacheSlots.length > 0
+        ? existingCacheSlots
+        : Array.isArray(gradeCustomDoc?.grade)
+        ? gradeCustomDoc!.grade
+        : [];
+    const existingCadProfs = Array.isArray(cadProfsDoc?.professores) ? cadProfsDoc!.professores : [];
+
+    return {
+      db,
+      horariosColName,
+      existingUsers,
+      cadProfsDoc,
+      cadBaseDoc,
+      gradeCustomDoc,
+      indisponibDoc,
+      backupDoc,
+      cacheRawDocs,
+      existingCacheSlots,
+      existingGradeSlots,
+      existingCadProfs,
+    };
+  }
+
+  app.post('/api/direcao/horario-gerador/integrar-preview', async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return res.status(400).json({ error: 'Dados inválidos para simulação.' });
+      }
+      const timetable = body.timetable;
+      const teachers = Array.isArray(body.teachers) ? body.teachers : [];
+      const turmas = Array.isArray(body.turmas) ? body.turmas : [];
+      if (!timetable || !Array.isArray(timetable.slots) || timetable.slots.length === 0 || teachers.length === 0) {
+        return res.status(400).json({ error: 'Gere uma grade completa antes de simular a integração.' });
+      }
+
+      const teacherNameMap = sanitizeTeacherNameMapInput(body.teacherNameMap);
+      const salasAmbientes = sanitizeSalasAmbientesInput(body.salasAmbientes);
+      const ctx = await carregarContextoLiveHorariosPei();
+
+      const bundle = buildHorariosPeiIntegrationPayload({
+        timetable,
+        teachers,
+        turmas,
+        salasAmbientes,
+        teacherNameMap,
+        existingUsers: ctx.existingUsers,
+        existingCadProfs: ctx.existingCadProfs,
+        existingCadBase: ctx.cadBaseDoc || null,
+        existingGradeSlots: ctx.existingGradeSlots,
+        existingGradeCount: Array.isArray(ctx.gradeCustomDoc?.grade) ? ctx.gradeCustomDoc!.grade.length : 0,
+        existingCacheCount: ctx.existingCacheSlots.length,
+        editor: {
+          nome: user.nome || 'DIREÇÃO ESCOLAR',
+          email: user.email || '',
+          cargo: user.realRole,
+        },
+      });
+
+      const existingUsersCatalog = ctx.existingUsers
+        .map((u) => ({
+          id: String(u.id || ''),
+          nome: String(u.nome || ''),
+          email: String(u.email || ''),
+          cargo: String(u.nivel || u.cargo || 'PROFESSOR'),
+          professorVinculado: String(u.professorVinculado || ''),
+        }))
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+      const existingCadProfsCatalog = ctx.existingCadProfs
+        .map((p: any) => ({
+          nome: String(p?.nome || ''),
+          disciplina: String(p?.disciplina || ''),
+          area: String(p?.area || ''),
+          turno: String(p?.turno || ''),
+        }))
+        .filter((p: any) => p.nome)
+        .sort((a: any, b: any) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+      const backupMeta = ctx.backupDoc
+        ? {
+            exists: true,
+            backupAt: ctx.backupDoc.backupAt || null,
+            backupBy: ctx.backupDoc.backupBy || null,
+            cacheCount: Array.isArray(ctx.backupDoc.cacheDocs) ? ctx.backupDoc.cacheDocs.length : 0,
+          }
+        : { exists: false, backupAt: null, backupBy: null, cacheCount: 0 };
+
+      res.json({
+        ok: true,
+        dryRun: true,
+        ...bundle,
+        existingUsersCatalog,
+        existingCadProfsCatalog,
+        backupMeta,
+      });
+    } catch (err: any) {
+      console.error('[API Direção Integração Preview] Erro:', err);
+      res.status(500).json({ error: 'Erro ao simular integração ao Horários PEI.' });
+    }
+  });
+
+  app.post('/api/direcao/horario-gerador/integrar-aplicar', async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirmApply !== true) {
+        return res.status(400).json({ error: 'Confirmação explícita obrigatória para aplicar no banco de dados.' });
+      }
+      const timetable = body.timetable;
+      const teachers = Array.isArray(body.teachers) ? body.teachers : [];
+      const turmas = Array.isArray(body.turmas) ? body.turmas : [];
+      if (!timetable || !Array.isArray(timetable.slots) || timetable.slots.length === 0 || teachers.length === 0) {
+        return res.status(400).json({ error: 'Grade vazia ou inválida para publicação.' });
+      }
+
+      const teacherNameMap = sanitizeTeacherNameMapInput(body.teacherNameMap);
+      const salasAmbientes = sanitizeSalasAmbientesInput(body.salasAmbientes);
+      const atualizarVinculosUsuarios = body.atualizarVinculosUsuarios === true;
+      const atualizarCargosPaac = body.atualizarCargosPaac === true;
+      const nowIso = new Date().toISOString();
+
+      const ctx = await carregarContextoLiveHorariosPei();
+      const bundle = buildHorariosPeiIntegrationPayload({
+        timetable,
+        teachers,
+        turmas,
+        salasAmbientes,
+        teacherNameMap,
+        existingUsers: ctx.existingUsers,
+        existingCadProfs: ctx.existingCadProfs,
+        existingCadBase: ctx.cadBaseDoc || null,
+        existingGradeSlots: ctx.existingGradeSlots,
+        existingGradeCount: Array.isArray(ctx.gradeCustomDoc?.grade) ? ctx.gradeCustomDoc!.grade.length : 0,
+        existingCacheCount: ctx.existingCacheSlots.length,
+        editor: {
+          nome: user.nome || 'DIREÇÃO ESCOLAR',
+          email: user.email || '',
+          cargo: user.realRole,
+        },
+        nowIso,
+      });
+
+      // 1. Salvar snapshot completo de segurança antes de qualquer alteração
+      const backupCacheDocs = ctx.existingCacheSlots.map(({ _id: _ign, ...rest }) => rest);
+      await setDoc(
+        'config_escola',
+        'backup_antes_integracao_horario',
+        {
+          backupAt: nowIso,
+          backupBy: user.email || user.nome || 'DIRETOR',
+          backupCargo: user.realRole,
+          cacheDocs: backupCacheDocs,
+          gradeCustom: ctx.gradeCustomDoc || null,
+          cadastroProfessores: ctx.cadProfsDoc || null,
+          cadastrosBase: ctx.cadBaseDoc || null,
+          indisponibilidade: ctx.indisponibDoc || null,
+        },
+        { merge: false }
+      );
+
+      // 2. Preparar novos documentos individuais para clovis_horarios_cache com ObjectIds limpos
+      const docsToInsert = bundle.slots.map((slot) => {
+        const oid = new ObjectId();
+        const { id: _tempId, ...slotClean } = slot;
+        return {
+          _id: oid,
+          id: oid.toHexString(),
+          ...slotClean,
+        };
+      });
+      const synchronizedSlots = docsToInsert.map(({ _id, ...rest }) => rest);
+
+      // 3. Substituir clovis_horarios_cache com rollback automático caso insertMany falhe
+      const colHorarios = ctx.db.collection(ctx.horariosColName);
+      await colHorarios.deleteMany({});
+      try {
+        if (docsToInsert.length > 0) {
+          await colHorarios.insertMany(docsToInsert);
+        }
+      } catch (insertErr) {
+        if (ctx.cacheRawDocs.length > 0) {
+          await colHorarios.insertMany(ctx.cacheRawDocs).catch(() => {});
+        }
+        throw insertErr;
+      }
+
+      // 4. Atualizar grade_horarios_custom, cadastro_professores, cadastros_base e indisponibilidade_professores
+      await setDoc(
+        'config_escola',
+        'grade_horarios_custom',
+        {
+          grade: synchronizedSlots,
+          deletedIds: [],
+          initialized: true,
+          atualizadoEm: nowIso,
+          integradoPor: user.email || user.nome || 'DIRETOR',
+        },
+        { merge: false }
+      );
+
+      await setDoc(
+        'config_escola',
+        'cadastro_professores',
+        {
+          professores: bundle.cadastroProfessores,
+          atualizadoEm: nowIso,
+        },
+        { merge: false }
+      );
+
+      await setDoc('config_escola', 'cadastros_base', bundle.cadastrosBase, { merge: false });
+
+      await setDoc(
+        'config_escola',
+        'indisponibilidade_professores',
+        {
+          matriz: bundle.indisponibilidadeMatriz,
+          atualizadoEm: nowIso,
+        },
+        { merge: false }
+      );
+
+      // 5. Opcionalmente sincronizar APENAS professorVinculado / cargo PAAC em contas JÁ existentes (nunca cria/deleta usuários automaticamente)
+      let updatedUsersCount = 0;
+      if ((atualizarVinculosUsuarios || atualizarCargosPaac) && user.realRole === 'DIRETOR') {
+        for (const m of bundle.usuariosDiff.matched) {
+          if (!m.id) continue;
+          const patch: Record<string, any> = {};
+          if (atualizarVinculosUsuarios && m.precisaAtualizarVinculo) {
+            patch.professorVinculado = m.professorNomeNovo;
+          }
+          if (atualizarCargosPaac && !m.isGestaoComAula && m.precisaAtualizarCargo) {
+            patch.cargo = m.cargoSugerido;
+            patch.nivel = m.cargoSugerido;
+          }
+          if (Object.keys(patch).length > 0) {
+            await updateDoc('usuarios', m.id, patch);
+            updatedUsersCount += 1;
+          }
+        }
+      }
+
+      // 6. Invalidar caches em RAM e reaquecer horários
+      invalidateCollectionCache('horarios');
+      invalidateCollectionCache('config_escola');
+      if (updatedUsersCount > 0) {
+        invalidateCollectionCache('usuarios');
+      }
+      await getDocs('horarios').catch(() => {});
+
+      res.json({
+        ok: true,
+        applied: true,
+        nowIso,
+        backupSavedAt: nowIso,
+        updatedUsersCount,
+        synchronizedSlots,
+        ...bundle,
+      });
+    } catch (err: any) {
+      console.error('[API Direção Integração Aplicar] Erro:', err);
+      res.status(500).json({ error: 'Erro ao aplicar integração ao Horários PEI.' });
+    }
+  });
+
+  app.post('/api/direcao/horario-gerador/integrar-restaurar-backup', async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+
+      const body = req.body;
+      if (!body || typeof body !== 'object' || body.confirmRestore !== true) {
+        return res.status(400).json({ error: 'Confirmação obrigatória para restaurar o backup anterior.' });
+      }
+
+      const backupDoc = await getDocFresh<Record<string, any>>('config_escola', 'backup_antes_integracao_horario');
+      if (!backupDoc) {
+        return res.status(404).json({ error: 'Nenhum backup anterior de integração foi encontrado.' });
+      }
+
+      const db = await getDatabase();
+      const horariosColName = resolveCollectionName('horarios');
+      const colHorarios = db.collection(horariosColName);
+
+      const backupCacheDocs = Array.isArray(backupDoc.cacheDocs) ? backupDoc.cacheDocs : [];
+      const docsToRestore = backupCacheDocs.map((slot: any) => {
+        const { _id: _ign, ...rest } = slot || {};
+        const oid =
+          typeof rest.id === 'string' && ObjectId.isValid(rest.id) && rest.id.length === 24
+            ? new ObjectId(rest.id)
+            : new ObjectId();
+        return {
+          _id: oid,
+          ...rest,
+          id: rest.id || oid.toHexString(),
+        };
+      });
+
+      await colHorarios.deleteMany({});
+      if (docsToRestore.length > 0) {
+        await colHorarios.insertMany(docsToRestore);
+      }
+
+      if (backupDoc.gradeCustom) {
+        const { id: _idG, _id: _uG, ...cleanGrade } = backupDoc.gradeCustom;
+        await setDoc('config_escola', 'grade_horarios_custom', cleanGrade, { merge: false });
+      }
+      if (backupDoc.cadastroProfessores) {
+        const { id: _idP, _id: _uP, ...cleanProfs } = backupDoc.cadastroProfessores;
+        await setDoc('config_escola', 'cadastro_professores', cleanProfs, { merge: false });
+      }
+      if (backupDoc.cadastrosBase) {
+        const { id: _idB, _id: _uB, ...cleanBase } = backupDoc.cadastrosBase;
+        await setDoc('config_escola', 'cadastros_base', cleanBase, { merge: false });
+      }
+      if (backupDoc.indisponibilidade) {
+        const { id: _idI, _id: _uI, ...cleanIndisp } = backupDoc.indisponibilidade;
+        await setDoc('config_escola', 'indisponibilidade_professores', cleanIndisp, { merge: false });
+      }
+
+      invalidateCollectionCache('horarios');
+      invalidateCollectionCache('config_escola');
+      await getDocs('horarios').catch(() => {});
+
+      const restoredSlots = docsToRestore.map(({ _id, ...rest }) => rest);
+
+      res.json({
+        ok: true,
+        restored: true,
+        backupAt: backupDoc.backupAt || null,
+        restoredCacheCount: restoredSlots.length,
+        restoredSlots,
+        restoredCadProfs: backupDoc.cadastroProfessores?.professores || [],
+        restoredIndisponib: backupDoc.indisponibilidade?.matriz || {},
+      });
+    } catch (err: any) {
+      console.error('[API Direção Integração Restaurar] Erro:', err);
+      res.status(500).json({ error: 'Erro ao restaurar backup anterior do Horários PEI.' });
     }
   });
 

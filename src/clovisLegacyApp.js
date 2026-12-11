@@ -3291,13 +3291,13 @@
 
       // Matrix de Permissão de Abas por Nível de Acesso (RBAC - Presença Diária & IA liberada para todos os perfis)
       window.PERMISSOES_ABAS = {
-        DIRETOR: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
+        DIRETOR: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
         SENIOR_GOE: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
         GOE: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
         EXTENDIDO: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
         ESTENDIDO: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        VICE_DIRETOR: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        "VICE-DIRETOR": ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
+        VICE_DIRETOR: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        "VICE-DIRETOR": ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
         CGPG: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
         CGPCG: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
         PROFESSOR_PAAC: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
@@ -26246,7 +26246,8 @@ Yasmin Seline`;
         "dash-docente",
         "dash-governanca",
         "dash-aprovacao",
-        "conselho-especial"
+        "conselho-especial",
+        "gerador-horario-direcao"
       ];
       const UNIFIED_DASHBOARD_TABS = [
         "dash-evasao",
@@ -26295,7 +26296,7 @@ Yasmin Seline`;
         contents.forEach(el => el.classList.add("hidden"));
 
         // Atualizar estilos dos botões e manter a ocultação visual estrita (RBAC)
-        const todasAbas = ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "auditoria", "conselho-especial"];
+        const todasAbas = ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "auditoria", "conselho-especial", "gerador-horario-direcao"];
         const isDashboardUnificadoAtivo = UNIFIED_DASHBOARD_TABS.includes(tabName);
         todasAbas.forEach(tab => {
           const ehPermitida = abasPermitidas.includes(tab);
@@ -26377,7 +26378,8 @@ Yasmin Seline`;
           admin: "Painel do Administrador",
           "rotina-pdca": "Gestão de Tarefas & Rotina PDCA",
           professores: "Gestão & Acompanhamento de Professores",
-          "conselho-especial": "Especial · Conselho de Bimestre (Acesso Restrito)"
+          "conselho-especial": "Especial · Conselho de Bimestre (Acesso Restrito)",
+          "gerador-horario-direcao": "Especial · Gerador de Horários (Exclusivo Direção)"
         };
         const mobileShortTitles = {
           inicio: "Página Inicial",
@@ -26394,7 +26396,8 @@ Yasmin Seline`;
           admin: "Configurações",
           "substituicao-pei": "Substituição PEI",
           "gerador-atas": "Gerador de Atas",
-          "conselho-especial": "Conselho Especial"
+          "conselho-especial": "Conselho Especial",
+          "gerador-horario-direcao": "Gerador de Horários"
         };
         if (pageTitle && titles[tabName]) {
           pageTitle.textContent = titles[tabName];

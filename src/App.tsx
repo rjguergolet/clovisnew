@@ -12,6 +12,7 @@ import CentralInteligenciaDashboards from './components/dashboards/CentralInteli
 import RelatorioAlteracoesModal from './components/RelatorioAlteracoesModal';
 import ModalImportarBoletimPDF from './components/ModalImportarBoletimPDF';
 import ConselhoBimestreEspecial from './components/ConselhoBimestreEspecial';
+import GeradorHorarioDirecao from './components/GeradorHorarioDirecao';
 import ErrorBoundary from './components/ErrorBoundary';
 
 // Inicializa módulos globais (window.*)
@@ -119,6 +120,7 @@ export default function App() {
     roleNorm.includes('VICE')
   );
   const isAuthorizedAuditoria = roleNorm === 'DIRETOR' || roleNorm === 'SENIOR_GOE' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
+  const isAuthorizedGeradorHorarioDirecao = roleNorm === 'DIRETOR' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
 
   const renderizarConteudoDaAba = () => {
     switch (currentTab) {
@@ -218,6 +220,15 @@ export default function App() {
           <div className="p-8 text-center text-rose-700 font-bold bg-white rounded-2xl border border-rose-200 m-4 shadow-xs">
             <i className="fa-solid fa-lock text-2xl mb-2 block"></i>
             Acesso Sigiloso Restrito: O módulo Especial (Conselho de Bimestre) é exclusivo para Direção, Vice-Direção e CGPG.
+          </div>
+        );
+      case 'gerador-horario-direcao':
+        return isAuthorizedGeradorHorarioDirecao ? (
+          <GeradorHorarioDirecao />
+        ) : (
+          <div className="p-8 text-center text-rose-700 font-bold bg-white rounded-2xl border border-rose-200 m-4 shadow-xs">
+            <i className="fa-solid fa-lock text-2xl mb-2 block"></i>
+            Acesso Sigiloso Restrito: O Gerador de Horários é exclusivo para Direção e Vice-Direção.
           </div>
         );
       case 'presenca-diaria':
