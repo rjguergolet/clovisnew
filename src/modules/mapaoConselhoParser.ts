@@ -10,6 +10,7 @@
  */
 
 import { extrairAnoRegistro } from './anoLetivoHelper';
+import { limparNomeDisciplina } from './boletimPdfParser';
 
 export type BimestreConselhoKey = '1B' | '2B' | '3B' | '4B' | 'FINAL';
 
@@ -283,13 +284,13 @@ const SED_DISCIPLINA_POR_CODIGO: Record<string, { nome: string; curto: string }>
   '2100': { nome: 'GEOGRAFIA', curto: 'GEO' },
   '2200': { nome: 'HISTÓRIA', curto: 'HIS' },
   '2300': { nome: 'SOCIOLOGIA', curto: 'SOC' },
-  '2400': { nome: 'FILOSOFIA', curto: 'FIL' },
+  '2400': { nome: 'BIOLOGIA', curto: 'BIO' },
   '2500': { nome: 'BIOLOGIA', curto: 'BIO' },
   '2600': { nome: 'FÍSICA', curto: 'FÍS' },
   '2700': { nome: 'MATEMÁTICA', curto: 'MAT' },
   '2800': { nome: 'QUÍMICA', curto: 'QUÍ' },
   '2900': { nome: 'CIÊNCIAS', curto: 'CIE' },
-  '3100': { nome: 'LÍNGUA INGLESA', curto: 'ING' },
+  '3100': { nome: 'FILOSOFIA', curto: 'FIL' },
   '8441': { nome: 'PROJETO DE VIDA', curto: 'P. VIDA' },
   '8465': { nome: 'ELETIVAS', curto: 'ELET.' },
   '8466': { nome: 'TECNOLOGIA E INOVAÇÃO', curto: 'TEC.' },
@@ -297,7 +298,17 @@ const SED_DISCIPLINA_POR_CODIGO: Record<string, { nome: string; curto: string }>
   '8468': { nome: 'CIÊNCIAS', curto: 'CIE' },
   '8469': { nome: 'PRÁTICAS EXPERIMENTAIS', curto: 'PRÁT. EXP.' },
   '8470': { nome: 'ORIENTAÇÃO DE ESTUDOS', curto: 'O.E.' },
+  '50254': { nome: 'ATUALIDADES', curto: 'ATUAL.' },
+  '50424': { nome: 'EMPREENDEDORISMO', curto: 'EMPR.' },
+  '50427': { nome: 'ARTE E MÍDIAS DIGITAIS', curto: 'MÍDIAS' },
+  '51081': { nome: 'FUNDAMENTOS DA LOGÍSTICA', curto: 'LOGÍST.' },
+  '51083': { nome: 'PLANEJAMENTO E ORGANIZAÇÃO DE ESTOQUES', curto: 'ESTOQ.' },
+  '52000': { nome: 'EDUCAÇÃO FINANCEIRA', curto: 'ED. FIN.' },
   '52001': { nome: 'REDAÇÃO E LEITURA', curto: 'RED.' },
+  '52005': { nome: 'INGLÊS', curto: 'ING' },
+  '52007': { nome: 'PRÁTICAS EXPERIMENTAIS', curto: 'PRÁT. EXP.' },
+  '55202': { nome: 'ORATÓRIA E LIDERANÇA', curto: 'ORAT.' },
+  '55204': { nome: 'PROGRAMAÇÃO', curto: 'PROG.' },
   '55207': { nome: 'ORIENTAÇÃO DE ESTUDO - MATEMÁTICA', curto: 'OE MAT' },
   '55208': { nome: 'ORIENTAÇÃO DE ESTUDO - LÍNGUA PORTUGUESA', curto: 'OE LP' },
   '55209': { nome: 'EDUCAÇÃO FINANCEIRA', curto: 'ED. FIN.' },
@@ -617,7 +628,8 @@ export function parseMapaoConselhoText(textoBruto: string, fileName?: string): M
 
   const disciplinasDef: DisciplinaMapaoDef[] = codigosDisciplinas.map((cod, idx) => {
     const known = SED_DISCIPLINA_POR_CODIGO[cod];
-    const nome = known ? known.nome : (nomesFallback[idx] || `DISCIPLINA ${cod}`);
+    const fallbackLimpo = nomesFallback[idx] ? limparNomeDisciplina(nomesFallback[idx]) : '';
+    const nome = limparNomeDisciplina(known ? known.nome : (fallbackLimpo || `DISCIPLINA ${cod}`));
     const nomeCurto = known ? known.curto : abreviarDisciplina(nome);
     const aulasDadas = idx < aulasDadasPorDisc.length ? aulasDadasPorDisc[idx] : null;
     return {
@@ -939,12 +951,14 @@ export function parseMapaoConselhoExcelRows(rows: any[][], fileName?: string): M
     if (hVal && hVal !== 'SIT' && hVal !== 'ALUNO') {
       const cod = String(codeRow[c] ?? '').trim();
       const known = SED_DISCIPLINA_POR_CODIGO[cod];
-      const nome = known ? known.nome : hVal;
+      const headerLimpo = limparNomeDisciplina(hVal);
+      // Prioriza o texto real da coluna da planilha SED (já limpo sem acento/código); usa dicionário por código como fallback
+      const nome = /[A-Z]/.test(headerLimpo) ? headerLimpo : (known ? limparNomeDisciplina(known.nome) : headerLimpo);
       discCols.push({
         def: {
           codigo: cod || `C${c}`,
           nome,
-          nomeCurto: known ? known.curto : abreviarDisciplina(nome),
+          nomeCurto: (known && limparNomeDisciplina(known.nome) === nome) ? known.curto : abreviarDisciplina(nome),
           aulasDadas: null
         },
         startCol: c
@@ -1911,7 +1925,7 @@ export function construirConselhoTurmasDeBoletinsAlunos(
       for (const [rawK, rawV] of entries) {
         if (rawV === null || rawV === undefined) continue;
         const vObj = typeof rawV === 'object' ? (rawV as any) : { nota: rawV };
-        const nomeDisc = String(vObj.nome || vObj.disciplina || rawK).trim().toUpperCase();
+        const nomeDisc = limparNomeDisciplina(String(vObj.nome || vObj.disciplina || rawK));
         if (!nomeDisc) continue;
         if (!numChamadaExtraido && vObj.numChamada) numChamadaExtraido = Number(vObj.numChamada) || 0;
 
@@ -1922,7 +1936,6 @@ export function construirConselhoTurmasDeBoletinsAlunos(
         const faltas = Number(vObj.faltas || 0) || 0;
         const ac = Number(vObj.ausenciaCompensada || vObj.ac || 0) || 0;
         const aulasDisc = vObj.aulasDadas ? Number(vObj.aulasDadas) : null;
-        totalAC += ac;
 
         if (!bucket.discMap.has(nomeDisc)) {
           bucket.discMap.set(nomeDisc, {
@@ -1933,29 +1946,39 @@ export function construirConselhoTurmasDeBoletinsAlunos(
           });
         }
 
-        if (parsedNota.notaNum !== null) notasNum.push(parsedNota.notaNum);
         const isVerm = parsedNota.notaVermelha || vObj.abaixoBasico === true;
-        if (isVerm) {
-          notasVermelhas.push({
+        const existente = disciplinesAluno[nomeDisc];
+        const novaTemNota = parsedNota.notaNum !== null || (parsedNota.mencao !== '-' && parsedNota.mencao !== '—' && parsedNota.mencao !== '');
+        const existenteTemNota = !!existente && (existente.notaNum !== null || (existente.mencao !== '-' && existente.mencao !== '—' && existente.mencao !== ''));
+
+        if (!existente || novaTemNota || !existenteTemNota) {
+          disciplinesAluno[nomeDisc] = {
             codigo: cod,
             nome: nomeDisc,
             nomeCurto: curto,
             mencao: parsedNota.mencao,
-            notaNum: parsedNota.notaNum
+            notaNum: parsedNota.notaNum,
+            faltas: faltas > 0 ? faltas : Math.max(faltas, existente?.faltas || 0),
+            ausenciaCompensada: ac > 0 ? ac : Math.max(ac, existente?.ausenciaCompensada || 0),
+            aulasDadas: aulasDisc ?? existente?.aulasDadas ?? null,
+            notaVermelha: isVerm
+          };
+        }
+      }
+
+      // Recalcula notasNum, notasVermelhas e totalAC sobre disciplinas já deduplicadas
+      for (const d of Object.values(disciplinesAluno)) {
+        totalAC += d.ausenciaCompensada || 0;
+        if (d.notaNum !== null) notasNum.push(d.notaNum);
+        if (d.notaVermelha) {
+          notasVermelhas.push({
+            codigo: d.codigo,
+            nome: d.nome,
+            nomeCurto: d.nomeCurto,
+            mencao: d.mencao,
+            notaNum: d.notaNum
           });
         }
-
-        disciplinesAluno[nomeDisc] = {
-          codigo: cod,
-          nome: nomeDisc,
-          nomeCurto: curto,
-          mencao: parsedNota.mencao,
-          notaNum: parsedNota.notaNum,
-          faltas,
-          ausenciaCompensada: ac,
-          aulasDadas: aulasDisc,
-          notaVermelha: isVerm
-        };
       }
 
       const rawFreBim = String(bObj.frequenciaBimestre ?? '—').trim();

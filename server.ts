@@ -43,7 +43,7 @@ async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
 }
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached } from './src/server/mongodb.ts';
-import { parseBoletimSEDText, limparNomeDisciplina } from './src/modules/boletimPdfParser.ts';
+import { parseBoletimSEDText, limparNomeDisciplina, mesclarDisciplinaBoletim } from './src/modules/boletimPdfParser.ts';
 import { parseRelatorioFrequenciaSED, normalizarNomeTurmaSED, normalizarRaSED } from './src/modules/frequenciaSedPdfParser.ts';
 import {
   parseMapaoConselhoText,
@@ -2646,12 +2646,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           if (b && b.disciplinas) {
             const cleanDiscs: Record<string, any> = {};
             for (const [k, d] of Object.entries(b.disciplinas as Record<string, any>)) {
-              const cleanK = limparNomeDisciplina(k);
-              const cleanName = limparNomeDisciplina(d?.nome || k);
-              cleanDiscs[cleanK] = {
+              const cleanK = limparNomeDisciplina(d?.nome || k);
+              if (!cleanK) continue;
+              cleanDiscs[cleanK] = mesclarDisciplinaBoletim(cleanDiscs[cleanK], {
                 ...d,
-                nome: cleanName
-              };
+                nome: cleanK
+              });
             }
             b.disciplinas = cleanDiscs;
           }
@@ -3000,7 +3000,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
               for (const [dKey, dVal] of Object.entries<any>(al.disciplinas)) {
                 const cleanNome = limparNomeDisciplina(dVal?.nome || dKey);
                 if (!cleanNome) continue;
-                disciplinasSync[cleanNome] = {
+                disciplinasSync[cleanNome] = mesclarDisciplinaBoletim(disciplinasSync[cleanNome], {
                   nome: cleanNome,
                   codigo: String(dVal?.codigo || ''),
                   mencaoNota: String(dVal?.mencao ?? '-'),
@@ -3010,7 +3010,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
                   aulasDadas: dVal?.aulasDadas ?? null,
                   numChamada: Number(al.numChamada || 0) || undefined,
                   abaixoBasico: Boolean(dVal?.notaVermelha)
-                };
+                });
               }
             }
 

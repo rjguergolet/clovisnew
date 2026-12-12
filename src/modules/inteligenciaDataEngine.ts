@@ -497,7 +497,10 @@ function extrairDisciplinasBimestre(bData: any) {
       const n = parseNumeroSeguro(item);
       const mencao = String(item).trim().toUpperCase();
       const abaixo = n !== null ? n < 5 : ['I', 'INSUFICIENTE', 'EP'].includes(mencao);
-      result[nomeLimpo] = { nota: n, abaixoBasico: abaixo, faltas: 0, ausenciaCompensada: 0 };
+      const prev = result[nomeLimpo];
+      if (!prev || n !== null || prev.nota === null) {
+        result[nomeLimpo] = { nota: n, abaixoBasico: abaixo, faltas: prev?.faltas || 0, ausenciaCompensada: prev?.ausenciaCompensada || 0 };
+      }
       return;
     }
 
@@ -506,7 +509,15 @@ function extrairDisciplinasBimestre(bData: any) {
     const abaixo = item.abaixoBasico === true || (n !== null && n < 5) || ['I', 'INSUFICIENTE', 'EP'].includes(mencao);
     const faltas = Math.max(0, Number(item.faltas || 0) || 0);
     const aus = Math.max(0, Number(item.ausenciaCompensada || 0) || 0);
-    result[nomeLimpo] = { nota: n, abaixoBasico: abaixo, faltas, ausenciaCompensada: aus };
+    const prev = result[nomeLimpo];
+    if (!prev || n !== null || prev.nota === null) {
+      result[nomeLimpo] = {
+        nota: n ?? prev?.nota ?? null,
+        abaixoBasico: n !== null ? abaixo : (prev?.abaixoBasico ?? abaixo),
+        faltas: faltas > 0 ? faltas : Math.max(faltas, prev?.faltas || 0),
+        ausenciaCompensada: aus > 0 ? aus : Math.max(aus, prev?.ausenciaCompensada || 0)
+      };
+    }
   };
 
   if (Array.isArray(bData.disciplinas)) {

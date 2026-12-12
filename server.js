@@ -9,6 +9,7 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { ObjectId as ObjectId2 } from "mongodb";
 import * as pdfParseModule from "pdf-parse";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 // src/server/mongodb.ts
 import { MongoClient, ObjectId } from "mongodb";
@@ -69,23 +70,57 @@ async function ensurePerformanceIndexes(db) {
   } catch (_) {
   }
 }
+var COLLECTION_ALIAS_MAP = {
+  horarios: "clovis_horarios_cache",
+  grade_horaria: "clovis_horarios_cache",
+  eventos: "agenda_eventos",
+  agenda: "agenda_eventos",
+  rotina_equipe: "tarefas_equipe",
+  tarefas: "tarefas_equipe",
+  professores: "clovis_cadastro_professores",
+  docentes: "clovis_cadastro_professores",
+  mural_recados: "mural_recados_memoria",
+  mural: "mural_recados_memoria",
+  periodos: "clovis_periodos_aula",
+  periodos_aula: "clovis_periodos_aula",
+  substituicoes: "substituicoes_diarias"
+};
 function resolveCollectionName(collectionName) {
-  const map = {
-    horarios: "clovis_horarios_cache",
-    grade_horaria: "clovis_horarios_cache",
-    eventos: "agenda_eventos",
-    agenda: "agenda_eventos",
-    rotina_equipe: "tarefas_equipe",
-    tarefas: "tarefas_equipe",
-    professores: "clovis_cadastro_professores",
-    docentes: "clovis_cadastro_professores",
-    mural_recados: "mural_recados_memoria",
-    mural: "mural_recados_memoria",
-    periodos: "clovis_periodos_aula",
-    periodos_aula: "clovis_periodos_aula",
-    substituicoes: "substituicoes_diarias"
+  return COLLECTION_ALIAS_MAP[collectionName] || collectionName;
+}
+function getCollectionAliases(collectionName) {
+  const canonical = resolveCollectionName(collectionName);
+  const aliases = /* @__PURE__ */ new Set([canonical, collectionName]);
+  for (const [alias, target] of Object.entries(COLLECTION_ALIAS_MAP)) {
+    if (target === canonical) {
+      aliases.add(alias);
+    }
+  }
+  return Array.from(aliases);
+}
+var dbChangeListeners = /* @__PURE__ */ new Set();
+function registerDbChangeListener(listener) {
+  dbChangeListeners.add(listener);
+  return () => {
+    dbChangeListeners.delete(listener);
   };
-  return map[collectionName] || collectionName;
+}
+function emitDbChange(collectionName, action, docId) {
+  const canonicalCollection = resolveCollectionName(collectionName);
+  const event = {
+    collection: collectionName,
+    canonicalCollection,
+    aliases: getCollectionAliases(canonicalCollection),
+    docId,
+    action
+  };
+  dbChangeListeners.forEach((listener) => {
+    try {
+      listener(event);
+    } catch (err) {
+      console.warn("[MongoDB ChangeListener] Erro ao notificar ouvinte:", err);
+    }
+  });
 }
 function formatMongoDoc(doc) {
   if (!doc) return null;
@@ -202,6 +237,35 @@ async function fetchCollectionFromDb(realName) {
   const rawDocs = await db.collection(realName).find({}, { batchSize: 5e3 }).toArray();
   return rawDocs.map((doc) => formatMongoDoc(doc)).filter(Boolean);
 }
+function setNestedCacheValue(target, dottedKey, value) {
+  if (!dottedKey.includes(".")) {
+    target[dottedKey] = value;
+    return;
+  }
+  const parts = dottedKey.split(".").filter(Boolean);
+  if (parts.length === 0) return;
+  let cursor = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const part = parts[i];
+    if (part === "__proto__" || part === "constructor" || part === "prototype") return;
+    const current = cursor[part];
+    cursor[part] = current && typeof current === "object" && !Array.isArray(current) ? { ...current } : {};
+    cursor = cursor[part];
+  }
+  const last = parts[parts.length - 1];
+  if (last === "__proto__" || last === "constructor" || last === "prototype") return;
+  cursor[last] = value;
+}
+function getNestedCacheValue(source, dottedKey) {
+  if (!dottedKey.includes(".")) return source?.[dottedKey];
+  const parts = dottedKey.split(".").filter(Boolean);
+  let cursor = source;
+  for (const part of parts) {
+    if (!cursor || typeof cursor !== "object") return void 0;
+    cursor = cursor[part];
+  }
+  return cursor;
+}
 function updateCacheItem(realName, id, data, isMerge) {
   const entry = collectionCache.get(realName);
   if (!entry || !Array.isArray(entry.docs)) return;
@@ -210,36 +274,39 @@ function updateCacheItem(realName, id, data, isMerge) {
     (d) => String(d.id || "") === cleanId || String(d.ra || "") === cleanId || String(d.docId || "") === cleanId
   );
   const existingDoc = idx >= 0 ? entry.docs[idx] : {};
-  const processedData = {};
+  const nextDoc = isMerge ? { ...existingDoc } : {};
   for (const [k, v] of Object.entries(data || {})) {
+    if (k === "_id") continue;
     if (v && typeof v === "object" && v.__arrayUnion === true && Array.isArray(v.elements)) {
-      const existingArr = Array.isArray(existingDoc[k]) ? [...existingDoc[k]] : [];
+      const prevVal = getNestedCacheValue(existingDoc, k);
+      const existingArr = Array.isArray(prevVal) ? [...prevVal] : [];
       v.elements.forEach((newEl) => {
-        const jsonStr = JSON.stringify(newEl);
+        const cleanEl = newEl && typeof newEl === "object" ? (() => {
+          const { id: _ignId, _id: _ignUnder, ...rest } = newEl;
+          return rest;
+        })() : newEl;
+        const jsonStr = JSON.stringify(cleanEl);
         if (!existingArr.some((ex) => JSON.stringify(ex) === jsonStr)) {
-          existingArr.push(newEl);
+          existingArr.push(cleanEl);
         }
       });
-      processedData[k] = existingArr;
+      setNestedCacheValue(nextDoc, k, existingArr);
     } else {
-      processedData[k] = v;
+      setNestedCacheValue(nextDoc, k, v);
     }
   }
-  const formatted = {
-    ...processedData,
-    id: cleanId,
-    docId: cleanId,
-    ...realName === "alunos" ? { ra: cleanId } : {}
-  };
+  nextDoc.id = cleanId;
+  nextDoc.docId = cleanId;
+  if (realName === "alunos" && !nextDoc.ra) {
+    nextDoc.ra = cleanId;
+  }
+  nextDoc.atualizadoEm = nextDoc.atualizadoEm || (/* @__PURE__ */ new Date()).toISOString();
   if (idx >= 0) {
-    if (isMerge) {
-      entry.docs[idx] = { ...entry.docs[idx], ...formatted };
-    } else {
-      entry.docs[idx] = formatted;
-    }
+    entry.docs[idx] = nextDoc;
   } else {
-    entry.docs.push(formatted);
+    entry.docs.push(nextDoc);
   }
+  entry.timestamp = Date.now();
 }
 function removeCacheItem(realName, id) {
   const entry = collectionCache.get(realName);
@@ -480,14 +547,14 @@ async function setDoc(collectionName, id, data, options = { merge: true }) {
   const col = db.collection(realName);
   const filter = buildDocumentQuery(id);
   const cleanId = String(id).trim();
-  updateCacheItem(realName, cleanId, data, options.merge !== false);
-  if (options.merge) {
+  const isMerge = options.merge !== false;
+  if (isMerge) {
     const updateOperation = parseDataForMongo(data);
     const setOnInsert = {
       id: cleanId,
       criadoEm: data.criadoEm || (/* @__PURE__ */ new Date()).toISOString()
     };
-    if (collectionName === "alunos" && !("ra" in (updateOperation.$set || {}))) {
+    if (realName === "alunos" && !("ra" in (updateOperation.$set || {}))) {
       setOnInsert.ra = cleanId;
     }
     updateOperation.$setOnInsert = setOnInsert;
@@ -502,8 +569,12 @@ async function setDoc(collectionName, id, data, options = { merge: true }) {
       throw new Error(`Falha ao substituir documento ${cleanId} na cole\xE7\xE3o ${realName}`);
     }
   }
+  updateCacheItem(realName, cleanId, data, isMerge);
+  if (!options.silent) {
+    emitDbChange(collectionName, "set", cleanId);
+  }
 }
-async function addDoc(collectionName, data) {
+async function addDoc(collectionName, data, options = {}) {
   const db = await getDatabase();
   const realName = resolveCollectionName(collectionName);
   const col = db.collection(realName);
@@ -516,36 +587,46 @@ async function addDoc(collectionName, data) {
   const result = await col.insertOne(payload);
   const id = result.insertedId.toHexString ? result.insertedId.toHexString() : result.insertedId.toString();
   await col.updateOne({ _id: result.insertedId }, { $set: { id } });
-  updateCacheItem(realName, id, { ...data, id }, false);
+  updateCacheItem(realName, id, { ...payload, id }, false);
+  if (!options.silent) {
+    emitDbChange(collectionName, "add", id);
+  }
   return { id };
 }
-async function updateDoc(collectionName, id, data) {
+async function updateDoc(collectionName, id, data, options = {}) {
   const db = await getDatabase();
   const realName = resolveCollectionName(collectionName);
   const col = db.collection(realName);
   const filter = buildDocumentQuery(id);
   const updateOperation = parseDataForMongo(data);
   const cleanId = String(id).trim();
-  updateCacheItem(realName, cleanId, data, true);
   const setOnInsert = {
     id: cleanId,
     criadoEm: (/* @__PURE__ */ new Date()).toISOString()
   };
-  if (collectionName === "alunos" && !("ra" in (updateOperation.$set || {}))) {
+  if (realName === "alunos" && !("ra" in (updateOperation.$set || {}))) {
     setOnInsert.ra = cleanId;
   }
   updateOperation.$setOnInsert = setOnInsert;
   await col.updateOne(filter, updateOperation, { upsert: true });
+  updateCacheItem(realName, cleanId, data, true);
+  if (!options.silent) {
+    emitDbChange(collectionName, "update", cleanId);
+  }
 }
-async function deleteDoc(collectionName, id) {
+async function deleteDoc(collectionName, id, options = {}) {
   const db = await getDatabase();
   const realName = resolveCollectionName(collectionName);
   const col = db.collection(realName);
-  removeCacheItem(realName, id);
   const filter = buildDocumentQuery(id);
   await col.deleteMany(filter);
+  removeCacheItem(realName, id);
+  if (!options.silent) {
+    emitDbChange(collectionName, "delete", String(id).trim());
+  }
 }
 async function executeBatch(operations) {
+  const touchedCollections = /* @__PURE__ */ new Set();
   for (const op of operations) {
     if (!op || !op.collection || !op.id) continue;
     try {
@@ -553,20 +634,24 @@ async function executeBatch(operations) {
         const dadosLimpos = { ...op.data || {} };
         delete dadosLimpos.id;
         delete dadosLimpos._id;
-        await setDoc(op.collection, op.id, dadosLimpos, { merge: true });
+        await setDoc(op.collection, op.id, dadosLimpos, { merge: true, silent: true });
       } else if (op.type === "update") {
         const dadosLimpos = { ...op.data || {} };
         delete dadosLimpos.id;
         delete dadosLimpos._id;
-        await updateDoc(op.collection, op.id, dadosLimpos);
+        await updateDoc(op.collection, op.id, dadosLimpos, { silent: true });
       } else if (op.type === "delete") {
-        await deleteDoc(op.collection, op.id);
+        await deleteDoc(op.collection, op.id, { silent: true });
       }
+      touchedCollections.add(resolveCollectionName(op.collection));
     } catch (opErr) {
       console.error(`[MongoDB Batch] Erro na opera\xE7\xE3o ${op.type} em ${op.collection}/${op.id}:`, opErr.message);
       throw opErr;
     }
   }
+  touchedCollections.forEach((colName) => {
+    emitDbChange(colName, "batch");
+  });
 }
 
 // src/modules/boletimPdfParser.ts
@@ -655,7 +740,7 @@ function parseBoletimSEDText(text) {
           const faltasNum = faltasRaw !== "-" && !isNaN(parseInt(faltasRaw, 10)) ? parseInt(faltasRaw, 10) : 0;
           const freqNum = freqRaw !== "-" && freqRaw !== "" ? parseFloat(freqRaw.replace("%", "").replace(",", ".")) : null;
           const acNum = acRaw !== "-" && !isNaN(parseInt(acRaw, 10)) ? parseInt(acRaw, 10) : 0;
-          result.bimestres[bKey].disciplinas[discName] = {
+          const novaDisc = {
             nome: discName,
             mencaoNota: notaRaw !== "-" ? notaRaw : "\u2014",
             notaNum,
@@ -665,6 +750,10 @@ function parseBoletimSEDText(text) {
             frequenciaNum: freqNum,
             abaixoBasico: notaNum !== null ? notaNum < 5 : false
           };
+          result.bimestres[bKey].disciplinas[discName] = mesclarDisciplinaBoletim(
+            result.bimestres[bKey].disciplinas[discName],
+            novaDisc
+          );
         }
       }
     }
@@ -705,15 +794,112 @@ function parseBoletimSEDText(text) {
   result.totalDisciplinas = disciplinasSet.size;
   return result;
 }
-function limparNomeDisciplina(nomeCru) {
+var DISCIPLINAS_CANONICAS_PT = {
+  "ARTE": "ARTE",
+  "ARTES": "ARTE",
+  "ARTE E MIDIAS DIGITAIS": "ARTE E M\xCDDIAS DIGITAIS",
+  "APROFUNDAMENTO DE BIOLOGIA": "APROFUNDAMENTO DE BIOLOGIA",
+  "APROFUNDAMENTO DE FILOSOFIA": "APROFUNDAMENTO DE FILOSOFIA",
+  "APROFUNDAMENTO DE FISICA": "APROFUNDAMENTO DE F\xCDSICA",
+  "APROFUNDAMENTO DE GEOGRAFIA": "APROFUNDAMENTO DE GEOGRAFIA",
+  "APROFUNDAMENTO DE HISTORIA": "APROFUNDAMENTO DE HIST\xD3RIA",
+  "APROFUNDAMENTO DE LINGUA PORTUGUESA": "APROFUNDAMENTO DE L\xCDNGUA PORTUGUESA",
+  "APROFUNDAMENTO DE MATEMATICA": "APROFUNDAMENTO DE MATEM\xC1TICA",
+  "APROFUNDAMENTO DE QUIMICA": "APROFUNDAMENTO DE QU\xCDMICA",
+  "APROFUNDAMENTO DE SOCIOLOGIA": "APROFUNDAMENTO DE SOCIOLOGIA",
+  "ATUALIDADES": "ATUALIDADES",
+  "BIOLOGIA": "BIOLOGIA",
+  "BIOTECNOLOGIA": "BIOTECNOLOGIA",
+  "CARREIRA E COMPETENCIAS PARA O MERCADO DE TRABALHO": "CARREIRA E COMPET\xCANCIAS PARA O MERCADO DE TRABALHO",
+  "CIENCIAS": "CI\xCANCIAS",
+  "EDUCACAO FINANCEIRA": "EDUCA\xC7\xC3O FINANCEIRA",
+  "EDUCACAO FISICA": "EDUCA\xC7\xC3O F\xCDSICA",
+  "ELETIVA": "ELETIVAS",
+  "ELETIVAS": "ELETIVAS",
+  "EMPREENDEDORISMO": "EMPREENDEDORISMO",
+  "FILOSOFIA": "FILOSOFIA",
+  "FISICA": "F\xCDSICA",
+  "FISICA CRIATIVA": "F\xCDSICA CRIATIVA",
+  "FUNDAMENTOS DA LINGUA PORTUGUESA": "FUNDAMENTOS DA L\xCDNGUA PORTUGUESA",
+  "FUNDAMENTOS DA LOGISTICA": "FUNDAMENTOS DA LOG\xCDSTICA",
+  "FUNDAMENTOS DA MATEMATICA": "FUNDAMENTOS DA MATEM\xC1TICA",
+  "GEOGRAFIA": "GEOGRAFIA",
+  "GEOPOLITICA": "GEOPOL\xCDTICA",
+  "HISTORIA": "HIST\xD3RIA",
+  "INGLES": "INGL\xCAS",
+  "LIDERANCA": "LIDERAN\xC7A",
+  "LINGUA ESTRANGEIRA ESPANHOL": "L\xCDNGUA ESTRANGEIRA ESPANHOL",
+  "LINGUA INGLESA": "L\xCDNGUA INGLESA",
+  "LINGUA PORTUGUESA": "L\xCDNGUA PORTUGUESA",
+  "MATEMATICA": "MATEM\xC1TICA",
+  "MATEMATICA APLICADA": "MATEM\xC1TICA APLICADA",
+  "ORATORIA": "ORAT\xD3RIA",
+  "ORATORIA E LIDERANCA": "ORAT\xD3RIA E LIDERAN\xC7A",
+  "ORIENTACAO DE ESTUDO - LINGUA PORTUGUESA": "ORIENTA\xC7\xC3O DE ESTUDO - L\xCDNGUA PORTUGUESA",
+  "ORIENTACAO DE ESTUDOS - LINGUA PORTUGUESA": "ORIENTA\xC7\xC3O DE ESTUDO - L\xCDNGUA PORTUGUESA",
+  "ORIENTACAO DE ESTUDO - MATEMATICA": "ORIENTA\xC7\xC3O DE ESTUDO - MATEM\xC1TICA",
+  "ORIENTACAO DE ESTUDOS - MATEMATICA": "ORIENTA\xC7\xC3O DE ESTUDO - MATEM\xC1TICA",
+  "ORIENTACAO DE ESTUDO": "ORIENTA\xC7\xC3O DE ESTUDOS",
+  "ORIENTACAO DE ESTUDOS": "ORIENTA\xC7\xC3O DE ESTUDOS",
+  "PLANEJAMENTO E ORGANIZACAO DE ESTOQUES": "PLANEJAMENTO E ORGANIZA\xC7\xC3O DE ESTOQUES",
+  "PRATICAS EXPERIMENTAIS": "PR\xC1TICAS EXPERIMENTAIS",
+  "PROGRAMACAO": "PROGRAMA\xC7\xC3O",
+  "PROJETO DE VIDA": "PROJETO DE VIDA",
+  "QUIMICA": "QU\xCDMICA",
+  "QUIMICA APLICADA": "QU\xCDMICA APLICADA",
+  "REDACAO E LEITURA": "REDA\xC7\xC3O E LEITURA",
+  "ROBOTICA": "ROB\xD3TICA",
+  "SOCIOLOGIA": "SOCIOLOGIA",
+  "TECNOLOGIA E INOVACAO": "TECNOLOGIA E INOVA\xC7\xC3O",
+  "TECNOLOGIA E ROBOTICA": "TECNOLOGIA E ROB\xD3TICA"
+};
+function chaveDisciplinaSemAcento(nomeCru) {
   if (!nomeCru) return "";
-  let s = String(nomeCru);
-  s = s.replace(/\s*[\(\[]\s*\d+\s*[\)\]]\s*/g, " ");
-  while (/[\s\-_–—/|#:]+\d+\s*$/i.test(s)) {
-    s = s.replace(/[\s\-_–—/|#:]+\d+\s*$/i, "");
+  let s = String(nomeCru).replace(/[\r\n\t]+/g, " ").trim();
+  if (!s) return "";
+  s = s.replace(/\s*[\(\[]\s*(?:COD\.?\s*)?[A-Za-z]{0,3}\s*\d{2,6}\s*[\)\]]\s*/gi, " ");
+  s = s.replace(/^\s*#?\d{3,6}(?![°ºª])(?:\s*[\-_–—/:.]\s*|\s+)/g, "");
+  while (/[\s\-_–—/|#:]+\d{3,6}\s*$/i.test(s)) {
+    s = s.replace(/[\s\-_–—/|#:]+\d{3,6}\s*$/i, "");
   }
   s = s.replace(/([A-Za-zÀ-ÿ])\d{3,6}\s*$/g, "$1");
-  return s.replace(/\s+/g, " ").trim().toUpperCase();
+  s = s.replace(/(^|\s)\d{4,6}(?![°ºª])(?=\s|$)/g, " ");
+  s = s.replace(/\s*[–—−]\s*/g, " - ");
+  s = s.replace(/\s+-\s*|\s*-\s+/g, " - ");
+  s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/\s+/g, " ").replace(/^[\s\-_/:|.]+|[\s\-_/:|.]+$/g, "").trim();
+  return s;
+}
+function limparNomeDisciplina(nomeCru) {
+  const chave = chaveDisciplinaSemAcento(nomeCru);
+  if (!chave) return "";
+  return DISCIPLINAS_CANONICAS_PT[chave] || chave;
+}
+function temNotaValidaDisciplina(d) {
+  if (!d || typeof d !== "object") return false;
+  if (d.notaNum !== null && d.notaNum !== void 0 && !isNaN(Number(d.notaNum))) return true;
+  if (typeof d.nota === "number" && !isNaN(d.nota)) return true;
+  const mencao = String(d.mencaoNota ?? d.mencao ?? d.nota ?? "").trim();
+  return mencao !== "" && mencao !== "-" && mencao !== "\u2014" && mencao.toUpperCase() !== "SEM NOTA";
+}
+function mesclarDisciplinaBoletim(anterior, nova) {
+  if (!anterior) return nova;
+  const antTemNota = temNotaValidaDisciplina(anterior);
+  const novaTemNota = temNotaValidaDisciplina(nova);
+  const principal = novaTemNota || !antTemNota ? nova : anterior;
+  const secundaria = principal === nova ? anterior : nova;
+  const faltasPrincipal = Number(principal.faltas ?? 0) || 0;
+  const faltasSecundaria = Number(secundaria.faltas ?? 0) || 0;
+  const acPrincipal = Number(principal.ausenciaCompensada ?? 0) || 0;
+  const acSecundaria = Number(secundaria.ausenciaCompensada ?? 0) || 0;
+  return {
+    ...secundaria,
+    ...principal,
+    nome: limparNomeDisciplina(principal.nome || secundaria.nome || ""),
+    faltas: faltasPrincipal > 0 ? faltasPrincipal : Math.max(faltasPrincipal, faltasSecundaria),
+    ausenciaCompensada: acPrincipal > 0 ? acPrincipal : Math.max(acPrincipal, acSecundaria),
+    frequencia: principal.frequencia ?? secundaria.frequencia ?? null,
+    frequenciaNum: principal.frequenciaNum ?? secundaria.frequenciaNum ?? null
+  };
 }
 function parseLinhaComponenteSED(line) {
   const trimmed = line.trim();
@@ -1116,13 +1302,13 @@ var SED_DISCIPLINA_POR_CODIGO = {
   "2100": { nome: "GEOGRAFIA", curto: "GEO" },
   "2200": { nome: "HIST\xD3RIA", curto: "HIS" },
   "2300": { nome: "SOCIOLOGIA", curto: "SOC" },
-  "2400": { nome: "FILOSOFIA", curto: "FIL" },
+  "2400": { nome: "BIOLOGIA", curto: "BIO" },
   "2500": { nome: "BIOLOGIA", curto: "BIO" },
   "2600": { nome: "F\xCDSICA", curto: "F\xCDS" },
   "2700": { nome: "MATEM\xC1TICA", curto: "MAT" },
   "2800": { nome: "QU\xCDMICA", curto: "QU\xCD" },
   "2900": { nome: "CI\xCANCIAS", curto: "CIE" },
-  "3100": { nome: "L\xCDNGUA INGLESA", curto: "ING" },
+  "3100": { nome: "FILOSOFIA", curto: "FIL" },
   "8441": { nome: "PROJETO DE VIDA", curto: "P. VIDA" },
   "8465": { nome: "ELETIVAS", curto: "ELET." },
   "8466": { nome: "TECNOLOGIA E INOVA\xC7\xC3O", curto: "TEC." },
@@ -1130,7 +1316,17 @@ var SED_DISCIPLINA_POR_CODIGO = {
   "8468": { nome: "CI\xCANCIAS", curto: "CIE" },
   "8469": { nome: "PR\xC1TICAS EXPERIMENTAIS", curto: "PR\xC1T. EXP." },
   "8470": { nome: "ORIENTA\xC7\xC3O DE ESTUDOS", curto: "O.E." },
+  "50254": { nome: "ATUALIDADES", curto: "ATUAL." },
+  "50424": { nome: "EMPREENDEDORISMO", curto: "EMPR." },
+  "50427": { nome: "ARTE E M\xCDDIAS DIGITAIS", curto: "M\xCDDIAS" },
+  "51081": { nome: "FUNDAMENTOS DA LOG\xCDSTICA", curto: "LOG\xCDST." },
+  "51083": { nome: "PLANEJAMENTO E ORGANIZA\xC7\xC3O DE ESTOQUES", curto: "ESTOQ." },
+  "52000": { nome: "EDUCA\xC7\xC3O FINANCEIRA", curto: "ED. FIN." },
   "52001": { nome: "REDA\xC7\xC3O E LEITURA", curto: "RED." },
+  "52005": { nome: "INGL\xCAS", curto: "ING" },
+  "52007": { nome: "PR\xC1TICAS EXPERIMENTAIS", curto: "PR\xC1T. EXP." },
+  "55202": { nome: "ORAT\xD3RIA E LIDERAN\xC7A", curto: "ORAT." },
+  "55204": { nome: "PROGRAMA\xC7\xC3O", curto: "PROG." },
   "55207": { nome: "ORIENTA\xC7\xC3O DE ESTUDO - MATEM\xC1TICA", curto: "OE MAT" },
   "55208": { nome: "ORIENTA\xC7\xC3O DE ESTUDO - L\xCDNGUA PORTUGUESA", curto: "OE LP" },
   "55209": { nome: "EDUCA\xC7\xC3O FINANCEIRA", curto: "ED. FIN." },
@@ -1375,7 +1571,8 @@ function parseMapaoConselhoText(textoBruto, fileName) {
   const nomesFallback = extrairNomesCabecalhoFallback(headerBlock, codigosDisciplinas.length);
   const disciplinasDef = codigosDisciplinas.map((cod, idx) => {
     const known = SED_DISCIPLINA_POR_CODIGO[cod];
-    const nome = known ? known.nome : nomesFallback[idx] || `DISCIPLINA ${cod}`;
+    const fallbackLimpo = nomesFallback[idx] ? limparNomeDisciplina(nomesFallback[idx]) : "";
+    const nome = limparNomeDisciplina(known ? known.nome : fallbackLimpo || `DISCIPLINA ${cod}`);
     const nomeCurto = known ? known.curto : abreviarDisciplina(nome);
     const aulasDadas = idx < aulasDadasPorDisc.length ? aulasDadasPorDisc[idx] : null;
     return {
@@ -3581,13 +3778,224 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3e3;
   app.use(compression({
     filter: (req, res) => {
-      if (req.path === "/api/ai/estruturar-ata" || req.headers.accept === "text/event-stream") {
+      if (req.path === "/api/ai/estruturar-ata" || req.path === "/api/realtime/events" || req.headers.accept === "text/event-stream") {
         return false;
       }
       return compression.filter(req, res);
     }
   }));
   app.use(express.json({ limit: "15mb" }));
+  const requestClientContext = new AsyncLocalStorage();
+  app.use((req, _res, next) => {
+    const rawClientId = req.headers["x-client-id"];
+    const clientId = typeof rawClientId === "string" && rawClientId.trim() ? rawClientId.trim().slice(0, 80) : void 0;
+    requestClientContext.run({ clientId }, () => next());
+  });
+  let coldFocoOcorrenciasCache = null;
+  let coldFocoAlunosCache = null;
+  let realtimeGlobalSeq = 0;
+  const realtimeCollectionVersions = {};
+  const realtimeRecentEvents = [];
+  const REALTIME_HISTORY_LIMIT = 300;
+  const realtimeSseClients = /* @__PURE__ */ new Set();
+  function emitRealtimeChange(collectionName, docId, action = "update", explicitOriginClientId) {
+    if (!collectionName) return;
+    const canonicalCollection = resolveCollectionName(collectionName);
+    const aliases = getCollectionAliases(canonicalCollection);
+    if (canonicalCollection === "ocorrencias") {
+      coldFocoOcorrenciasCache = null;
+    } else if (canonicalCollection === "alunos") {
+      coldFocoAlunosCache = null;
+    }
+    realtimeGlobalSeq += 1;
+    realtimeCollectionVersions[canonicalCollection] = realtimeGlobalSeq;
+    const originClientId = explicitOriginClientId || requestClientContext.getStore()?.clientId;
+    const payload = {
+      seq: realtimeGlobalSeq,
+      collection: collectionName,
+      canonicalCollection,
+      aliases,
+      ...docId ? { docId: String(docId) } : {},
+      action,
+      ...originClientId ? { originClientId } : {},
+      ts: Date.now()
+    };
+    realtimeRecentEvents.push(payload);
+    if (realtimeRecentEvents.length > REALTIME_HISTORY_LIMIT) {
+      realtimeRecentEvents.splice(0, realtimeRecentEvents.length - REALTIME_HISTORY_LIMIT);
+    }
+    const frame = `id: ${payload.seq}
+event: db_change
+data: ${JSON.stringify(payload)}
+
+`;
+    for (const client2 of Array.from(realtimeSseClients)) {
+      try {
+        client2.res.write(frame);
+        if (typeof client2.res.flush === "function") {
+          client2.res.flush();
+        }
+      } catch {
+        realtimeSseClients.delete(client2);
+      }
+    }
+  }
+  registerDbChangeListener((ev) => {
+    emitRealtimeChange(ev.collection, ev.docId, ev.action);
+  });
+  app.get("/api/realtime/events", (req, res) => {
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, no-transform, must-revalidate");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    if (typeof res.flushHeaders === "function") {
+      res.flushHeaders();
+    }
+    const clientId = String(req.query.clientId || `sse_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const clientEntry = { id: clientId, res };
+    realtimeSseClients.add(clientEntry);
+    res.write("retry: 2500\n");
+    const helloPayload = {
+      seq: realtimeGlobalSeq,
+      versions: realtimeCollectionVersions,
+      serverTime: Date.now()
+    };
+    res.write(`event: connected
+data: ${JSON.stringify(helloPayload)}
+
+`);
+    const lastEventHeader = req.headers["last-event-id"];
+    const sinceSeqRaw = Number(req.query.sinceSeq ?? lastEventHeader ?? 0);
+    if (Number.isFinite(sinceSeqRaw) && sinceSeqRaw > 0 && sinceSeqRaw < realtimeGlobalSeq) {
+      const oldestBufferedSeq = realtimeRecentEvents[0]?.seq ?? realtimeGlobalSeq;
+      if (sinceSeqRaw >= oldestBufferedSeq - 1) {
+        for (const ev of realtimeRecentEvents) {
+          if (ev.seq > sinceSeqRaw) {
+            res.write(`id: ${ev.seq}
+event: db_change
+data: ${JSON.stringify(ev)}
+
+`);
+          }
+        }
+      } else {
+        res.write(`event: resync
+data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVersions })}
+
+`);
+      }
+    }
+    if (typeof res.flush === "function") {
+      res.flush();
+    }
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}
+
+`);
+        if (typeof res.flush === "function") {
+          res.flush();
+        }
+      } catch {
+        clearInterval(heartbeat);
+        realtimeSseClients.delete(clientEntry);
+      }
+    }, 2e4);
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      realtimeSseClients.delete(clientEntry);
+    });
+  });
+  app.get("/api/realtime/versions", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.json({
+      seq: realtimeGlobalSeq,
+      versions: realtimeCollectionVersions,
+      serverTime: Date.now()
+    });
+  });
+  const podeVerAnotacaoProfessorServer = (realRole, item) => {
+    if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realRole)) {
+      return true;
+    }
+    const nivelPorCargo = {
+      DIRETOR: 1,
+      SENIOR_GOE: 1,
+      VICE_DIRETOR: 2,
+      CGPG: 3,
+      PAAC: 4,
+      SECRETARIA: 5
+    };
+    const cargoNorm = normalizarRoleBackend(item?.autorCargo);
+    const nivelRaw = Number(item?.autorNivel);
+    const nivelItem = Number.isFinite(nivelRaw) && nivelRaw > 0 ? nivelRaw : nivelPorCargo[cargoNorm] ?? 999;
+    if (realRole === "SECRETARIA") {
+      return nivelItem === 5 || cargoNorm === "SECRETARIA" || String(item?.autorCargo || "").toUpperCase().includes("SECRETAR");
+    }
+    const viewerNivel = nivelPorCargo[realRole] ?? 999;
+    return nivelItem >= viewerNivel;
+  };
+  app.get("/api/admin/backup-completo", async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para gerar backup completo do sistema." });
+      }
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: `Acesso negado: o perfil "${realUser.realRole}" n\xE3o possui autoriza\xE7\xE3o para exportar backup completo.`
+        });
+      }
+      const db = await getDatabase();
+      const rawCollections = await db.listCollections().toArray();
+      const collectionNames = rawCollections.map((c) => String(c.name || "").trim()).filter((name) => Boolean(name) && !name.startsWith("system.")).sort((a, b) => a.localeCompare(b));
+      const colecoes = {};
+      const resumoColecoes = {};
+      const colecoesOmitidasPorPermissao = [];
+      let totalDocumentos = 0;
+      for (const colName of collectionNames) {
+        if (colName === "conselhos_bimestre" && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
+          colecoesOmitidasPorPermissao.push(colName);
+          continue;
+        }
+        if (colName === "atas_escolares" && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(realUser.realRole)) {
+          colecoesOmitidasPorPermissao.push(colName);
+          continue;
+        }
+        const rawDocs = await db.collection(colName).find({}, { batchSize: 5e3 }).toArray();
+        let formattedDocs = rawDocs.map((doc) => formatMongoDoc(doc)).filter(Boolean);
+        if (colName === "professores_anotacoes" && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realUser.realRole)) {
+          formattedDocs = formattedDocs.filter((d) => podeVerAnotacaoProfessorServer(realUser.realRole, d));
+        }
+        colecoes[colName] = formattedDocs;
+        resumoColecoes[colName] = formattedDocs.length;
+        totalDocumentos += formattedDocs.length;
+      }
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.json({
+        sucesso: true,
+        metadados: {
+          dbName: db.databaseName || "escola_clovis",
+          geradoEm: (/* @__PURE__ */ new Date()).toISOString(),
+          geradoPor: realUser.nome || realUser.email,
+          cargo: realUser.realRole,
+          totalColecoes: Object.keys(colecoes).length,
+          totalColecoesNoBanco: collectionNames.length,
+          totalDocumentos,
+          colecoesOmitidasPorPermissao,
+          resumoColecoes
+        },
+        colecoes
+      });
+    } catch (err) {
+      console.error("[API Admin Backup Completo] Erro:", err?.message || err);
+      res.status(500).json({
+        error: "Erro ao gerar backup completo diretamente do MongoDB Atlas.",
+        details: err?.message || String(err)
+      });
+    }
+  });
   app.get("/api/health", async (req, res) => {
     try {
       const db = await getDatabase();
@@ -3747,27 +4155,6 @@ async function startServer() {
         }
       }
       const ROLES_MODULO_PROFESSORES = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"];
-      const podeVerAnotacaoProfessorServer = (realRole, item) => {
-        if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realRole)) {
-          return true;
-        }
-        const nivelPorCargo = {
-          DIRETOR: 1,
-          SENIOR_GOE: 1,
-          VICE_DIRETOR: 2,
-          CGPG: 3,
-          PAAC: 4,
-          SECRETARIA: 5
-        };
-        const cargoNorm = normalizarRoleBackend(item?.autorCargo);
-        const nivelRaw = Number(item?.autorNivel);
-        const nivelItem = Number.isFinite(nivelRaw) && nivelRaw > 0 ? nivelRaw : nivelPorCargo[cargoNorm] ?? 999;
-        if (realRole === "SECRETARIA") {
-          return nivelItem === 5 || cargoNorm === "SECRETARIA" || String(item?.autorCargo || "").toUpperCase().includes("SECRETAR");
-        }
-        const viewerNivel = nivelPorCargo[realRole] ?? 999;
-        return nivelItem >= viewerNivel;
-      };
       let realUserProfessoresGet = null;
       if (realColGet === "professores_anotacoes") {
         realUserProfessoresGet = await resolveRealAuthenticatedUser(req);
@@ -3790,7 +4177,7 @@ async function startServer() {
         const limpos = [];
         for (const d of docs) {
           if (isBoasVindasRecado(d) || d.tipo === "ALERTA_PEDAGOGICO" || d.titulo && String(d.titulo).startsWith("ALERTA PEDAG\xD3GICO:")) {
-            deleteDoc(collection, d.id || String(d._id)).catch(() => {
+            deleteDoc(collection, d.id || String(d._id), { silent: true }).catch(() => {
             });
           } else {
             if (d.autoArquivadoEm || d.motivoAutoArquivamento || d.arquivado && !d.arquivadoManualmente) {
@@ -3801,7 +4188,7 @@ async function startServer() {
                 arquivado: false,
                 autoArquivadoEm: null,
                 motivoAutoArquivamento: null
-              }).catch(() => {
+              }, { silent: true }).catch(() => {
               });
             }
             limpos.push(d);
@@ -3809,6 +4196,7 @@ async function startServer() {
         }
         docs = limpos;
       }
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.json(docs);
     } catch (err) {
       console.error(`[API DB] Erro ao buscar em '${collection}':`, err.message);
@@ -3834,8 +4222,6 @@ async function startServer() {
       });
     }
   });
-  let coldFocoOcorrenciasCache = null;
-  let coldFocoAlunosCache = null;
   app.get("/api/home/bootstrap", async (req, res) => {
     const tStart = Date.now();
     const rawMode = String(req.query.mode || "foco").toLowerCase().trim();
@@ -4213,10 +4599,11 @@ async function startServer() {
         }
       }
       if (["mural_recados", "mural_recados_memoria", "mural"].includes(collection) && isBoasVindasRecado(doc)) {
-        deleteDoc(collection, id).catch(() => {
+        deleteDoc(collection, id, { silent: true }).catch(() => {
         });
         return res.status(404).json({ error: "Documento removido" });
       }
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.json(doc);
     } catch (err) {
       console.error(`[API DB] Erro ao buscar documento em '${collection}/${id}':`, err.message);
@@ -4541,12 +4928,12 @@ ${extractedText}` }
           if (b && b.disciplinas) {
             const cleanDiscs = {};
             for (const [k, d] of Object.entries(b.disciplinas)) {
-              const cleanK = limparNomeDisciplina(k);
-              const cleanName = limparNomeDisciplina(d?.nome || k);
-              cleanDiscs[cleanK] = {
+              const cleanK = limparNomeDisciplina(d?.nome || k);
+              if (!cleanK) continue;
+              cleanDiscs[cleanK] = mesclarDisciplinaBoletim(cleanDiscs[cleanK], {
                 ...d,
-                nome: cleanName
-              };
+                nome: cleanK
+              });
             }
             b.disciplinas = cleanDiscs;
           }
@@ -4827,7 +5214,7 @@ ${extractedText}` }
               for (const [dKey, dVal] of Object.entries(al.disciplinas)) {
                 const cleanNome = limparNomeDisciplina(dVal?.nome || dKey);
                 if (!cleanNome) continue;
-                disciplinasSync[cleanNome] = {
+                disciplinasSync[cleanNome] = mesclarDisciplinaBoletim(disciplinasSync[cleanNome], {
                   nome: cleanNome,
                   codigo: String(dVal?.codigo || ""),
                   mencaoNota: String(dVal?.mencao ?? "-"),
@@ -4837,7 +5224,7 @@ ${extractedText}` }
                   aulasDadas: dVal?.aulasDadas ?? null,
                   numChamada: Number(al.numChamada || 0) || void 0,
                   abaixoBasico: Boolean(dVal?.notaVermelha)
-                };
+                });
               }
             }
             const fechPayload = {
@@ -4878,6 +5265,12 @@ ${extractedText}` }
         } catch (syncErr) {
           console.warn("[API Conselho Especial] Aviso ao sincronizar fechamento_notas:", syncErr?.message || syncErr);
         }
+      }
+      invalidateCollectionCache("conselhos_bimestre");
+      emitRealtimeChange("conselhos_bimestre", chaveTurmaBimestre, "set");
+      if (alunosBoletimSincronizados > 0) {
+        invalidateCollectionCache("alunos");
+        emitRealtimeChange("alunos", void 0, "batch");
       }
       res.json({ sucesso: true, turma: payload, alunosBoletimSincronizados });
     } catch (err) {
@@ -5052,6 +5445,12 @@ ${extractedText}` }
             userName,
             nowIso
           ) : 0;
+          invalidateCollectionCache("conselhos_bimestre");
+          emitRealtimeChange("conselhos_bimestre", String(chaveTurmaBimestre), "update");
+          if (alunosDossieSincronizados2 > 0) {
+            invalidateCollectionCache("alunos");
+            emitRealtimeChange("alunos", void 0, "batch");
+          }
           return res.json({
             sucesso: true,
             atualizadoEm: nowIso,
@@ -5071,6 +5470,12 @@ ${extractedText}` }
         userName,
         nowIso
       ) : 0;
+      invalidateCollectionCache("conselhos_bimestre");
+      emitRealtimeChange("conselhos_bimestre", String(chaveTurmaBimestre), "update");
+      if (alunosDossieSincronizados > 0) {
+        invalidateCollectionCache("alunos");
+        emitRealtimeChange("alunos", void 0, "batch");
+      }
       res.json({
         sucesso: true,
         atualizadoEm: nowIso,
@@ -5151,6 +5556,12 @@ ${extractedText}` }
         user.nome || user.email,
         nowIso
       );
+      invalidateCollectionCache("conselhos_bimestre");
+      emitRealtimeChange("conselhos_bimestre", String(chaveTurmaBimestre), "batch");
+      if (alunosDossieSincronizados > 0) {
+        invalidateCollectionCache("alunos");
+        emitRealtimeChange("alunos", void 0, "batch");
+      }
       res.json({
         sucesso: true,
         deliberacoes: deliberacoesAtuais,
@@ -5208,6 +5619,8 @@ ${extractedText}` }
       }
       const db = await getDatabase();
       await db.collection("conselhos_bimestre").deleteOne({ chaveTurmaBimestre: chave });
+      invalidateCollectionCache("conselhos_bimestre");
+      emitRealtimeChange("conselhos_bimestre", chave, "delete");
       res.json({ sucesso: true });
     } catch (err) {
       console.error("[API Conselho Especial] Erro ao remover turma:", err);
@@ -5275,8 +5688,10 @@ ${extractedText}` }
         preferDoubles: Boolean(body.preferDoubles),
         avoidPureLpMatThuFri: Boolean(body.avoidPureLpMatThuFri),
         clusterTecnicoDays: Boolean(body.clusterTecnicoDays),
-        forceSameTecnicoRoom: Boolean(body.forceSameTecnicoRoom),
+        tecnicoRoomMode: body.tecnicoRoomMode === "UMA_SALA" || body.tecnicoRoomMode === "DUAS_SALAS" ? body.tecnicoRoomMode : body.forceSameTecnicoRoom ? "UMA_SALA" : "LIVRE",
+        forceSameTecnicoRoom: body.tecnicoRoomMode === "UMA_SALA" || body.tecnicoRoomMode === "DUAS_SALAS" || Boolean(body.forceSameTecnicoRoom),
         tecnicoRoomId: typeof body.tecnicoRoomId === "string" && body.tecnicoRoomId.trim() ? body.tecnicoRoomId.trim().toUpperCase().slice(0, 40) : "16 HUM",
+        tecnicoRoomId2: typeof body.tecnicoRoomId2 === "string" && body.tecnicoRoomId2.trim() ? body.tecnicoRoomId2.trim().toUpperCase().slice(0, 40) : "14 ACESSA",
         timetable,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
         updatedBy: user.email || user.nome || "DIRETOR"
@@ -5616,6 +6031,11 @@ ${extractedText}` }
       }
       await getDocs("horarios").catch(() => {
       });
+      emitRealtimeChange("horarios", void 0, "batch");
+      emitRealtimeChange("config_escola", void 0, "batch");
+      if (updatedUsersCount > 0) {
+        emitRealtimeChange("usuarios", void 0, "batch");
+      }
       res.json({
         ok: true,
         applied: true,
@@ -5679,6 +6099,8 @@ ${extractedText}` }
       invalidateCollectionCache("config_escola");
       await getDocs("horarios").catch(() => {
       });
+      emitRealtimeChange("horarios", void 0, "batch");
+      emitRealtimeChange("config_escola", void 0, "batch");
       const restoredSlots = docsToRestore.map(({ _id, ...rest }) => rest);
       res.json({
         ok: true,
@@ -6216,6 +6638,24 @@ ${extractedText}` }
           registrosOperacionaisEncerrados
         }
       });
+      const colecoesVirada = [
+        "alunos",
+        "mural_recados",
+        "tarefas_equipe",
+        "rotina_pdca",
+        "agenda_eventos",
+        "ocorrencias",
+        "busca_ativa",
+        "frequencia_diaria",
+        "notificacoes_tutor",
+        "substituicoes_diarias",
+        "config_escola",
+        "audit_logs"
+      ];
+      colecoesVirada.forEach((col) => {
+        invalidateCollectionCache(col);
+        emitRealtimeChange(col, void 0, "batch");
+      });
       res.json({
         sucesso: true,
         anoAnterior: anoAtual,
@@ -6352,6 +6792,10 @@ ${extractedText}` }
         });
       } catch (logErr) {
       }
+      invalidateCollectionCache("alunos");
+      invalidateCollectionCache("auditoria_frequencia");
+      emitRealtimeChange("alunos", void 0, "batch");
+      emitRealtimeChange("auditoria_frequencia", void 0, "add");
       res.json({
         sucesso: true,
         mensagem: `${atualizadosCount} estudantes atualizados com sucesso em ${listaTurmasParaSalvar.length} turma(s)!`,
@@ -7729,6 +8173,14 @@ ${linhaFunc}` : linhaFunc;
           dataHora: nowIso
         });
       } catch {
+      }
+      if (alunosAtualizados.length > 0) {
+        invalidateCollectionCache("alunos");
+        emitRealtimeChange("alunos", void 0, "batch");
+      }
+      if (funcionariosAtualizados.length > 0) {
+        invalidateCollectionCache("usuarios");
+        emitRealtimeChange("usuarios", void 0, "batch");
       }
       res.status(201).json({
         success: true,

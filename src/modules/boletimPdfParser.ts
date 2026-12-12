@@ -184,7 +184,7 @@ export function parseBoletimSEDText(text: string): BoletimParseResult {
             ? parseInt(acRaw, 10) 
             : 0;
 
-          result.bimestres[bKey].disciplinas[discName] = {
+          const novaDisc: DisciplinaBoletim = {
             nome: discName,
             mencaoNota: notaRaw !== '-' ? notaRaw : '—',
             notaNum,
@@ -194,6 +194,11 @@ export function parseBoletimSEDText(text: string): BoletimParseResult {
             frequenciaNum: freqNum,
             abaixoBasico: notaNum !== null ? notaNum < 5.0 : false
           };
+
+          result.bimestres[bKey].disciplinas[discName] = mesclarDisciplinaBoletim(
+            result.bimestres[bKey].disciplinas[discName],
+            novaDisc
+          );
         }
       }
     }
@@ -244,25 +249,163 @@ export function parseBoletimSEDText(text: string): BoletimParseResult {
 }
 
 /**
- * Limpa nomes de disciplinas removendo códigos numéricos SED no final (ex: "ARTE 1813" -> "ARTE")
+ * Mapa canônico de disciplinas escolares indexado pela chave 100% sem acentos,
+ * sem códigos numéricos SED e com traços normalizados.
+ * Garante que variações com ou sem acento, com ou sem código SED (1100, 1813, 52001, 55208...),
+ * e com qualquer tipo de hífen/traço ("–", "—", "-") sejam SEMPRE unificadas numa única linha.
  */
-export function limparNomeDisciplina(nomeCru: string): string {
+const DISCIPLINAS_CANONICAS_PT: Record<string, string> = {
+  'ARTE': 'ARTE',
+  'ARTES': 'ARTE',
+  'ARTE E MIDIAS DIGITAIS': 'ARTE E MÍDIAS DIGITAIS',
+  'APROFUNDAMENTO DE BIOLOGIA': 'APROFUNDAMENTO DE BIOLOGIA',
+  'APROFUNDAMENTO DE FILOSOFIA': 'APROFUNDAMENTO DE FILOSOFIA',
+  'APROFUNDAMENTO DE FISICA': 'APROFUNDAMENTO DE FÍSICA',
+  'APROFUNDAMENTO DE GEOGRAFIA': 'APROFUNDAMENTO DE GEOGRAFIA',
+  'APROFUNDAMENTO DE HISTORIA': 'APROFUNDAMENTO DE HISTÓRIA',
+  'APROFUNDAMENTO DE LINGUA PORTUGUESA': 'APROFUNDAMENTO DE LÍNGUA PORTUGUESA',
+  'APROFUNDAMENTO DE MATEMATICA': 'APROFUNDAMENTO DE MATEMÁTICA',
+  'APROFUNDAMENTO DE QUIMICA': 'APROFUNDAMENTO DE QUÍMICA',
+  'APROFUNDAMENTO DE SOCIOLOGIA': 'APROFUNDAMENTO DE SOCIOLOGIA',
+  'ATUALIDADES': 'ATUALIDADES',
+  'BIOLOGIA': 'BIOLOGIA',
+  'BIOTECNOLOGIA': 'BIOTECNOLOGIA',
+  'CARREIRA E COMPETENCIAS PARA O MERCADO DE TRABALHO': 'CARREIRA E COMPETÊNCIAS PARA O MERCADO DE TRABALHO',
+  'CIENCIAS': 'CIÊNCIAS',
+  'EDUCACAO FINANCEIRA': 'EDUCAÇÃO FINANCEIRA',
+  'EDUCACAO FISICA': 'EDUCAÇÃO FÍSICA',
+  'ELETIVA': 'ELETIVAS',
+  'ELETIVAS': 'ELETIVAS',
+  'EMPREENDEDORISMO': 'EMPREENDEDORISMO',
+  'FILOSOFIA': 'FILOSOFIA',
+  'FISICA': 'FÍSICA',
+  'FISICA CRIATIVA': 'FÍSICA CRIATIVA',
+  'FUNDAMENTOS DA LINGUA PORTUGUESA': 'FUNDAMENTOS DA LÍNGUA PORTUGUESA',
+  'FUNDAMENTOS DA LOGISTICA': 'FUNDAMENTOS DA LOGÍSTICA',
+  'FUNDAMENTOS DA MATEMATICA': 'FUNDAMENTOS DA MATEMÁTICA',
+  'GEOGRAFIA': 'GEOGRAFIA',
+  'GEOPOLITICA': 'GEOPOLÍTICA',
+  'HISTORIA': 'HISTÓRIA',
+  'INGLES': 'INGLÊS',
+  'LIDERANCA': 'LIDERANÇA',
+  'LINGUA ESTRANGEIRA ESPANHOL': 'LÍNGUA ESTRANGEIRA ESPANHOL',
+  'LINGUA INGLESA': 'LÍNGUA INGLESA',
+  'LINGUA PORTUGUESA': 'LÍNGUA PORTUGUESA',
+  'MATEMATICA': 'MATEMÁTICA',
+  'MATEMATICA APLICADA': 'MATEMÁTICA APLICADA',
+  'ORATORIA': 'ORATÓRIA',
+  'ORATORIA E LIDERANCA': 'ORATÓRIA E LIDERANÇA',
+  'ORIENTACAO DE ESTUDO - LINGUA PORTUGUESA': 'ORIENTAÇÃO DE ESTUDO - LÍNGUA PORTUGUESA',
+  'ORIENTACAO DE ESTUDOS - LINGUA PORTUGUESA': 'ORIENTAÇÃO DE ESTUDO - LÍNGUA PORTUGUESA',
+  'ORIENTACAO DE ESTUDO - MATEMATICA': 'ORIENTAÇÃO DE ESTUDO - MATEMÁTICA',
+  'ORIENTACAO DE ESTUDOS - MATEMATICA': 'ORIENTAÇÃO DE ESTUDO - MATEMÁTICA',
+  'ORIENTACAO DE ESTUDO': 'ORIENTAÇÃO DE ESTUDOS',
+  'ORIENTACAO DE ESTUDOS': 'ORIENTAÇÃO DE ESTUDOS',
+  'PLANEJAMENTO E ORGANIZACAO DE ESTOQUES': 'PLANEJAMENTO E ORGANIZAÇÃO DE ESTOQUES',
+  'PRATICAS EXPERIMENTAIS': 'PRÁTICAS EXPERIMENTAIS',
+  'PROGRAMACAO': 'PROGRAMAÇÃO',
+  'PROJETO DE VIDA': 'PROJETO DE VIDA',
+  'QUIMICA': 'QUÍMICA',
+  'QUIMICA APLICADA': 'QUÍMICA APLICADA',
+  'REDACAO E LEITURA': 'REDAÇÃO E LEITURA',
+  'ROBOTICA': 'ROBÓTICA',
+  'SOCIOLOGIA': 'SOCIOLOGIA',
+  'TECNOLOGIA E INOVACAO': 'TECNOLOGIA E INOVAÇÃO',
+  'TECNOLOGIA E ROBOTICA': 'TECNOLOGIA E ROBÓTICA'
+};
+
+/**
+ * Gera uma chave 100% canônica sem acentos, sem códigos numéricos SED e sem variação de traços.
+ * Preserva números legítimos com grau/ordinal (ex: "BRASIL 360°", "6º E 7º ANOS").
+ */
+export function chaveDisciplinaSemAcento(nomeCru: string): string {
   if (!nomeCru) return '';
-  let s = String(nomeCru);
+  let s = String(nomeCru).replace(/[\r\n\t]+/g, ' ').trim();
+  if (!s) return '';
 
-  // 1. Remove códigos numéricos entre parênteses ou colchetes em qualquer posição: ex "(1813)", "[1813]"
-  s = s.replace(/\s*[\(\[]\s*\d+\s*[\)\]]\s*/g, ' ');
+  // 1. Remove códigos numéricos ou alfanuméricos curtos entre parênteses ou colchetes: "(1813)", "[55208]", "(COD 1100)"
+  s = s.replace(/\s*[\(\[]\s*(?:COD\.?\s*)?[A-Za-z]{0,3}\s*\d{2,6}\s*[\)\]]\s*/gi, ' ');
 
-  // 2. Remove códigos numéricos no final do nome (ex: "ARTE 1813", "MATEMATICA - 1811", "CIENCIAS / 1814", "HISTORIA #1812")
-  while (/[\s\-_–—/|#:]+\d+\s*$/i.test(s)) {
-    s = s.replace(/[\s\-_–—/|#:]+\d+\s*$/i, '');
+  // 2. Remove códigos numéricos no início da string (ex: "1100 - LINGUA PORTUGUESA", "52001: REDACAO", "1813 ARTE")
+  // Protege números com símbolo de grau/ordinal (ex: "1º", "360°")
+  s = s.replace(/^\s*#?\d{3,6}(?![°ºª])(?:\s*[\-_–—/:.]\s*|\s+)/g, '');
+
+  // 3. Remove códigos numéricos no final da string em loop (ex: "ARTE 1813", "MATEMATICA - 2700", "CIENCIAS / 8468", "HISTORIA #2200")
+  // Protege símbolos de grau/ordinal como "BRASIL 360°"
+  while (/[\s\-_–—/|#:]+\d{3,6}\s*$/i.test(s)) {
+    s = s.replace(/[\s\-_–—/|#:]+\d{3,6}\s*$/i, '');
   }
 
-  // 3. Caso números estejam grudados no final após letras (ex: "ARTE1813")
+  // 4. Remove códigos numéricos de 3 a 6 dígitos grudados logo após letras no final (ex: "ARTE1813", "HISTORIA2200")
   s = s.replace(/([A-Za-zÀ-ÿ])\d{3,6}\s*$/g, '$1');
 
-  // 4. Normalizar espaços em branco e caixa alta
-  return s.replace(/\s+/g, ' ').trim().toUpperCase();
+  // 5. Remove códigos numéricos SED isolados de 4 a 6 dígitos no meio do texto (sem destruir "360°", "6º", "7º", etc.)
+  s = s.replace(/(^|\s)\d{4,6}(?![°ºª])(?=\s|$)/g, ' ');
+
+  // 6. Padroniza todos os tipos de traços (en-dash –, em-dash —, minus −, hífen -) com espaçamento uniforme
+  s = s.replace(/\s*[–—−]\s*/g, ' - ');
+  s = s.replace(/\s+-\s*|\s*-\s+/g, ' - ');
+
+  // 7. Remove TODOS os acentos/diacríticos (NFD) e normaliza caixa alta e espaços
+  s = s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-_/:|.]+|[\s\-_/:|.]+$/g, '')
+    .trim();
+
+  return s;
+}
+
+/**
+ * Limpa e unifica nomes de disciplinas ignorando acentos, códigos numéricos SED,
+ * diferenças de maiúsculas/minúsculas e variações de hífen/traço.
+ * Ex: "HISTORIA 2200", "História", "HISTÓRIA" -> "HISTÓRIA"
+ * Ex: "ORIENTAÇAO DE ESTUDO - LINGUA PORTUGUESA 55208", "ORIENTAÇÃO DE ESTUDO – LÍNGUA PORTUGUESA" -> "ORIENTAÇÃO DE ESTUDO - LÍNGUA PORTUGUESA"
+ */
+export function limparNomeDisciplina(nomeCru: string): string {
+  const chave = chaveDisciplinaSemAcento(nomeCru);
+  if (!chave) return '';
+  return DISCIPLINAS_CANONICAS_PT[chave] || chave;
+}
+
+function temNotaValidaDisciplina(d: any): boolean {
+  if (!d || typeof d !== 'object') return false;
+  if (d.notaNum !== null && d.notaNum !== undefined && !isNaN(Number(d.notaNum))) return true;
+  if (typeof d.nota === 'number' && !isNaN(d.nota)) return true;
+  const mencao = String(d.mencaoNota ?? d.mencao ?? d.nota ?? '').trim();
+  return mencao !== '' && mencao !== '-' && mencao !== '—' && mencao.toUpperCase() !== 'SEM NOTA';
+}
+
+/**
+ * Mescla duas entradas de uma mesma disciplina quando chaves duplicadas
+ * (ex: com e sem acento ou com código SED) colapsam no mesmo nome canônico,
+ * preservando sempre a nota válida e o maior número consistente de faltas/AC.
+ */
+export function mesclarDisciplinaBoletim<T extends Record<string, any>>(anterior: T | undefined, nova: T): T {
+  if (!anterior) return nova;
+  const antTemNota = temNotaValidaDisciplina(anterior);
+  const novaTemNota = temNotaValidaDisciplina(nova);
+
+  // Escolhe como base quem possui nota válida (preferindo a nova se ambas possuírem)
+  const principal = novaTemNota || !antTemNota ? nova : anterior;
+  const secundaria = principal === nova ? anterior : nova;
+
+  const faltasPrincipal = Number(principal.faltas ?? 0) || 0;
+  const faltasSecundaria = Number(secundaria.faltas ?? 0) || 0;
+  const acPrincipal = Number(principal.ausenciaCompensada ?? 0) || 0;
+  const acSecundaria = Number(secundaria.ausenciaCompensada ?? 0) || 0;
+
+  return {
+    ...secundaria,
+    ...principal,
+    nome: limparNomeDisciplina(principal.nome || secundaria.nome || ''),
+    faltas: faltasPrincipal > 0 ? faltasPrincipal : Math.max(faltasPrincipal, faltasSecundaria),
+    ausenciaCompensada: acPrincipal > 0 ? acPrincipal : Math.max(acPrincipal, acSecundaria),
+    frequencia: principal.frequencia ?? secundaria.frequencia ?? null,
+    frequenciaNum: principal.frequenciaNum ?? secundaria.frequenciaNum ?? null
+  };
 }
 
 /**
@@ -389,12 +532,12 @@ export async function aplicarBimestresFaltantesAoAluno(
     if (bExtraido && bExtraido.temDados) {
       const discSanitizadas: Record<string, DisciplinaBoletim> = {};
       for (const [k, d] of Object.entries(bExtraido.disciplinas || {})) {
-        const cleanK = limparNomeDisciplina(k);
-        const cleanNome = limparNomeDisciplina(d?.nome || k);
-        discSanitizadas[cleanK] = {
+        const cleanK = limparNomeDisciplina(d?.nome || k);
+        if (!cleanK) continue;
+        discSanitizadas[cleanK] = mesclarDisciplinaBoletim(discSanitizadas[cleanK], {
           ...d,
-          nome: cleanNome
-        };
+          nome: cleanK
+        });
       }
 
       const payloadBimestre = {

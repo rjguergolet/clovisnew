@@ -10,6 +10,9 @@
 
 import { doc, writeBatch, db } from '../lib/database';
 import { garantirBibliotecaDisponivel } from '../utils';
+import { limparNomeDisciplina, mesclarDisciplinaBoletim } from './boletimPdfParser';
+
+export { limparNomeDisciplina };
 
 export type BimestrePeriodoKey = '1B' | '2B' | '3B' | '4B' | 'FINAL';
 
@@ -174,40 +177,20 @@ export function detectarBimestreTexto(
 // ----------------------------------------------------
 export const DISCIPLINAS_PADRAO_FUNDAMENTAL = [
   'ARTE',
-  'CIENCIAS',
-  'EDUCACAO FISICA',
+  'CIÊNCIAS',
+  'EDUCAÇÃO FÍSICA',
   'ELETIVAS',
   'GEOGRAFIA',
-  'HISTORIA',
-  'LINGUA INGLESA',
-  'LINGUA PORTUGUESA',
-  'MATEMATICA',
-  'ORIENTAÇAO DE ESTUDO - LINGUA PORTUGUESA',
-  'ORIENTAÇAO DE ESTUDO - MATEMATICA',
+  'HISTÓRIA',
+  'LÍNGUA INGLESA',
+  'LÍNGUA PORTUGUESA',
+  'MATEMÁTICA',
+  'ORIENTAÇÃO DE ESTUDO - LÍNGUA PORTUGUESA',
+  'ORIENTAÇÃO DE ESTUDO - MATEMÁTICA',
   'PROJETO DE VIDA',
-  'REDAÇAO E LEITURA',
-  'TECNOLOGIA E INOVACAO'
+  'REDAÇÃO E LEITURA',
+  'TECNOLOGIA E INOVAÇÃO'
 ];
-
-export function limparNomeDisciplina(nomeCru: string): string {
-  if (!nomeCru) return '';
-  let s = String(nomeCru);
-
-  // 1. Remove códigos numéricos entre parênteses ou colchetes em qualquer posição: ex "(1813)", "[1813]"
-  s = s.replace(/\s*[\(\[]\s*\d+\s*[\)\]]\s*/g, ' ');
-
-  // 2. Remove códigos numéricos no final do nome (ex: "ARTE 1813", "MATEMATICA - 1811", "CIENCIAS / 1814", "HISTORIA #1812")
-  // Executa em loop caso haja mais de um código numérico no final
-  while (/[\s\-_–—/|#:]+\d+\s*$/i.test(s)) {
-    s = s.replace(/[\s\-_–—/|#:]+\d+\s*$/i, '');
-  }
-
-  // 3. Caso números estejam grudados no final após letras (ex: "ARTE1813")
-  s = s.replace(/([A-Za-zÀ-ÿ])\d{3,6}\s*$/g, '$1');
-
-  // 4. Normalizar espaços em branco e caixa alta
-  return s.replace(/\s+/g, ' ').trim().toUpperCase();
-}
 
 
 function parseNotaValor(valor: any): { mencaoNota: string; notaNum: number | null; abaixoBasico: boolean } {
@@ -425,15 +408,18 @@ export async function parseFechamentoExcel(
         qtdAbaixoBasico++;
       }
 
-      disciplinas[disc.nome] = {
-        nome: disc.nome,
-        mencaoNota: notaInfo.mencaoNota,
-        notaNum: notaInfo.notaNum,
-        faltas,
-        ausenciaCompensada: ac,
-        numChamada,
-        abaixoBasico: notaInfo.abaixoBasico
-      };
+      const discNomeLimpo = limparNomeDisciplina(disc.nome);
+      if (discNomeLimpo) {
+        disciplinas[discNomeLimpo] = mesclarDisciplinaBoletim(disciplinas[discNomeLimpo], {
+          nome: discNomeLimpo,
+          mencaoNota: notaInfo.mencaoNota,
+          notaNum: notaInfo.notaNum,
+          faltas,
+          ausenciaCompensada: ac,
+          numChamada,
+          abaixoBasico: notaInfo.abaixoBasico
+        });
+      }
     }
 
     // Colunas de Total no final
@@ -714,24 +700,30 @@ export function parseFechamentoTexto(
           qtdAbaixoBasico++;
         }
 
-        disciplinas[discNome] = {
-          nome: discNome,
-          mencaoNota: notaInfo.mencaoNota,
-          notaNum: notaInfo.notaNum,
-          faltas,
-          ausenciaCompensada: ac,
-          numChamada,
-          abaixoBasico: notaInfo.abaixoBasico
-        };
+        const discNomeLimpo = limparNomeDisciplina(discNome);
+        if (discNomeLimpo) {
+          disciplinas[discNomeLimpo] = mesclarDisciplinaBoletim(disciplinas[discNomeLimpo], {
+            nome: discNomeLimpo,
+            mencaoNota: notaInfo.mencaoNota,
+            notaNum: notaInfo.notaNum,
+            faltas,
+            ausenciaCompensada: ac,
+            numChamada,
+            abaixoBasico: notaInfo.abaixoBasico
+          });
+        }
       } else {
-        disciplinas[discNome] = {
-          nome: discNome,
-          mencaoNota: '—',
-          notaNum: null,
-          faltas: 0,
-          ausenciaCompensada: 0,
-          abaixoBasico: false
-        };
+        const discNomeLimpo = limparNomeDisciplina(discNome);
+        if (discNomeLimpo && !disciplinas[discNomeLimpo]) {
+          disciplinas[discNomeLimpo] = {
+            nome: discNomeLimpo,
+            mencaoNota: '—',
+            notaNum: null,
+            faltas: 0,
+            ausenciaCompensada: 0,
+            abaixoBasico: false
+          };
+        }
       }
     }
 
@@ -1041,17 +1033,17 @@ export async function salvarFechamentoNoFirestore(
     return { sucessos: 0, ignorados: vinculos.length, erros: 0 };
   }
 
-  // Sanitizador auxiliar para garantir que nenhum código numérico (ex: 1813) persista nos nomes ou chaves das disciplinas
+  // Sanitizador auxiliar para unificar nomes sem acentos ou códigos numéricos SED (ex: "HISTORIA 2200" e "HISTÓRIA")
   function sanitizarDisciplinasObj(disciplinas: Record<string, DisciplinaFechamento>): Record<string, DisciplinaFechamento> {
     if (!disciplinas || typeof disciplinas !== 'object') return {};
     const limpo: Record<string, DisciplinaFechamento> = {};
     for (const [k, d] of Object.entries(disciplinas)) {
-      const cleanK = limparNomeDisciplina(k);
-      const cleanName = limparNomeDisciplina(d?.nome || k);
-      limpo[cleanK] = {
+      const cleanK = limparNomeDisciplina(d?.nome || k);
+      if (!cleanK) continue;
+      limpo[cleanK] = mesclarDisciplinaBoletim(limpo[cleanK], {
         ...d,
-        nome: cleanName
-      };
+        nome: cleanK
+      });
     }
     return limpo;
   }
@@ -1261,12 +1253,12 @@ export function renderizarBoletimAlunoHtml(
     const discOrig = periodoData.disciplinas || {};
     const discLimpo: Record<string, DisciplinaFechamento> = {};
     for (const [key, d] of Object.entries(discOrig)) {
-      const cleanKey = limparNomeDisciplina(key);
-      const cleanNome = limparNomeDisciplina((d as any)?.nome || key);
-      discLimpo[cleanKey] = {
+      const cleanKey = limparNomeDisciplina((d as any)?.nome || key);
+      if (!cleanKey) continue;
+      discLimpo[cleanKey] = mesclarDisciplinaBoletim(discLimpo[cleanKey], {
         ...(d as any),
-        nome: cleanNome
-      };
+        nome: cleanKey
+      });
     }
     return {
       ...periodoData,
@@ -1341,7 +1333,9 @@ export function renderizarBoletimAlunoHtml(
           ...Object.keys(bFinal?.disciplinas || {})
         ].map(k => limparNomeDisciplina(k))
       )
-    ).filter(Boolean);
+    )
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
     // Calcular faltas acumuladas do ano
     const totalFaltasAcumuladas = (bFinal?.totalFaltas !== undefined && bFinal?.totalFaltas > 0)

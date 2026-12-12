@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { limparNomeDisciplina } from '../modules/boletimPdfParser';
 
 export interface DossiePdfOcorrencia {
   id?: string;
@@ -102,9 +103,7 @@ async function carregarLogoPngDataUrl(url: string): Promise<string | null> {
 }
 
 function limparNomeDisciplinaPdf(raw: string): string {
-  return String(raw || '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return limparNomeDisciplina(raw);
 }
 
 function getLastTableY(doc: jsPDF, fallbackY: number): number {
@@ -423,7 +422,9 @@ export async function gerarESalvarDossieAlunoPdf(dados: DossiePdfInput): Promise
         } else if (dVal !== undefined && dVal !== null) {
           notaStr = String(dVal);
         }
-        entry[bk] = notaStr;
+        if (!entry[bk] || entry[bk] === '—' || entry[bk] === '-' || (notaStr !== '—' && notaStr !== '-')) {
+          entry[bk] = notaStr;
+        }
       });
     }
   });

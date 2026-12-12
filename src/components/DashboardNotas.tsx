@@ -102,12 +102,18 @@ function normalizarDisciplinasBimestre(disciplinasRaw: any): Record<string, Disc
       const parsed = typeof val === 'number' ? val : parseFloat(strVal.replace(',', '.'));
       const isNum = !isNaN(parsed);
       const isAbaixo = isNum ? parsed < 5.0 : ['I', 'INSUFICIENTE', 'EP'].includes(strVal.toUpperCase());
-      out[cleanName] = {
+      const novoItem: DisciplinaNota = {
         disciplina: cleanName,
         nota: isNum ? parsed : strVal,
         mencao: !isNum ? strVal : undefined,
         abaixoBasico: isAbaixo
       };
+      const prev = out[cleanName];
+      const novoValido = isNum || (strVal !== '' && strVal !== '-' && strVal !== '—');
+      const prevValido = !!prev && (typeof prev.nota === 'number' || (String(prev.nota ?? prev.mencao ?? '').trim() !== '' && String(prev.nota ?? prev.mencao ?? '').trim() !== '-' && String(prev.nota ?? prev.mencao ?? '').trim() !== '—'));
+      if (!prev || novoValido || !prevValido) {
+        out[cleanName] = novoItem;
+      }
       return;
     }
 
@@ -141,7 +147,7 @@ function normalizarDisciplinasBimestre(disciplinasRaw: any): Record<string, Disc
         (notaNum !== undefined && notaNum < 5.0) ||
         (mencaoStr && ['I', 'INSUFICIENTE', 'EP'].includes(String(mencaoStr).toUpperCase().trim()));
 
-      out[cleanName] = {
+      const novoItem: DisciplinaNota = {
         disciplina: cleanName,
         nota: notaNum !== undefined ? notaNum : (mencaoStr ? String(mencaoStr) : undefined),
         faltas: valObj.faltas !== undefined ? Number(valObj.faltas) : undefined,
@@ -149,6 +155,17 @@ function normalizarDisciplinasBimestre(disciplinasRaw: any): Record<string, Disc
         mencao: mencaoStr ? String(mencaoStr) : undefined,
         abaixoBasico: abaixoBasicoFlag
       };
+
+      const prev = out[cleanName];
+      const novoValido = notaNum !== undefined || (mencaoStr && String(mencaoStr).trim() !== '' && String(mencaoStr).trim() !== '-' && String(mencaoStr).trim() !== '—');
+      const prevValido = !!prev && (typeof prev.nota === 'number' || (String(prev.nota ?? prev.mencao ?? '').trim() !== '' && String(prev.nota ?? prev.mencao ?? '').trim() !== '-' && String(prev.nota ?? prev.mencao ?? '').trim() !== '—'));
+      if (!prev || novoValido || !prevValido) {
+        out[cleanName] = {
+          ...prev,
+          ...novoItem,
+          faltas: (novoItem.faltas ?? 0) > 0 ? novoItem.faltas : Math.max(novoItem.faltas ?? 0, prev?.faltas ?? 0)
+        };
+      }
     }
   };
 
