@@ -50,7 +50,10 @@ import {
   gerarChaveTurmaBimestre,
   gerarChaveAlunoConselho,
   normalizarTextoComparacao,
+  normalizarTurmaMapao,
   gerarChaveTurma,
+  construirConselhoTurmasDeBoletinsAlunos,
+  mesclarAlunosFinalCom4B,
   DELIBERACAO_LABELS,
   RESULTADO_FINAL_LABELS
 } from './src/modules/mapaoConselhoParser.ts';
@@ -2916,10 +2919,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       }
 
       const bimKey = String(metadata.bimestreKey || '3B').toUpperCase();
+      const anoNum = Number(metadata.anoLetivo) || 2026;
+      const turmaNorm = normalizarTurmaMapao(String(metadata.turmaNormalizada || metadata.turmaOriginal || ''));
       const chaveTurmaBimestre = gerarChaveTurmaBimestre(
-        Number(metadata.anoLetivo) || 2026,
+        anoNum,
         bimKey as any,
-        String(metadata.turmaNormalizada)
+        turmaNorm
       );
 
       const db = await getDatabase();
@@ -2927,11 +2932,63 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const existing = await col.findOne({ chaveTurmaBimestre });
       const nowIso = new Date().toISOString();
 
+      // REGRA OFICIAL DO CONSELHO FINAL (5º CONCEITO):
+      // Lista de alunos e TODAS as faltas/frequências vêm do 4º Bimestre (4B);
+      // SOMENTE a nota final vem do último mapão (FINAL).
+      let metadataFinalParaSalvar = { ...metadata, turmaNormalizada: turmaNorm, anoLetivo: anoNum };
+      let alunosParaSalvar = alunosRaw;
+      let alunosRawFinalOriginal: any[] | undefined = undefined;
+
+      if (bimKey === 'FINAL') {
+        alunosRawFinalOriginal = alunosRaw;
+        const chave4B = gerarChaveTurmaBimestre(anoNum, '4B', turmaNorm);
+        let doc4B: any = await col.findOne({ chaveTurmaBimestre: chave4B });
+
+        // Se o 4º Bimestre ainda não foi salvo em conselhos_bimestre, busca diretamente de alunos.fechamento_notas.4B
+        if (!doc4B || !Array.isArray(doc4B.alunosRaw) || doc4B.alunosRaw.length === 0) {
+          const alunosCom4B = await db
+            .collection('alunos')
+            .find({ 'fechamento_notas.4B': { $exists: true } })
+            .toArray();
+          const sintetizados4B = construirConselhoTurmasDeBoletinsAlunos(alunosCom4B, anoNum, []);
+          doc4B = sintetizados4B.find(
+            t =>
+              t.metadata?.bimestreKey === '4B' &&
+              normalizarTurmaMapao(t.metadata?.turmaNormalizada || '') === turmaNorm
+          );
+        }
+
+        if (doc4B && Array.isArray(doc4B.alunosRaw) && doc4B.alunosRaw.length > 0) {
+          const mesclado = mesclarAlunosFinalCom4B(
+            doc4B.alunosRaw,
+            alunosRaw,
+            doc4B.metadata?.disciplinas || [],
+            metadata.disciplinas || []
+          );
+          alunosParaSalvar = mesclado.alunos;
+          metadataFinalParaSalvar = {
+            ...metadataFinalParaSalvar,
+            bimestre: 5,
+            bimestreKey: 'FINAL',
+            tipoFechamento: mesclado.possuiNotasFinais
+              ? 'Conselho Final (Alunos e Faltas 4ºB · Notas Mapão Final)'
+              : 'Conselho Final (Base 4ºB — Aguardando Mapão Final)',
+            totalAulasDadas: doc4B.metadata?.totalAulasDadas || metadata.totalAulasDadas || 0,
+            totalAulasDadasEletiva: doc4B.metadata?.totalAulasDadasEletiva || metadata.totalAulasDadasEletiva || 0,
+            disciplinas: mesclado.disciplinas,
+            base4BConsolidada: true,
+            possuiNotasMapaoFinal: mesclado.possuiNotasFinais,
+            totalAlunosComNotaFinal: mesclado.totalComNotasFinais
+          };
+        }
+      }
+
       // Nunca inclui campos id ou _id no payload persistido
       const payload: Record<string, any> = {
         chaveTurmaBimestre,
-        metadata,
-        alunosRaw,
+        metadata: metadataFinalParaSalvar,
+        alunosRaw: alunosParaSalvar,
+        ...(alunosRawFinalOriginal ? { alunosRawFinalOriginal } : {}),
         origemDados: 'MAPAO_UPLOAD',
         deliberacoes: existing?.deliberacoes && typeof existing.deliberacoes === 'object' ? existing.deliberacoes : {},
         observacoesGeraisTurma:
@@ -2950,9 +3007,45 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         { upsert: true }
       );
 
+      // Se o 4º Bimestre foi atualizado e já existir um Conselho Final salvo desta turma, reconsolida automaticamente
+      if (bimKey === '4B') {
+        const chaveFinalExistente = gerarChaveTurmaBimestre(anoNum, 'FINAL', turmaNorm);
+        const docFinalExistente = await col.findOne({ chaveTurmaBimestre: chaveFinalExistente });
+        if (docFinalExistente) {
+          const fonteNotasFinal = Array.isArray(docFinalExistente.alunosRawFinalOriginal)
+            ? docFinalExistente.alunosRawFinalOriginal
+            : docFinalExistente.alunosRaw || [];
+          const reconsolidado = mesclarAlunosFinalCom4B(
+            alunosParaSalvar,
+            fonteNotasFinal,
+            metadataFinalParaSalvar.disciplinas || [],
+            docFinalExistente.metadata?.disciplinas || []
+          );
+          await col.updateOne(
+            { chaveTurmaBimestre: chaveFinalExistente },
+            {
+              $set: {
+                alunosRaw: reconsolidado.alunos,
+                metadata: {
+                  ...(docFinalExistente.metadata || {}),
+                  totalAulasDadas: metadataFinalParaSalvar.totalAulasDadas || docFinalExistente.metadata?.totalAulasDadas || 0,
+                  totalAulasDadasEletiva:
+                    metadataFinalParaSalvar.totalAulasDadasEletiva || docFinalExistente.metadata?.totalAulasDadasEletiva || 0,
+                  disciplinas: reconsolidado.disciplinas,
+                  base4BConsolidada: true,
+                  possuiNotasMapaoFinal: reconsolidado.possuiNotasFinais,
+                  totalAlunosComNotaFinal: reconsolidado.totalComNotasFinais
+                },
+                atualizadoEm: nowIso
+              }
+            }
+          );
+        }
+      }
+
       // Sincroniza fechamento_notas.<bimKey> na coleção 'alunos' para manter o boletim escolar atualizado
       let alunosBoletimSincronizados = 0;
-      if (sincronizarBoletimAlunos !== false && alunosRaw.length > 0) {
+      if (sincronizarBoletimAlunos !== false && alunosParaSalvar.length > 0) {
         try {
           const alunosCol = db.collection('alunos');
           const allAlunosDb = await alunosCol
@@ -2990,7 +3083,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           };
 
           const bulkOps: any[] = [];
-          for (const al of alunosRaw) {
+          for (const al of alunosParaSalvar) {
             if (!al?.nome) continue;
             const matched = findAlunoMatch(al.nome);
             if (!matched) continue;
@@ -3015,13 +3108,13 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             }
 
             const fechPayload = {
-              bimestre: Number(metadata.bimestre) || 3,
+              bimestre: Number(metadataFinalParaSalvar.bimestre) || 3,
               bimestreKey: bimKey,
-              anoLetivo: Number(metadata.anoLetivo) || 2026,
-              turmaOriginal: String(metadata.turmaOriginal || metadata.turmaNormalizada || ''),
-              tipoFechamento: String(metadata.tipoFechamento || ''),
-              totalAulasDadas: Number(metadata.totalAulasDadas || 0) || 0,
-              totalAulasDadasEletiva: Number(metadata.totalAulasDadasEletiva || 0) || 0,
+              anoLetivo: anoNum,
+              turmaOriginal: String(metadataFinalParaSalvar.turmaOriginal || metadataFinalParaSalvar.turmaNormalizada || ''),
+              tipoFechamento: String(metadataFinalParaSalvar.tipoFechamento || ''),
+              totalAulasDadas: Number(metadataFinalParaSalvar.totalAulasDadas || 0) || 0,
+              totalAulasDadasEletiva: Number(metadataFinalParaSalvar.totalAulasDadasEletiva || 0) || 0,
               totalFaltas: Number(al.totalFaltasBimestre || 0) || 0,
               frequenciaBimestre: String(al.freqBimestreStr || '—'),
               faltasTotalAno: Number(al.faltasTotalAno ?? al.totalFaltasBimestre ?? 0) || 0,

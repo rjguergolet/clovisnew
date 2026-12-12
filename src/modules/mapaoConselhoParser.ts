@@ -251,6 +251,9 @@ export interface MapaoConselhoMetadata {
   goe: string;
   disciplinas: DisciplinaMapaoDef[];
   arquivoOrigem?: string;
+  base4BConsolidada?: boolean;
+  possuiNotasMapaoFinal?: boolean;
+  totalAlunosComNotaFinal?: number;
 }
 
 export interface MapaoConselhoParsed {
@@ -265,6 +268,7 @@ export interface ConselhoTurmaDoc {
   chaveTurmaBimestre: string; // ex: "2026_3B_6_ANO_A"
   metadata: MapaoConselhoMetadata;
   alunosRaw: AlunoMapaoExtraido[];
+  alunosRawFinalOriginal?: AlunoMapaoExtraido[];
   deliberacoes: Record<string, DeliberacaoAlunoConselho>;
   observacoesGeraisTurma?: string;
   ataConselho?: AtaConselhoTurmaData;
@@ -382,9 +386,22 @@ export function detectarBimestreMapao(texto: string): {
     norm.includes('CONSELHO FINAL') ||
     norm.includes('FECHAMENTO FINAL') ||
     norm.includes('RESULTADO FINAL') ||
-    norm.includes('CONSELHO DE CLASSE FINAL')
+    norm.includes('CONSELHO DE CLASSE FINAL') ||
+    norm.includes('QUINTO CONCEITO') ||
+    norm.includes('5 CONCEITO') ||
+    norm.includes('5O CONCEITO') ||
+    norm.includes('QUINTO BIMESTRE') ||
+    norm.includes('5 BIMESTRE') ||
+    norm.includes('5O BIMESTRE') ||
+    norm.includes('CONCEITO FINAL') ||
+    norm.includes('MEDIA FINAL') ||
+    norm.includes('AVALIACAO FINAL') ||
+    norm.includes('APROVACAO FINAL') ||
+    norm.includes('NOTAS FINAIS') ||
+    norm.includes('RECUPERACAO FINAL') ||
+    /\b5B\b/.test(norm)
   ) {
-    return { bimestre: 5, bimestreKey: 'FINAL', tipoFechamento: 'Conselho Final' };
+    return { bimestre: 5, bimestreKey: 'FINAL', tipoFechamento: 'Conselho Final (5º Conceito)' };
   }
   if (norm.includes('QUARTO BIMESTRE') || norm.includes('4 BIMESTRE') || norm.includes('4O BIMESTRE') || /\b4B\b/.test(norm)) {
     return { bimestre: 4, bimestreKey: '4B', tipoFechamento: 'Conselho Quarto Bimestre' };
@@ -748,11 +765,32 @@ export function parseMapaoConselhoText(textoBruto: string, fileName?: string): M
         }
       }
 
-      // Número da chamada vem no primeiro token de discTokens
-      const numChamada = parseInt(discTokens[0], 10) || (alunosExtraidos.length + 1);
-
-      // Se o cabeçalho não detectou códigos, inferir a quantidade de disciplinas por discTokens / 4
+      // Determina stride por disciplina (Mapões bimestrais usam 4 tokens: Nº M F AC; Mapões Finais/5º Conceito podem trazer 2: Nº M, 3: Nº M F, ou 1: M)
       const numDiscs = disciplinasDef.length > 0 ? disciplinasDef.length : Math.floor(discTokens.length / 4);
+      let strideDisc = 4;
+      let offsetPrimeiroToken = 0;
+      if (disciplinasDef.length > 0) {
+        if (discTokens.length === numDiscs * 4) {
+          strideDisc = 4;
+        } else if (discTokens.length === numDiscs * 3) {
+          strideDisc = 3;
+        } else if (discTokens.length === numDiscs * 2) {
+          strideDisc = 2;
+        } else if (discTokens.length === numDiscs + 1) {
+          strideDisc = 1;
+          offsetPrimeiroToken = 1;
+        } else if (discTokens.length === numDiscs) {
+          strideDisc = 1;
+          offsetPrimeiroToken = 0;
+        }
+      }
+
+      // Número da chamada vem no primeiro token de discTokens (exceto quando só há menções)
+      const numChamada =
+        strideDisc === 1 && offsetPrimeiroToken === 0
+          ? alunosExtraidos.length + 1
+          : parseInt(discTokens[0], 10) || (alunosExtraidos.length + 1);
+
       if (disciplinasDef.length === 0 && numDiscs > 0) {
         for (let k = 0; k < numDiscs; k++) {
           disciplinasDef.push({
@@ -771,10 +809,25 @@ export function parseMapaoConselhoText(textoBruto: string, fileName?: string): M
 
       for (let d = 0; d < numDiscs; d++) {
         const def = disciplinasDef[d];
-        const baseIdx = d * 4;
-        const rawM = discTokens[baseIdx + 1] ?? '-';
-        const rawF = discTokens[baseIdx + 2] ?? '0';
-        const rawAC = discTokens[baseIdx + 3] ?? '0';
+        let rawM = '-';
+        let rawF = '0';
+        let rawAC = '0';
+
+        if (strideDisc === 4) {
+          const baseIdx = d * 4;
+          rawM = discTokens[baseIdx + 1] ?? '-';
+          rawF = discTokens[baseIdx + 2] ?? '0';
+          rawAC = discTokens[baseIdx + 3] ?? '0';
+        } else if (strideDisc === 3) {
+          const baseIdx = d * 3;
+          rawM = discTokens[baseIdx + 1] ?? '-';
+          rawF = discTokens[baseIdx + 2] ?? '0';
+        } else if (strideDisc === 2) {
+          const baseIdx = d * 2;
+          rawM = discTokens[baseIdx + 1] ?? '-';
+        } else {
+          rawM = discTokens[offsetPrimeiroToken + d] ?? '-';
+        }
 
         const parsedNota = parseNotaToken(rawM);
         const faltas = rawF === '-' ? 0 : (parseInt(rawF, 10) || 0);
@@ -995,10 +1048,31 @@ export function parseMapaoConselhoExcelRows(rows: any[][], fileName?: string): M
     const notasVermelhas: AlunoMapaoExtraido['notasVermelhas'] = [];
     let totalAC = 0;
 
-    for (const dc of discCols) {
-      const rawM = String(row[dc.startCol + 1] ?? '-').trim();
-      const rawF = String(row[dc.startCol + 2] ?? '0').trim();
-      const rawAC = String(row[dc.startCol + 3] ?? '0').trim();
+    for (let dcIdx = 0; dcIdx < discCols.length; dcIdx++) {
+      const dc = discCols[dcIdx];
+      const nextStart =
+        dcIdx + 1 < discCols.length
+          ? discCols[dcIdx + 1].startCol
+          : totalColStart !== -1
+          ? totalColStart
+          : Math.min(row.length, dc.startCol + 4);
+      const colSpan = Math.max(1, nextStart - dc.startCol);
+
+      // Identifica subcolunas dinamicamente (suporta 4 cols Nº|M|F|AC, 2 cols Nº|M ou 1 col M em Mapões Finais/5º Conceito)
+      let colM = colSpan === 1 ? dc.startCol : dc.startCol + 1;
+      let colF = colSpan >= 3 ? dc.startCol + 2 : -1;
+      let colAC = colSpan >= 4 ? dc.startCol + 3 : -1;
+
+      for (let sc = dc.startCol; sc < Math.min(subHeaderRow.length, dc.startCol + colSpan); sc++) {
+        const sh = String(subHeaderRow[sc] ?? '').trim().toUpperCase().replace(/\s+/g, '');
+        if (sh === 'M' || sh === 'NOTA' || sh === 'N' || sh === 'MF' || sh === 'CF' || sh === 'CONCEITO') colM = sc;
+        else if (sh === 'F' || sh === 'FALTAS') colF = sc;
+        else if (sh === 'AC') colAC = sc;
+      }
+
+      const rawM = String(row[colM] ?? '-').trim();
+      const rawF = colF !== -1 ? String(row[colF] ?? '0').trim() : '0';
+      const rawAC = colAC !== -1 ? String(row[colAC] ?? '0').trim() : '0';
       const parsedNota = parseNotaToken(rawM);
       const faltas = parseInt(rawF, 10) || 0;
       const ac = parseInt(rawAC, 10) || 0;
@@ -2066,6 +2140,363 @@ export function construirConselhoTurmasDeBoletinsAlunos(
   }
 
   return sintetizados;
+}
+
+// ============================================================================
+// CONSOLIDAÇÃO OFICIAL DO CONSELHO FINAL (5º CONCEITO):
+// Lista de alunos e TODAS as faltas/frequências vêm do 4º Bimestre (4B);
+// SOMENTE as notas finais vêm do último mapão (FINAL / 5º Conceito).
+// ============================================================================
+
+function encontrarAlunoCorrespondente(
+  nomeAlvo: string,
+  listaBusca: AlunoMapaoExtraido[]
+): AlunoMapaoExtraido | null {
+  const norm = normalizarTextoComparacao(nomeAlvo);
+  if (!norm || !Array.isArray(listaBusca) || listaBusca.length === 0) return null;
+
+  const exato = listaBusca.find(a => normalizarTextoComparacao(a.nome) === norm);
+  if (exato) return exato;
+
+  const tokens = norm.split(' ').filter(Boolean);
+  if (tokens.length >= 2) {
+    return (
+      listaBusca.find(a => {
+        const aTok = normalizarTextoComparacao(a.nome).split(' ').filter(Boolean);
+        if (aTok.length < 2) return false;
+        if (aTok[0] !== tokens[0] || aTok[aTok.length - 1] !== tokens[tokens.length - 1]) return false;
+        const setA = new Set(aTok);
+        const comuns = tokens.filter(t => setA.has(t)).length;
+        return comuns >= Math.min(aTok.length, tokens.length) * 0.7;
+      }) || null
+    );
+  }
+  return null;
+}
+
+function temNotaValidaMapao(d: NotaDisciplinaMapao | undefined | null): boolean {
+  if (!d) return false;
+  if (d.notaNum !== null && d.notaNum !== undefined && !isNaN(Number(d.notaNum))) return true;
+  const m = String(d.mencao ?? '').trim();
+  return m !== '' && m !== '-' && m !== '—' && m.toUpperCase() !== 'SEM NOTA';
+}
+
+/**
+ * Mescla a lista oficial de alunos + faltas/frequências do 4º Bimestre (4B)
+ * com SOMENTE as notas finais vindas do último mapão (FINAL / 5º Conceito).
+ * - Se alunos4B estiver vazio (turma sem 4B ainda), mantém alunosFinal como fallback seguro.
+ * - Disciplinas são casadas pelo nome canônico sem acento/código (`limparNomeDisciplina`).
+ */
+export function mesclarAlunosFinalCom4B(
+  alunos4B: AlunoMapaoExtraido[],
+  alunosFinal: AlunoMapaoExtraido[],
+  discs4B: DisciplinaMapaoDef[] = [],
+  discsFinal: DisciplinaMapaoDef[] = []
+): {
+  alunos: AlunoMapaoExtraido[];
+  disciplinas: DisciplinaMapaoDef[];
+  possuiNotasFinais: boolean;
+  totalComNotasFinais: number;
+} {
+  const temBase4B = Array.isArray(alunos4B) && alunos4B.length > 0;
+  const listaFinal = Array.isArray(alunosFinal) ? alunosFinal : [];
+
+  // Mapa unificado de definições de disciplinas (4B + Final, deduplicado sem acento/código)
+  const discDefMap = new Map<string, DisciplinaMapaoDef>();
+  for (const d of [...(discs4B || []), ...(discsFinal || [])]) {
+    if (!d?.nome) continue;
+    const nomeLimpo = limparNomeDisciplina(d.nome);
+    if (!nomeLimpo) continue;
+    const prev = discDefMap.get(nomeLimpo);
+    discDefMap.set(nomeLimpo, {
+      codigo: prev?.codigo || d.codigo || `D_${nomeLimpo.slice(0, 4)}`,
+      nome: nomeLimpo,
+      nomeCurto: prev?.nomeCurto || d.nomeCurto || abreviarDisciplina(nomeLimpo),
+      aulasDadas: prev?.aulasDadas ?? d.aulasDadas ?? null
+    });
+  }
+
+  // Fallback se a turma ainda não tem 4º Bimestre cadastrado: preserva o mapão final limpo
+  if (!temBase4B) {
+    let totalComNotas = 0;
+    const limpos = listaFinal.map(al => {
+      const discs: Record<string, NotaDisciplinaMapao> = {};
+      const notasNum: number[] = [];
+      const notasVermelhas: AlunoMapaoExtraido['notasVermelhas'] = [];
+      let temAlgumaNota = false;
+
+      for (const [k, d] of Object.entries(al.disciplinas || {})) {
+        const nomeLimpo = limparNomeDisciplina(d?.nome || k);
+        if (!nomeLimpo) continue;
+        if (temNotaValidaMapao(d)) temAlgumaNota = true;
+        if (d.notaNum !== null && d.notaNum !== undefined) notasNum.push(d.notaNum);
+        if (d.notaVermelha) {
+          notasVermelhas.push({
+            codigo: d.codigo || `D_${nomeLimpo.slice(0, 4)}`,
+            nome: nomeLimpo,
+            nomeCurto: d.nomeCurto || abreviarDisciplina(nomeLimpo),
+            mencao: d.mencao,
+            notaNum: d.notaNum
+          });
+        }
+        discs[nomeLimpo] = { ...d, nome: nomeLimpo, nomeCurto: d.nomeCurto || abreviarDisciplina(nomeLimpo) };
+        if (!discDefMap.has(nomeLimpo)) {
+          discDefMap.set(nomeLimpo, {
+            codigo: d.codigo || `D_${nomeLimpo.slice(0, 4)}`,
+            nome: nomeLimpo,
+            nomeCurto: d.nomeCurto || abreviarDisciplina(nomeLimpo),
+            aulasDadas: d.aulasDadas ?? null
+          });
+        }
+      }
+      if (temAlgumaNota) totalComNotas++;
+      return {
+        ...al,
+        disciplinas: discs,
+        mediaGlobalNotas:
+          notasNum.length > 0 ? Math.round((notasNum.reduce((a, b) => a + b, 0) / notasNum.length) * 10) / 10 : null,
+        qtdNotasVermelhas: notasVermelhas.length,
+        notasVermelhas
+      };
+    });
+
+    return {
+      alunos: limpos,
+      disciplinas: Array.from(discDefMap.values()),
+      possuiNotasFinais: totalComNotas > 0,
+      totalComNotasFinais: totalComNotas
+    };
+  }
+
+  let totalComNotasFinais = 0;
+
+  // Base OFICIAL = 100% lista de alunos e faltas/frequências do 4º Bimestre (4B)
+  // SOMENTE as notas finais vêm do último mapão (alunosFinal)
+  const consolidados: AlunoMapaoExtraido[] = alunos4B.map(al4 => {
+    const alFinal = encontrarAlunoCorrespondente(al4.nome, listaFinal);
+
+    // Indexa disciplinas do 4B (para faltas, AC e aulas dadas)
+    const mapa4B = new Map<string, NotaDisciplinaMapao>();
+    for (const [k, d] of Object.entries(al4.disciplinas || {})) {
+      const nomeLimpo = limparNomeDisciplina(d?.nome || k);
+      if (!nomeLimpo) continue;
+      mapa4B.set(nomeLimpo, { ...d, nome: nomeLimpo, nomeCurto: d.nomeCurto || abreviarDisciplina(nomeLimpo) });
+      if (!discDefMap.has(nomeLimpo)) {
+        discDefMap.set(nomeLimpo, {
+          codigo: d.codigo || `D_${nomeLimpo.slice(0, 4)}`,
+          nome: nomeLimpo,
+          nomeCurto: d.nomeCurto || abreviarDisciplina(nomeLimpo),
+          aulasDadas: d.aulasDadas ?? null
+        });
+      }
+    }
+
+    // Indexa disciplinas do Mapão Final (EXCLUSIVAMENTE para nota/menção final)
+    const mapaFinal = new Map<string, NotaDisciplinaMapao>();
+    if (alFinal && alFinal.disciplinas) {
+      for (const [k, d] of Object.entries(alFinal.disciplinas)) {
+        const nomeLimpo = limparNomeDisciplina(d?.nome || k);
+        if (!nomeLimpo) continue;
+        const prev = mapaFinal.get(nomeLimpo);
+        if (!prev || temNotaValidaMapao(d)) {
+          mapaFinal.set(nomeLimpo, { ...d, nome: nomeLimpo, nomeCurto: d.nomeCurto || abreviarDisciplina(nomeLimpo) });
+        }
+        if (!discDefMap.has(nomeLimpo)) {
+          discDefMap.set(nomeLimpo, {
+            codigo: d.codigo || `D_${nomeLimpo.slice(0, 4)}`,
+            nome: nomeLimpo,
+            nomeCurto: d.nomeCurto || abreviarDisciplina(nomeLimpo),
+            aulasDadas: d.aulasDadas ?? null
+          });
+        }
+      }
+    }
+
+    const todasChavesDisc = new Set<string>([...mapa4B.keys(), ...mapaFinal.keys()]);
+    const disciplinasMescladas: Record<string, NotaDisciplinaMapao> = {};
+    const notasNumericas: number[] = [];
+    const notasVermelhas: AlunoMapaoExtraido['notasVermelhas'] = [];
+    let alunoTemNotaFinal = false;
+
+    for (const nomeDisc of todasChavesDisc) {
+      const d4 = mapa4B.get(nomeDisc);
+      const dF = mapaFinal.get(nomeDisc);
+      const cod = d4?.codigo || dF?.codigo || `D_${nomeDisc.slice(0, 4)}`;
+      const curto = d4?.nomeCurto || dF?.nomeCurto || abreviarDisciplina(nomeDisc);
+
+      // Nota EXCLUSIVAMENTE do Mapão Final (nunca herda nota do 4B como nota final)
+      const temNotaFinal = temNotaValidaMapao(dF);
+      const mencaoFinal = temNotaFinal ? String(dF!.mencao) : '-';
+      const notaNumFinal = temNotaFinal ? (dF!.notaNum ?? null) : null;
+      const isVermelhaFinal = temNotaFinal ? Boolean(dF!.notaVermelha || (notaNumFinal !== null && notaNumFinal < 5.0)) : false;
+
+      if (temNotaFinal) alunoTemNotaFinal = true;
+      if (notaNumFinal !== null) notasNumericas.push(notaNumFinal);
+      if (isVermelhaFinal) {
+        notasVermelhas.push({
+          codigo: cod,
+          nome: nomeDisc,
+          nomeCurto: curto,
+          mencao: mencaoFinal,
+          notaNum: notaNumFinal
+        });
+      }
+
+      // Faltas, AC e Aulas Dadas EXCLUSIVAMENTE do 4º Bimestre (4B)
+      disciplinasMescladas[nomeDisc] = {
+        codigo: cod,
+        nome: nomeDisc,
+        nomeCurto: curto,
+        mencao: mencaoFinal,
+        notaNum: notaNumFinal,
+        faltas: d4 ? (Number(d4.faltas || 0) || 0) : 0,
+        ausenciaCompensada: d4 ? (Number(d4.ausenciaCompensada || 0) || 0) : 0,
+        aulasDadas: d4?.aulasDadas ?? dF?.aulasDadas ?? null,
+        notaVermelha: isVermelhaFinal
+      };
+    }
+
+    if (alunoTemNotaFinal) totalComNotasFinais++;
+
+    const mediaGlobalNotas =
+      notasNumericas.length > 0
+        ? Math.round((notasNumericas.reduce((acc, n) => acc + n, 0) / notasNumericas.length) * 10) / 10
+        : null;
+
+    return {
+      // Identificação, situação e TODA frequência/faltas vêm estritamente do 4º Bimestre (4B)
+      numChamada: al4.numChamada,
+      nome: al4.nome,
+      situacao: al4.situacao,
+      isAtivo: al4.isAtivo,
+      totalFaltasBimestre: al4.totalFaltasBimestre,
+      freqBimestreStr: al4.freqBimestreStr,
+      freqBimestreNum: al4.freqBimestreNum,
+      faltasTotalAno: al4.faltasTotalAno,
+      freqAnualStr: al4.freqAnualStr,
+      freqAnualNum: al4.freqAnualNum,
+      totalAusenciasCompensadas: al4.totalAusenciasCompensadas,
+      // Disciplinas mescladas (faltas do 4B + notas finais do último mapão)
+      disciplinas: disciplinasMescladas,
+      mediaGlobalNotas,
+      qtdNotasVermelhas: notasVermelhas.length,
+      notasVermelhas
+    };
+  });
+
+  return {
+    alunos: consolidados,
+    disciplinas: Array.from(discDefMap.values()),
+    possuiNotasFinais: totalComNotasFinais > 0,
+    totalComNotasFinais
+  };
+}
+
+/**
+ * Consolida um documento do Conselho Final (FINAL / 5º Conceito) com o documento do 4º Bimestre (4B):
+ * lista de alunos e faltas/frequências vêm do 4B; apenas notas finais vêm do último mapão (FINAL).
+ */
+export function consolidarConselhoFinalCom4B(
+  docFinal: ConselhoTurmaDoc | null,
+  doc4B: ConselhoTurmaDoc | null
+): ConselhoTurmaDoc | null {
+  if (!docFinal && !doc4B) return null;
+  if (!doc4B) return docFinal;
+
+  const fonteFinalAlunos = docFinal ? (docFinal.alunosRawFinalOriginal || docFinal.alunosRaw || []) : [];
+  const mesclado = mesclarAlunosFinalCom4B(
+    doc4B.alunosRaw || [],
+    fonteFinalAlunos,
+    doc4B.metadata?.disciplinas || [],
+    docFinal?.metadata?.disciplinas || []
+  );
+
+  const anoLetivo = docFinal?.metadata?.anoLetivo || doc4B.metadata?.anoLetivo || 2026;
+  const turmaNorm = doc4B.metadata?.turmaNormalizada || docFinal?.metadata?.turmaNormalizada || '';
+  const chaveFinal = docFinal?.chaveTurmaBimestre || gerarChaveTurmaBimestre(anoLetivo, 'FINAL', turmaNorm);
+  const agoraIso = new Date().toISOString();
+
+  return {
+    ...(docFinal || {}),
+    docId: docFinal?.docId || chaveFinal,
+    chaveTurmaBimestre: chaveFinal,
+    origemDados: docFinal?.origemDados || 'BOLETIM_SISTEMA',
+    metadata: {
+      ...(docFinal?.metadata || doc4B.metadata),
+      anoLetivo,
+      diretoria: doc4B.metadata.diretoria || docFinal?.metadata?.diretoria || 'São Bernardo do Campo',
+      escola: doc4B.metadata.escola || docFinal?.metadata?.escola || 'EE Prof. Clóvis de Lucca',
+      tipoEnsino: doc4B.metadata.tipoEnsino || docFinal?.metadata?.tipoEnsino || '',
+      turmaOriginal: doc4B.metadata.turmaOriginal || docFinal?.metadata?.turmaOriginal || turmaNorm,
+      turmaNormalizada: turmaNorm,
+      bimestre: 5,
+      bimestreKey: 'FINAL',
+      tipoFechamento: mesclado.possuiNotasFinais
+        ? 'Conselho Final (Alunos e Faltas 4ºB · Notas Mapão Final)'
+        : 'Conselho Final (Base 4ºB — Aguardando Mapão Final)',
+      totalAulasDadas: doc4B.metadata.totalAulasDadas || docFinal?.metadata?.totalAulasDadas || 0,
+      totalAulasDadasEletiva: doc4B.metadata.totalAulasDadasEletiva || docFinal?.metadata?.totalAulasDadasEletiva || 0,
+      disciplinas: mesclado.disciplinas,
+      arquivoOrigem: docFinal?.metadata?.arquivoOrigem || 'Base 4º Bimestre (Aguardando Mapão Final)',
+      base4BConsolidada: true,
+      possuiNotasMapaoFinal: mesclado.possuiNotasFinais,
+      totalAlunosComNotaFinal: mesclado.totalComNotasFinais
+    },
+    alunosRaw: mesclado.alunos,
+    ...(docFinal?.alunosRawFinalOriginal ? { alunosRawFinalOriginal: docFinal.alunosRawFinalOriginal } : {}),
+    deliberacoes: docFinal?.deliberacoes || {},
+    observacoesGeraisTurma: docFinal?.observacoesGeraisTurma || '',
+    ...(docFinal?.ataConselho ? { ataConselho: docFinal.ataConselho } : {}),
+    importadoPor: docFinal?.importadoPor || 'Base 4º Bimestre (Faltas e Lista)',
+    importadoEm: docFinal?.importadoEm || doc4B.importadoEm || agoraIso,
+    atualizadoEm: docFinal?.atualizadoEm || doc4B.atualizadoEm || agoraIso
+  };
+}
+
+/**
+ * Aplica automaticamente a regra oficial do Conselho Final (5º Conceito) sobre toda a lista
+ * combinada de turmas:
+ * - Cada turma do 4º Bimestre (4B) gera/alimenta a lista de alunos e faltas do Conselho Final.
+ * - Quando existir Mapão Final (FINAL), SOMENTE as notas finais são aplicadas sobre a base do 4B.
+ */
+export function aplicarRegraConselhoFinalCom4B(turmas: ConselhoTurmaDoc[]): ConselhoTurmaDoc[] {
+  if (!Array.isArray(turmas) || turmas.length === 0) return [];
+
+  const map4B = new Map<string, ConselhoTurmaDoc>();
+  const mapFinal = new Map<string, ConselhoTurmaDoc>();
+  const outros: ConselhoTurmaDoc[] = [];
+
+  for (const t of turmas) {
+    const bk = t.metadata?.bimestreKey;
+    const turmaKey = normalizarTurmaMapao(t.metadata?.turmaNormalizada || t.metadata?.turmaOriginal || '');
+    if (bk === '4B') {
+      // Prefere documento de MAPAO_UPLOAD se houver duplicata
+      const prev = map4B.get(turmaKey);
+      if (!prev || (prev.origemDados !== 'MAPAO_UPLOAD' && t.origemDados === 'MAPAO_UPLOAD')) {
+        map4B.set(turmaKey, t);
+      }
+      outros.push(t);
+    } else if (bk === 'FINAL') {
+      const prev = mapFinal.get(turmaKey);
+      if (!prev || (prev.origemDados !== 'MAPAO_UPLOAD' && t.origemDados === 'MAPAO_UPLOAD')) {
+        mapFinal.set(turmaKey, t);
+      }
+    } else {
+      outros.push(t);
+    }
+  }
+
+  const chavesTurmasFinal = new Set<string>([...map4B.keys(), ...mapFinal.keys()]);
+  const finaisConsolidados: ConselhoTurmaDoc[] = [];
+
+  for (const turmaKey of chavesTurmasFinal) {
+    const doc4B = map4B.get(turmaKey) || null;
+    const docFinal = mapFinal.get(turmaKey) || null;
+    const consolidado = consolidarConselhoFinalCom4B(docFinal, doc4B);
+    if (consolidado) finaisConsolidados.push(consolidado);
+  }
+
+  return [...outros, ...finaisConsolidados];
 }
 
 /**

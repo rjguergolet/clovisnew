@@ -138,6 +138,16 @@ export function detectarBimestreTexto(
     t.includes('ENCERRAMENTO ANUAL') ||
     t.includes('FECHAMENTO ANUAL') ||
     t.includes('CONSELHO DE CLASSE FINAL') ||
+    t.includes('QUINTO CONCEITO') ||
+    t.includes('5º CONCEITO') ||
+    t.includes('5° CONCEITO') ||
+    t.includes('5 CONCEITO') ||
+    t.includes('QUINTO BIMESTRE') ||
+    t.includes('5º BIMESTRE') ||
+    t.includes('5° BIMESTRE') ||
+    t.includes('CONCEITO FINAL') ||
+    t.includes('MÉDIA FINAL') ||
+    t.includes('MEDIA FINAL') ||
     t.includes('FINAL') ||
     t.includes('ANUAL')
   ) {
@@ -1048,6 +1058,67 @@ export async function salvarFechamentoNoFirestore(
     return limpo;
   }
 
+  // Helper: quando for fechamento FINAL (5º Conceito), preserva faltas/frequências do 4º Bimestre (4B) e usa SOMENTE a nota final do último mapão
+  function montarPayloadFechamento(parsed: AlunoFechamentoParsed, alunoBase: any) {
+    const discFinal = sanitizarDisciplinasObj(parsed.disciplinas);
+    const b4 = bimKey === 'FINAL' ? (alunoBase?.fechamento_notas?.['4B'] || null) : null;
+
+    if (b4 && typeof b4 === 'object') {
+      const disc4B = sanitizarDisciplinasObj(b4.disciplinas || {});
+      const todasDiscs = new Set<string>([...Object.keys(disc4B), ...Object.keys(discFinal)]);
+      const mescladas: Record<string, DisciplinaFechamento> = {};
+      for (const nomeDisc of todasDiscs) {
+        const d4 = disc4B[nomeDisc];
+        const dF = discFinal[nomeDisc];
+        mescladas[nomeDisc] = {
+          nome: nomeDisc,
+          codigo: d4?.codigo || dF?.codigo,
+          mencaoNota: dF ? dF.mencaoNota : '—',
+          notaNum: dF ? dF.notaNum : null,
+          faltas: d4 ? (Number(d4.faltas || 0) || 0) : 0,
+          ausenciaCompensada: d4 ? (Number(d4.ausenciaCompensada || 0) || 0) : 0,
+          numChamada: d4?.numChamada ?? dF?.numChamada,
+          abaixoBasico: dF ? Boolean(dF.abaixoBasico) : false
+        };
+      }
+      return {
+        bimestre: metadata.bimestre,
+        bimestreKey: bimKey,
+        anoLetivo: metadata.anoLetivo,
+        turmaOriginal: b4.turmaOriginal || metadata.turmaOriginal,
+        tipoFechamento: metadata.tipoFechamento,
+        totalAulasDadas: b4.totalAulasDadas || metadata.totalAulasDadas,
+        totalAulasDadasEletiva: b4.totalAulasDadasEletiva || metadata.totalAulasDadasEletiva || 0,
+        totalFaltas: Number(b4.totalFaltas ?? parsed.totalFaltas ?? 0) || 0,
+        frequenciaBimestre: b4.frequenciaBimestre || parsed.frequenciaBimestre,
+        faltasTotalAno: Number(b4.faltasTotalAno ?? b4.totalFaltas ?? parsed.faltasTotalAno ?? parsed.totalFaltas ?? 0) || 0,
+        frequenciaTotalAno: b4.frequenciaTotalAno || b4.frequenciaBimestre || parsed.frequenciaTotalAno || parsed.frequenciaBimestre,
+        mediaGeral: parsed.mediaGeral,
+        qtdAbaixoBasico: parsed.qtdAbaixoBasico,
+        disciplinas: mescladas,
+        atualizadoEm: agoraISO
+      };
+    }
+
+    return {
+      bimestre: metadata.bimestre,
+      bimestreKey: bimKey,
+      anoLetivo: metadata.anoLetivo,
+      turmaOriginal: metadata.turmaOriginal,
+      tipoFechamento: metadata.tipoFechamento,
+      totalAulasDadas: metadata.totalAulasDadas,
+      totalAulasDadasEletiva: metadata.totalAulasDadasEletiva || 0,
+      totalFaltas: parsed.totalFaltas,
+      frequenciaBimestre: parsed.frequenciaBimestre,
+      faltasTotalAno: parsed.faltasTotalAno || parsed.totalFaltas,
+      frequenciaTotalAno: parsed.frequenciaTotalAno || parsed.frequenciaBimestre,
+      mediaGeral: parsed.mediaGeral,
+      qtdAbaixoBasico: parsed.qtdAbaixoBasico,
+      disciplinas: discFinal,
+      atualizadoEm: agoraISO
+    };
+  }
+
   // 1. ATUALIZAÇÃO OTIMISTA EM MEMÓRIA IMEDIATA (0ms de espera para o usuário)
   const allStudents = (typeof window !== 'undefined' && (window as any).allStudentsData) ? (window as any).allStudentsData : [];
   for (const item of itensParaSalvar) {
@@ -1060,23 +1131,7 @@ export async function salvarFechamentoNoFirestore(
       if (!studentInMem.fechamento_notas) {
         studentInMem.fechamento_notas = {};
       }
-      studentInMem.fechamento_notas[bimKey] = {
-        bimestre: metadata.bimestre,
-        bimestreKey: bimKey,
-        anoLetivo: metadata.anoLetivo,
-        turmaOriginal: metadata.turmaOriginal,
-        tipoFechamento: metadata.tipoFechamento,
-        totalAulasDadas: metadata.totalAulasDadas,
-        totalAulasDadasEletiva: metadata.totalAulasDadasEletiva || 0,
-        totalFaltas: item.alunoParsed.totalFaltas,
-        frequenciaBimestre: item.alunoParsed.frequenciaBimestre,
-        faltasTotalAno: item.alunoParsed.faltasTotalAno,
-        frequenciaTotalAno: item.alunoParsed.frequenciaTotalAno,
-        mediaGeral: item.alunoParsed.mediaGeral,
-        qtdAbaixoBasico: item.alunoParsed.qtdAbaixoBasico,
-        disciplinas: sanitizarDisciplinasObj(item.alunoParsed.disciplinas),
-        atualizadoEm: agoraISO
-      };
+      studentInMem.fechamento_notas[bimKey] = montarPayloadFechamento(item.alunoParsed, studentInMem);
       if (bimKey === 'FINAL' && item.alunoParsed.situacao) {
         studentInMem.situacao_final_ano = item.alunoParsed.situacao;
       }
@@ -1121,23 +1176,7 @@ export async function salvarFechamentoNoFirestore(
           const parsed = item.alunoParsed;
           const docRef = activeDoc(activeDb, 'alunos', targetDocId);
 
-          const payloadFechamentoBimestre = {
-            bimestre: metadata.bimestre,
-            bimestreKey: bimKey,
-            anoLetivo: metadata.anoLetivo,
-            turmaOriginal: metadata.turmaOriginal,
-            tipoFechamento: metadata.tipoFechamento,
-            totalAulasDadas: metadata.totalAulasDadas,
-            totalAulasDadasEletiva: metadata.totalAulasDadasEletiva || 0,
-            totalFaltas: parsed.totalFaltas,
-            frequenciaBimestre: parsed.frequenciaBimestre,
-            faltasTotalAno: parsed.faltasTotalAno || parsed.totalFaltas,
-            frequenciaTotalAno: parsed.frequenciaTotalAno || parsed.frequenciaBimestre,
-            mediaGeral: parsed.mediaGeral,
-            qtdAbaixoBasico: parsed.qtdAbaixoBasico,
-            disciplinas: sanitizarDisciplinasObj(parsed.disciplinas),
-            atualizadoEm: agoraISO
-          };
+          const payloadFechamentoBimestre = montarPayloadFechamento(parsed, item.alunoBase);
 
           const updateData: Record<string, any> = {
             [`fechamento_notas.${bimKey}`]: payloadFechamentoBimestre,
@@ -1169,23 +1208,7 @@ export async function salvarFechamentoNoFirestore(
               const parsed = item.alunoParsed;
               const docRef = activeDoc(activeDb, 'alunos', targetDocId);
 
-              const payloadFechamentoBimestre = {
-                bimestre: metadata.bimestre,
-                bimestreKey: bimKey,
-                anoLetivo: metadata.anoLetivo,
-                turmaOriginal: metadata.turmaOriginal,
-                tipoFechamento: metadata.tipoFechamento,
-                totalAulasDadas: metadata.totalAulasDadas,
-                totalAulasDadasEletiva: metadata.totalAulasDadasEletiva || 0,
-                totalFaltas: parsed.totalFaltas,
-                frequenciaBimestre: parsed.frequenciaBimestre,
-                faltasTotalAno: parsed.faltasTotalAno || parsed.totalFaltas,
-                frequenciaTotalAno: parsed.frequenciaTotalAno || parsed.frequenciaBimestre,
-                mediaGeral: parsed.mediaGeral,
-                qtdAbaixoBasico: parsed.qtdAbaixoBasico,
-                disciplinas: sanitizarDisciplinasObj(parsed.disciplinas),
-                atualizadoEm: agoraISO
-              };
+              const payloadFechamentoBimestre = montarPayloadFechamento(parsed, item.alunoBase);
 
               fallbackBatch.set(
                 docRef,

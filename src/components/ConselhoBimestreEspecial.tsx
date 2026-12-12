@@ -43,9 +43,11 @@ import {
   RESULTADO_FINAL_LABELS,
   ResultadoFinalConselho,
   StatusDeliberacaoConselho,
+  aplicarRegraConselhoFinalCom4B,
   classificarAlunosConselho,
   construirConselhoTurmasDeBoletinsAlunos,
   gerarChaveTurmaBimestre,
+  mesclarAlunosFinalCom4B,
   ordenarTurmasEscolar,
   parseMapaoConselhoExcelRows,
   resumirEstatisticasTurma,
@@ -293,10 +295,11 @@ export default function ConselhoBimestreEspecial() {
     };
   }, [carregarBaseAlunos, carregarContextoDisciplinarEBuscaAtiva, carregarTurmasConselho]);
 
-  // Combina documentos persistidos no Conselho com os boletins (1º-3º bim) já importados no cadastro dos alunos
+  // Combina documentos persistidos no Conselho com os boletins já importados nos alunos
+  // e aplica a regra oficial do Conselho Final: alunos e faltas do 4º Bimestre + somente nota final do último mapão
   const turmasCombinadas = useMemo(() => {
     const sintetizados = construirConselhoTurmasDeBoletinsAlunos(baseAlunos, anoLetivo, turmasDocs);
-    return [...turmasDocs, ...sintetizados];
+    return aplicarRegraConselhoFinalCom4B([...turmasDocs, ...sintetizados]);
   }, [turmasDocs, baseAlunos, anoLetivo]);
 
   // Só ajusta automaticamente o bimestre inicial depois que AMBAS as fontes (conselhos_bimestre + alunos) terminarem de carregar
@@ -307,10 +310,15 @@ export default function ConselhoBimestreEspecial() {
 
     const temNoAtual = turmasCombinadas.some(t => t.metadata?.bimestreKey === bimestreAtivo);
     if (!temNoAtual) {
+      const temFinalComNotas = turmasCombinadas.some(
+        t => t.metadata?.bimestreKey === 'FINAL' && t.metadata?.possuiNotasMapaoFinal
+      );
       const bimestresDisponiveis = Array.from(
         new Set(turmasCombinadas.map(t => t.metadata?.bimestreKey).filter(Boolean))
       ) as BimestreConselhoKey[];
-      const ordemPref: BimestreConselhoKey[] = ['FINAL', '4B', '3B', '2B', '1B'];
+      const ordemPref: BimestreConselhoKey[] = temFinalComNotas
+        ? ['FINAL', '4B', '3B', '2B', '1B']
+        : ['4B', '3B', '2B', '1B', 'FINAL'];
       const escolhido = ordemPref.find(k => bimestresDisponiveis.includes(k));
       if (escolhido) setBimestreAtivo(escolhido);
     }
@@ -503,18 +511,28 @@ export default function ConselhoBimestreEspecial() {
         setProgressoUpload(
           `Criando rascunho Final de ${src.metadata.turmaNormalizada} (${i + 1}/${turmasBaseUltimoBimestre.turmas.length})...`
         );
+        const baseSemNotas4B = mesclarAlunosFinalCom4B(
+          src.alunosRaw || [],
+          [],
+          src.metadata?.disciplinas || [],
+          []
+        );
         const metaFinal = {
           ...src.metadata,
           bimestre: 5,
           bimestreKey: 'FINAL' as BimestreConselhoKey,
-          tipoFechamento: `Conselho Final (Base ${src.metadata.bimestreKey})`
+          tipoFechamento: `Conselho Final (Base ${src.metadata.bimestreKey} — Aguardando Mapão Final)`,
+          disciplinas: baseSemNotas4B.disciplinas,
+          base4BConsolidada: true,
+          possuiNotasMapaoFinal: false,
+          totalAlunosComNotaFinal: 0
         };
         const res = await fetch('/api/conselho-especial/salvar-turma', {
           method: 'POST',
           headers: getAuthHeaders(),
           body: JSON.stringify({
             metadata: metaFinal,
-            alunosRaw: src.alunosRaw,
+            alunosRaw: baseSemNotas4B.alunos,
             sincronizarBoletimAlunos: false
           })
         });
@@ -1397,7 +1415,7 @@ export default function ConselhoBimestreEspecial() {
                 <p className="text-sm text-slate-600 leading-relaxed">
                   Selecione ou arraste todos os arquivos do Mapão ("Registro e Controle do Rendimento Escolar") de uma só vez.
                   {bimestreAtivo === 'FINAL'
-                    ? ' No Conselho Final, a pauta separa apenas estudantes com 4+ notas vermelhas ou abaixo de 75% de presença anual para discussão de retenção ou aprovação.'
+                    ? ' No Conselho Final (5º Conceito), a lista de alunos e todas as faltas/frequências vêm automaticamente do 4º Bimestre — apenas a nota final é puxada do último mapão.'
                     : ' No Conselho de Bimestre, a pauta separa apenas estudantes com nota vermelha no bimestre ou estourados em faltas no mapão global (ano todo < 75%).'}
                 </p>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-slate-500">
@@ -1847,10 +1865,22 @@ export default function ConselhoBimestreEspecial() {
                 <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                   <div className="space-y-1">
                     <h3 className="text-base font-bold text-slate-900">
-                      Conselho Final — Discussão de Retenção ou Aprovação e Turma {anoLetivo + 1}
+                      Conselho Final (5º Conceito) — Retenção ou Aprovação e Turma {anoLetivo + 1}
                     </h3>
                     <p className="text-xs text-slate-600">
-                      A discussão de retenção ou aprovação aplica-se exclusivamente a estudantes com 4 ou mais notas vermelhas ou menos de 75% de presença anual no mapão.
+                      Lista de alunos e faltas/frequências vêm do <strong>4º Bimestre</strong>; somente as <strong>notas finais</strong> vêm do último mapão.
+                      {' '}A pauta destaca quem tem 4+ notas vermelhas ou menos de 75% de presença anual.
+                    </p>
+                    <p className="text-[11px] font-medium pt-0.5 text-slate-500">
+                      {turmaAtualObj.doc.metadata.possuiNotasMapaoFinal ? (
+                        <span className="text-emerald-700">
+                          Notas finais carregadas do último mapão ({turmaAtualObj.doc.metadata.totalAlunosComNotaFinal || 0} estudantes com nota final sobre a lista e faltas do 4ºB).
+                        </span>
+                      ) : (
+                        <span className="text-amber-700">
+                          Lista de alunos e faltas já carregadas do 4º Bimestre — envie o Mapão Final (5º Conceito) no botão &quot;Subir Mapões&quot; para preencher as notas finais.
+                        </span>
+                      )}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
