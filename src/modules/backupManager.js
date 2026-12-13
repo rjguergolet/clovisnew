@@ -100,15 +100,54 @@ function limparValoresUndefined(obj) {
   return obj;
 }
 
+const LOCAL_STORAGE_SENSITIVE_OR_CACHE_KEYS = new Set([
+  'clovis_auth_token',
+  'usuarioLogado',
+  'usuario_logado',
+  'usuario_email',
+  'usuario_nome',
+  'usuario_nivel',
+  'userRole',
+  'realUserRole',
+  'simulatedRole',
+  'clovis_simulated_role',
+  'alunos_cache',
+  'ocorrencias_cache',
+  'busca_ativa_cache',
+  'audit_logs_cache',
+  'eventos_cache',
+  'tasks_cache',
+  'rotina_equipe_cache',
+  'tarefas_cache',
+  'mural_recados_cache',
+  'usuarios_cadastrados_cache',
+  'professores_anotacoes_cache',
+  'ultimo_snapshot_backup_alunos'
+]);
+
+const LOCAL_STORAGE_EXCLUDED_PREFIXES = [
+  'smartCache_',
+  'clovis_cache_',
+  'firebase:',
+  'firestore_'
+];
+
+function isSafeLocalStorageConfigKey(key) {
+  if (!key || typeof key !== 'string') return false;
+  if (LOCAL_STORAGE_SENSITIVE_OR_CACHE_KEYS.has(key)) return false;
+  if (LOCAL_STORAGE_EXCLUDED_PREFIXES.some((p) => key.startsWith(p))) return false;
+  return true;
+}
+
 /**
- * Captura absolutamente todas as configurações locais e preferências armazenadas no navegador (localStorage)
+ * Captura apenas preferências e configurações locais seguras (excluindo tokens de sessão e caches voláteis)
  */
 function capturarConfiguracoesLocais() {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') return {};
   const dados = {};
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (!k) continue;
+    if (!isSafeLocalStorageConfigKey(k)) continue;
     const val = localStorage.getItem(k);
     if (val !== null) {
       try {
@@ -384,6 +423,21 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
   let totalDocs = 0;
   let origemExtracao = 'SERVIDOR_COMPLETO_MONGODB';
   let colecoesOmitidasPorPermissao = [];
+  let metadadosServidor = {};
+
+  const isConfigCollection = (colName) =>
+    colName === 'config_escola' || colName === 'configuracoes' || colName === 'configuracoes_locais';
+  const isAuditCollection = (colName) =>
+    colName === 'audit_logs' || colName === 'logs_auditoria';
+  const isNotasCollection = (colName) =>
+    colName === 'fechamento_notas' || colName === 'conselhos_bimestre';
+
+  const deveIncluirColecao = (colName) => {
+    if (isAuditCollection(colName)) return opts.incluirAuditLogs !== false;
+    if (isConfigCollection(colName)) return opts.incluirConfigEscola !== false;
+    if (isNotasCollection(colName)) return opts.incluirNotas !== false && opts.incluirColecoes !== false;
+    return opts.incluirColecoes !== false;
+  };
 
   // 1. Preferência absoluta: varredura dinâmica direta no MongoDB Atlas (db.listCollections())
   let extracaoServidorOk = false;
@@ -398,14 +452,12 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
       if (resp.ok) {
         const payload = await resp.json();
         if (payload && payload.sucesso && payload.colecoes && typeof payload.colecoes === 'object') {
-          colecoesOmitidasPorPermissao = Array.isArray(payload.metadados?.colecoesOmitidasPorPermissao)
-            ? payload.metadados.colecoesOmitidasPorPermissao
+          metadadosServidor = payload.metadados || {};
+          colecoesOmitidasPorPermissao = Array.isArray(metadadosServidor.colecoesOmitidasPorPermissao)
+            ? metadadosServidor.colecoesOmitidasPorPermissao
             : [];
           for (const [colName, docsRaw] of Object.entries(payload.colecoes)) {
-            if ((colName === 'audit_logs' || colName === 'logs_auditoria') && opts.incluirAuditLogs === false) continue;
-            if (colName === 'fechamento_notas' && opts.incluirNotas === false) continue;
-            if ((colName === 'config_escola' || colName === 'configuracoes' || colName === 'configuracoes_locais') && opts.incluirConfigEscola === false) continue;
-
+            if (!deveIncluirColecao(colName)) continue;
             const docsNorm = Array.isArray(docsRaw) ? normalizarDadosParaJSON(docsRaw) : [];
             colecoesData[colName] = docsNorm;
             totalDocs += docsNorm.length;
@@ -422,10 +474,7 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
   if (!extracaoServidorOk) {
     origemExtracao = 'FALLBACK_CLIENTE';
     for (const colName of COLECOES_SISTEMA) {
-      if ((colName === 'audit_logs' || colName === 'logs_auditoria') && opts.incluirAuditLogs === false) continue;
-      if (colName === 'fechamento_notas' && opts.incluirNotas === false) continue;
-      if ((colName === 'config_escola' || colName === 'configuracoes' || colName === 'configuracoes_locais') && opts.incluirConfigEscola === false) continue;
-
+      if (!deveIncluirColecao(colName)) continue;
       try {
         const docs = await obterDocumentosColecao(colName);
         colecoesData[colName] = docs;
@@ -447,15 +496,24 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
     totalDocs,
     origemExtracao,
     colecoesOmitidasPorPermissao,
+    metadadosServidor,
     opcoes: opts
   };
 }
 
 /**
- * 2. Exporta backup completo de todas as coleções do MongoDB Atlas e sistema para um único arquivo JSON,
- * garantindo presença explícita de 100% das coleções reais, configurações e caches locais.
+ * 2. Exporta backup completo lossless de todas as coleções reais do MongoDB Atlas em formato JSON único (sem duplicação),
+ * preservando _backupMeta (_id original, tipo BSON e chaves naturais) para restauração 100% fiel.
  */
 export async function exportarBackupCompleto(opcoesParam = {}) {
+  if (opcoesParam && typeof opcoesParam.preventDefault === 'function') {
+    opcoesParam.preventDefault();
+  }
+  const opcoesLimpas =
+    opcoesParam && typeof opcoesParam === 'object' && typeof opcoesParam.preventDefault !== 'function'
+      ? opcoesParam
+      : {};
+
   if (!validarPermissaoDiretor()) return null;
 
   const btnExportar = typeof document !== 'undefined' ? document.getElementById('btn-exportar-backup-json') : null;
@@ -468,7 +526,7 @@ export async function exportarBackupCompleto(opcoesParam = {}) {
     }
 
     if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-      window.showToast('Iniciando varredura integral direta no MongoDB Atlas (100% das coleções)...', 'info', 4000);
+      window.showToast('Iniciando extração integral lossless do MongoDB Atlas (100% das coleções)...', 'info', 4000);
     }
 
     const {
@@ -478,103 +536,63 @@ export async function exportarBackupCompleto(opcoesParam = {}) {
       totalDocs,
       origemExtracao,
       colecoesOmitidasPorPermissao,
+      metadadosServidor,
       opcoes
-    } = await extrairTodosDadosSistema(opcoesParam);
+    } = await extrairTodosDadosSistema(opcoesLimpas);
 
     const now = new Date();
     const dateStr = now.toISOString().slice(0, 10);
     const usuarioNome = (typeof window !== 'undefined' && (localStorage.getItem('usuario_nome') || localStorage.getItem('usuario_logado'))) || 'DIRETOR';
     const userRole = (typeof window !== 'undefined' && (window.realUserRole || window.currentUserRole || localStorage.getItem('usuario_nivel'))) || 'DIRETOR';
 
-    // Helpers de resolução canônica + apelidos legados para seções de conveniência
-    const pickCol = (...names) => {
-      for (const n of names) {
-        if (Array.isArray(colecoes[n]) && colecoes[n].length > 0) return colecoes[n];
-      }
-      for (const n of names) {
-        if (Array.isArray(colecoes[n])) return colecoes[n];
-      }
-      return [];
-    };
+    const todasOpcoesAtivas =
+      opcoes?.incluirColecoes !== false &&
+      opcoes?.incluirConfigEscola !== false &&
+      opcoes?.incluirNotas !== false &&
+      opcoes?.incluirAuditLogs !== false;
 
-    const agendaEventos = pickCol('agenda_eventos', 'eventos', 'agenda');
-    const tarefasEquipe = pickCol('tarefas_equipe', 'rotina_equipe', 'rotina_pdca', 'tarefas');
-    const horariosGrade = pickCol('clovis_horarios_cache', 'horarios', 'grade_horaria');
-    const muralRecados = pickCol('mural_recados_memoria', 'mural_recados', 'mural');
-    const cadastroProfs = pickCol('clovis_cadastro_professores', 'professores', 'docentes');
-    const periodosAula = pickCol('clovis_periodos_aula', 'periodos', 'periodos_aula');
+    const restauravel100Porcento =
+      origemExtracao === 'SERVIDOR_COMPLETO_MONGODB' &&
+      metadadosServidor?.restauravel100Porcento === true &&
+      todasOpcoesAtivas;
+
+    const resumoColecoes = Object.fromEntries(Object.entries(colecoes).map(([k, v]) => [k, v.length]));
+    const colecoesVazias = Object.entries(colecoes).filter(([, v]) => v.length === 0).map(([k]) => k);
 
     const backupData = {
       metadados: {
         sistema: 'Escola E.E. Clóvis de Lucca',
-        versao: '21.0',
-        tipoBackup: 'COMPLETO_INTEGRAL_MONGODB',
+        versao: '22.0',
+        formatoBackup: metadadosServidor?.formatoBackup || 'LOSSLESS_V22',
+        tipoBackup: 'COMPLETO_INTEGRAL_MONGODB_LOSSLESS',
         origemExtracao,
-        cobertura: '100% (Todas as Coleções Reais do MongoDB Atlas + Configurações + Caches Locais)',
+        restauravel100Porcento,
+        usuariosIncluiCredenciais: Boolean(metadadosServidor?.usuariosIncluiCredenciais),
+        cobertura: restauravel100Porcento
+          ? '100% Integral Lossless (Todas as coleções reais do MongoDB com IDs/tipos BSON originais + Configurações + Preferências locais)'
+          : 'Parcial (verifique filtros marcados ou perfil DIRETOR para cópia 100% integral)',
         exportadoEm: now.toISOString(),
         exportadoPor: usuarioNome,
         role: userRole,
         totalColecoes: Object.keys(colecoes).length,
         totalDocumentos: totalDocs,
         colecoesOmitidasPorPermissao,
-        totalEventosAgenda: agendaEventos.length,
-        totalTarefas: tarefasEquipe.length,
-        totalAlunos: (colecoes.alunos || []).length,
-        totalOcorrencias: (colecoes.ocorrencias || []).length,
-        totalBuscaAtiva: (colecoes.busca_ativa || []).length,
-        totalConselhosBimestre: (colecoes.conselhos_bimestre || []).length,
-        totalAtasEscolares: (colecoes.atas_escolares || []).length,
-        totalFrequenciaDiaria: (colecoes.frequencia_diaria || []).length,
-        resumoColecoes: Object.fromEntries(Object.entries(colecoes).map(([k, v]) => [k, v.length]))
+        colecoesVazias,
+        integridadeSha256: metadadosServidor?.integridadeSha256 || null,
+        resumoColecoes
       },
-      // Configuração completa do sistema (institucional, parâmetros pedagógicos, regras de frequência)
+      // Configuração estrutural e parâmetros institucionais
       configuracao,
-      // 100% das coleções reais do MongoDB Atlas
+      // 100% das coleções reais do MongoDB Atlas (fonte única sem duplicação)
       colecoes,
-      // Todas as configurações, chaves e caches do navegador (localStorage)
-      configuracoes_locais,
-      // Seções diretas dedicadas para auditoria, inspeção e compatibilidade com restauração legada
-      agenda: agendaEventos,
-      agenda_eventos: agendaEventos,
-      tarefas: tarefasEquipe,
-      tarefas_equipe: tarefasEquipe,
-      rotina_pdca: pickCol('rotina_pdca', 'tarefas_equipe', 'rotina_equipe'),
-      alunos: colecoes.alunos || [],
-      ocorrencias: colecoes.ocorrencias || [],
-      busca_ativa: colecoes.busca_ativa || [],
-      professores_anotacoes: colecoes.professores_anotacoes || [],
-      professores: cadastroProfs,
-      clovis_cadastro_professores: cadastroProfs,
-      clovis_periodos_aula: periodosAula,
-      projetos_pei: colecoes.projetos_pei || [],
-      horarios: horariosGrade,
-      clovis_horarios_cache: horariosGrade,
-      substituicoes_diarias: colecoes.substituicoes_diarias || [],
-      substituicoes_pei: colecoes.substituicoes_pei || [],
-      mural_recados: muralRecados,
-      mural_recados_memoria: muralRecados,
-      configuracoes: colecoes.configuracoes || [],
-      configuracoes_locais_db: colecoes.configuracoes_locais || [],
-      config_escola: colecoes.config_escola || [],
-      usuarios: colecoes.usuarios || [],
-      audit_logs: colecoes.audit_logs || [],
-      logs_auditoria: colecoes.logs_auditoria || [],
-      conselhos_bimestre: colecoes.conselhos_bimestre || [],
-      atas_escolares: colecoes.atas_escolares || [],
-      frequencia_diaria: colecoes.frequencia_diaria || [],
-      notificacoes_tutor: colecoes.notificacoes_tutor || [],
-      auditoria_frequencia: colecoes.auditoria_frequencia || [],
-      boletins_frequencia: colecoes.boletins_frequencia || [],
-      sistema_meta: colecoes.sistema_meta || [],
-      modelos: colecoes.modelos || [],
-      fechamento_notas: colecoes.fechamento_notas || [],
-      avisos: colecoes.avisos || [],
-      historico_atrasos: colecoes.historico_atrasos || []
+      // Preferências locais seguras do navegador (sem tokens de autenticação nem caches voláteis)
+      configuracoes_locais
     };
 
     // Download automático do arquivo JSON (com ou sem indentação conforme configuração)
     const jsonString = opcoes?.indentarJSON !== false ? JSON.stringify(backupData, null, 2) : JSON.stringify(backupData);
-    const fileName = `backup_clovis_completo_configurado_${dateStr}.json`;
+    const tamanhoMb = (new Blob([jsonString]).size / (1024 * 1024)).toFixed(2);
+    const fileName = `backup_clovis_integral_${dateStr}.json`;
     const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -587,14 +605,15 @@ export async function exportarBackupCompleto(opcoesParam = {}) {
 
     // Salvar snapshot de presença dos estudantes para comparativo de evolução na Busca Ativa
     try {
-      if (typeof window !== 'undefined' && typeof localStorage !== 'undefined' && backupData.alunos && backupData.alunos.length > 0) {
+      const alunosExportados = Array.isArray(colecoes.alunos) ? colecoes.alunos : [];
+      if (typeof window !== 'undefined' && typeof localStorage !== 'undefined' && alunosExportados.length > 0) {
         const snapshot = {
           data: now.toISOString(),
           dataFormatada: now.toLocaleDateString('pt-BR'),
           nome: `Backup ${dateStr}`,
           fileName,
-          totalAlunos: backupData.alunos.length,
-          alunosMap: backupData.alunos.map(a => ({
+          totalAlunos: alunosExportados.length,
+          alunosMap: alunosExportados.map(a => ({
             ra: String(a.ra || '').trim(),
             nome: a.nome,
             turma: a.turma,
@@ -611,25 +630,32 @@ export async function exportarBackupCompleto(opcoesParam = {}) {
     await registrarLogAuditoria({
       modulo: 'Backup e Restauração',
       acao: 'EXPORTAR_BACKUP_JSON',
-      descricao: `Exportado backup completo JSON do sistema com configurações (${totalDocs} documentos em ${Object.keys(colecoes).length} coleções, agenda e configurações).`,
-      detalhes: { fileName, totalDocs, colecoesResumo: backupData.metadados.resumoColecoes }
+      descricao: `Exportado backup integral JSON v22 (${totalDocs} documentos em ${Object.keys(colecoes).length} coleções, ${tamanhoMb} MB, restaurável 100%: ${restauravel100Porcento ? 'SIM' : 'PARCIAL'}).`,
+      detalhes: { fileName, totalDocs, tamanhoMb, restauravel100Porcento, colecoesResumo: resumoColecoes }
     });
 
     if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-      window.showToast(`Backup completo exportado com sucesso! Arquivo "${fileName}" (${totalDocs} registros + configurações completas).`, 'success', 7000);
+      const avisoParcial = !restauravel100Porcento
+        ? ' Atenção: para backup 100% integral (com senhas de usuários e conselhos), exporte como DIRETOR com todas as opções marcadas.'
+        : '';
+      window.showToast(
+        `Backup JSON exportado com sucesso! "${fileName}" (${totalDocs} documentos em ${Object.keys(colecoes).length} coleções • ${tamanhoMb} MB).${avisoParcial}`,
+        restauravel100Porcento ? 'success' : 'warning',
+        8000
+      );
     }
 
     return backupData;
   } catch (err) {
     console.error('[BackupManager] Erro ao exportar backup completo JSON:', err);
     if (typeof window !== 'undefined' && typeof window.showErrorToast === 'function') {
-      window.showErrorToast('Erro ao extrair dados do Firestore para backup JSON!', err);
+      window.showErrorToast('Erro ao extrair dados do MongoDB para backup JSON!', err);
     }
     throw err;
   } finally {
     if (btnExportar) {
       btnExportar.disabled = false;
-      btnExportar.innerHTML = textoOriginal || `<i class="fa-solid fa-box text-xs text-emerald-200"></i><span>📦 Baixar Backup Completo do Banco (JSON)</span>`;
+      btnExportar.innerHTML = textoOriginal || `<i class="fa-solid fa-box text-xs text-emerald-200"></i><span>📦 Baixar Backup Completo (JSON)</span>`;
     }
   }
 }
@@ -1096,243 +1122,266 @@ export async function exportarBaseAlunosCSV(e) {
 }
 
 /**
- * 5. Restaura e mescla o backup global JSON no Firestore e sincroniza caches e localStorage
+ * Analisa e normaliza um arquivo JSON de backup (v22 lossless ou formatos legados v20/v21/array)
+ * sem gravar nada no banco nem no localStorage.
  */
-export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
-  if (!validarPermissaoDiretor()) return null;
+export function analisarBackupJSON(conteudoJSON) {
+  let parsedObj;
+  if (typeof conteudoJSON === 'string') {
+    parsedObj = JSON.parse(conteudoJSON);
+  } else if (typeof conteudoJSON === 'object' && conteudoJSON !== null) {
+    parsedObj = conteudoJSON;
+  } else {
+    throw new Error('Formato de arquivo inválido. Deve ser um JSON válido.');
+  }
+
+  if (parsedObj.data && typeof parsedObj.data === 'object' && !Array.isArray(parsedObj.data)) {
+    parsedObj = parsedObj.data;
+  } else if (parsedObj.backup && typeof parsedObj.backup === 'object' && !Array.isArray(parsedObj.backup)) {
+    parsedObj = parsedObj.backup;
+  }
+
+  let colecoesBrutas = {};
+  if (parsedObj.colecoes && typeof parsedObj.colecoes === 'object' && !Array.isArray(parsedObj.colecoes)) {
+    colecoesBrutas = { ...parsedObj.colecoes };
+  } else if (Array.isArray(parsedObj)) {
+    colecoesBrutas = { alunos: parsedObj };
+  } else {
+    Object.keys(parsedObj).forEach((k) => {
+      if (Array.isArray(parsedObj[k]) && k !== 'metadados' && k !== 'configuracoes_locais') {
+        colecoesBrutas[k] = parsedObj[k];
+      }
+    });
+  }
+
+  // Compatibilidade legada para chaves diretas quando não vieram dentro de colecoes
+  const fallbackKeys = [
+    ['agenda_eventos', 'agenda_eventos'],
+    ['tarefas_equipe', 'tarefas_equipe'],
+    ['alunos', 'alunos'],
+    ['professores_anotacoes', 'professores_anotacoes'],
+    ['usuarios', 'usuarios']
+  ];
+  for (const [colKey, topKey] of fallbackKeys) {
+    if ((!colecoesBrutas[colKey] || colecoesBrutas[colKey].length === 0) && Array.isArray(parsedObj[topKey]) && parsedObj[topKey].length > 0) {
+      colecoesBrutas[colKey] = parsedObj[topKey];
+    }
+  }
+
+  // Deduplicar apelidos para o nome canônico real do MongoDB, preservando também coleções vazias declaradas no v22
+  const colecoesMap = {};
+  Object.entries(colecoesBrutas).forEach(([rawCol, list]) => {
+    if (!Array.isArray(list)) return;
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(rawCol) || rawCol.startsWith('system.')) return;
+    const canonicalCol = resolveClientCollectionName(rawCol);
+    if (!colecoesMap[canonicalCol] || list.length > colecoesMap[canonicalCol].length) {
+      colecoesMap[canonicalCol] = list;
+    }
+  });
+
+  let totalDocs = 0;
+  const resumoPorColecao = [];
+  Object.entries(colecoesMap)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .forEach(([col, list]) => {
+      totalDocs += list.length;
+      resumoPorColecao.push({ colecao: col, quantidade: list.length });
+    });
+
+  return {
+    parsedObj,
+    colecoesMap,
+    resumoPorColecao,
+    totalColecoes: Object.keys(colecoesMap).length,
+    totalColecoesComDados: resumoPorColecao.filter((r) => r.quantidade > 0).length,
+    totalDocs,
+    metadados: parsedObj.metadados || {},
+    configuracoesLocais:
+      parsedObj.configuracoes_locais && typeof parsedObj.configuracoes_locais === 'object'
+        ? parsedObj.configuracoes_locais
+        : {},
+    preferenciasBackup: parsedObj.configuracao?.preferencias_backup || null
+  };
+}
+
+/**
+ * Divide uma lista de documentos em lotes respeitando limite seguro de bytes (3.5 MB) e máximo de 500 docs por requisição
+ */
+function particionarDocumentosPorBytes(docs, maxBytes = 3_500_000, maxDocs = 500) {
+  if (!Array.isArray(docs) || docs.length === 0) return [[]];
+  const chunks = [];
+  let atual = [];
+  let bytesAtual = 0;
+
+  for (const docItem of docs) {
+    let estBytes = 512;
+    try {
+      estBytes = JSON.stringify(docItem).length * 1.15;
+    } catch (_) {}
+
+    if (atual.length > 0 && (atual.length >= maxDocs || bytesAtual + estBytes > maxBytes)) {
+      chunks.push(atual);
+      atual = [];
+      bytesAtual = 0;
+    }
+    atual.push(docItem);
+    bytesAtual += estBytes;
+  }
+
+  if (atual.length > 0) chunks.push(atual);
+  return chunks;
+}
+
+/**
+ * 5. Restaura o backup global JSON diretamente via servidor (bulkWrite lossless, somente DIRETOR)
+ *    Suporta modo 'mesclar' (padrão seguro) e 'substituir' (espelho 100% idêntico ao backup).
+ */
+export async function restaurarBackupCompleto(conteudoJSON, onProgress, opcoesRestore = {}) {
+  if (typeof window !== 'undefined' && typeof window.obterRoleAtual === 'function') {
+    window.obterRoleAtual();
+  }
+  const realRole = typeof window !== 'undefined' ? String(window.realUserRole || '').toUpperCase().trim() : '';
+  if (realRole !== 'DIRETOR') {
+    const msg = 'Acesso negado: apenas o perfil real de DIRETOR pode restaurar backups no banco de dados.';
+    window.showToast?.(msg, 'error', 5000);
+    return { sucesso: false, erro: msg };
+  }
 
   try {
-    let parsedObj;
-    if (typeof conteudoJSON === 'string') {
-      parsedObj = JSON.parse(conteudoJSON);
-    } else if (typeof conteudoJSON === 'object' && conteudoJSON !== null) {
-      parsedObj = conteudoJSON;
-    } else {
-      throw new Error('Formato de arquivo inválido. Deve ser um JSON válido.');
+    const analise =
+      conteudoJSON && conteudoJSON.colecoesMap && conteudoJSON.resumoPorColecao
+        ? conteudoJSON
+        : analisarBackupJSON(conteudoJSON);
+
+    const { colecoesMap, totalDocs, configuracoesLocais, preferenciasBackup } = analise;
+    const modo = opcoesRestore?.modo === 'substituir' ? 'substituir' : 'mesclar';
+    const confirmacao = String(opcoesRestore?.confirmacao || '').trim().toUpperCase();
+
+    if (modo === 'substituir' && confirmacao !== 'RESTAURAR') {
+      throw new Error('Digite exatamente RESTAURAR para confirmar a substituição integral das coleções.');
     }
 
-    let colecoesMap = {};
-
-    if (parsedObj.data && typeof parsedObj.data === 'object' && !Array.isArray(parsedObj.data)) {
-      parsedObj = parsedObj.data;
-    } else if (parsedObj.backup && typeof parsedObj.backup === 'object' && !Array.isArray(parsedObj.backup)) {
-      parsedObj = parsedObj.backup;
-    }
-
-    if (parsedObj.colecoes && typeof parsedObj.colecoes === 'object') {
-      colecoesMap = { ...parsedObj.colecoes };
-    } else if (Array.isArray(parsedObj)) {
-      // Formato legado: array direto de alunos
-      colecoesMap = { alunos: parsedObj };
-    } else {
-      // Objeto onde as chaves podem ser diretamente coleções (ex: { alunos: [...], ocorrencias: [...] })
-      Object.keys(parsedObj).forEach(k => {
-        if (Array.isArray(parsedObj[k]) && k !== 'metadados' && k !== 'configuracoes_locais') {
-          colecoesMap[k] = parsedObj[k];
-        }
-      });
-    }
-
-    // Mapear arrays explícitos diretos para suas coleções
-    if ((!colecoesMap.eventos || colecoesMap.eventos.length === 0) && Array.isArray(parsedObj.agenda_eventos)) {
-      colecoesMap.eventos = parsedObj.agenda_eventos;
-    }
-    if ((!colecoesMap.rotina_equipe || colecoesMap.rotina_equipe.length === 0) && Array.isArray(parsedObj.tarefas_equipe)) {
-      colecoesMap.rotina_equipe = parsedObj.tarefas_equipe;
-    }
-    if ((!colecoesMap.alunos || colecoesMap.alunos.length === 0) && Array.isArray(parsedObj.alunos)) {
-      colecoesMap.alunos = parsedObj.alunos;
-    }
-    if ((!colecoesMap.professores_anotacoes || colecoesMap.professores_anotacoes.length === 0) && Array.isArray(parsedObj.professores_anotacoes)) {
-      colecoesMap.professores_anotacoes = parsedObj.professores_anotacoes;
-    }
-    if ((!colecoesMap.usuarios || colecoesMap.usuarios.length === 0) && Array.isArray(parsedObj.usuarios)) {
-      colecoesMap.usuarios = parsedObj.usuarios;
-    }
-
-    // Se houver configurações locais no backup, restaurar no localStorage e no Firestore
-    if (parsedObj.configuracoes_locais && typeof parsedObj.configuracoes_locais === 'object') {
-      try {
-        const cfgs = parsedObj.configuracoes_locais;
-        if (typeof localStorage !== 'undefined') {
-          Object.keys(cfgs).forEach(k => {
-            const val = typeof cfgs[k] === 'object' ? JSON.stringify(cfgs[k]) : String(cfgs[k]);
-            localStorage.setItem(k, val);
-          });
-        }
-        // Sincronizar configurações essenciais no Firestore em config_escola
-        const chavesParaFirestore = [
-          'clovis_periodos_aula',
-          'clovis_cadastro_professores',
-          'clovis_cadastros_base',
-          'clovis_capacidades_pei_cache',
-          'clovis_indisponibilidade_professores',
-          'clovis_indisponibilidade_v2',
-          'clovis_saldo_professores_import',
-          'clovis_projetos_cache'
-        ];
-        for (const chave of chavesParaFirestore) {
-          if (cfgs[chave]) {
-            try {
-              const docId = chave.replace('clovis_', '');
-              await setDoc(doc(db, "config_escola", docId), {
-                dados: cfgs[chave],
-                atualizadoEm: new Date().toISOString()
-              }, { merge: true });
-            } catch (eCfg) {}
-          }
-        }
-        // Restaurar nó raiz configuracao se presente
-        if (parsedObj.configuracao && typeof parsedObj.configuracao === 'object') {
-          try {
-            await setDoc(doc(db, "config_escola", "parametros_sistema"), {
-              ...parsedObj.configuracao,
-              restauradoEm: new Date().toISOString()
-            }, { merge: true });
-            if (parsedObj.configuracao.preferencias_backup && typeof localStorage !== 'undefined') {
-              localStorage.setItem('clovis_backup_configuracoes', JSON.stringify(parsedObj.configuracao.preferencias_backup));
-            }
-          } catch (eParam) {}
-        }
-      } catch (eCfgGeral) {
-        console.warn("[BackupManager] Aviso ao restaurar configuracoes_locais:", eCfgGeral);
-      }
-    }
-
-    // Desduplica coleções que apontam para o mesmo nome canônico no MongoDB (evita escrita dupla de apelidos)
-    const colecoesCanonicasMap = {};
-    Object.entries(colecoesMap).forEach(([rawCol, list]) => {
-      if (!Array.isArray(list) || list.length === 0) return;
-      const canonicalCol = resolveClientCollectionName(rawCol);
-      if (!colecoesCanonicasMap[canonicalCol] || list.length > colecoesCanonicasMap[canonicalCol].length) {
-        colecoesCanonicasMap[canonicalCol] = list;
-      }
-    });
-    colecoesMap = colecoesCanonicasMap;
-
-    let totalDocsCalculado = 0;
-    Object.keys(colecoesMap).forEach(colName => {
-      if (Array.isArray(colecoesMap[colName])) {
-        totalDocsCalculado += colecoesMap[colName].length;
-      }
+    const listaColecoes = Object.keys(colecoesMap).filter((c) => {
+      const list = colecoesMap[c];
+      return Array.isArray(list) && (modo === 'substituir' ? true : list.length > 0);
     });
 
-    if (totalDocsCalculado === 0) {
-      if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-        window.showToast('Nenhum registro encontrado no arquivo de backup para restaurar.', 'warning');
-      }
+    if (listaColecoes.length === 0 || (modo === 'mesclar' && totalDocs === 0)) {
+      window.showToast?.('Nenhum registro encontrado no arquivo de backup para restaurar.', 'warning');
       return { sucesso: false, totalDocs: 0 };
     }
 
-    const listaColecoesDetectadas = Object.keys(colecoesMap).filter(c => Array.isArray(colecoesMap[c]) && colecoesMap[c].length > 0);
+    const authToken = typeof localStorage !== 'undefined' ? localStorage.getItem('clovis_auth_token') || '' : '';
+    let totalProcessados = 0;
+    let totalUpserted = 0;
+    let totalModified = 0;
+    let totalErros = 0;
+    const colecoesRestauradas = [];
+    const colecoesComErro = [];
 
-    const confirmou = window.confirm(
-      `ATENÇÃO - RESTAURAÇÃO INTEGRAL DO SISTEMA:\n\n` +
-      `Serão restaurados e sincronizados ${totalDocsCalculado} documentos distribuídos em ${listaColecoesDetectadas.length} coleções:\n` +
-      `[${listaColecoesDetectadas.join(', ')}]\n\n` +
-      `• Todos os registros serão gravados utilizando suas chaves oficiais (Alunos por RA, Conselhos por Turma/Bimestre, Eventos por ID, etc.).\n` +
-      `• Agenda, tarefas, notas bimestrais e configurações serão preservadas e mescladas com segurança.\n\n` +
-      `Deseja prosseguir com a restauração completa?`
-    );
+    for (const colName of listaColecoes) {
+      const docsDaColecao = colecoesMap[colName] || [];
+      const chunks = particionarDocumentosPorBytes(docsDaColecao, 3_500_000, 500);
 
-    if (!confirmou) {
-      if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-        window.showToast('Operação de restauração cancelada pelo usuário.', 'info');
-      }
-      return { sucesso: false, cancelado: true };
-    }
+      for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+        const lote = chunks[chunkIdx];
+        const resp = await fetch('/api/admin/restaurar-backup-colecao', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+          },
+          body: JSON.stringify({
+            colecao: colName,
+            documentos: lote,
+            modo,
+            chunkIndex: chunkIdx,
+            ...(modo === 'substituir' ? { confirmacao: 'RESTAURAR' } : {})
+          })
+        });
 
-    const BATCH_LIMIT = 400; // Limite seguro de gravação em lote
-    let totalRestaurados = 0;
-    let colecoesRestauradasCount = 0;
-
-    for (const colName of listaColecoesDetectadas) {
-      const docsDaColecao = colecoesMap[colName];
-      if (!Array.isArray(docsDaColecao) || docsDaColecao.length === 0) continue;
-
-      colecoesRestauradasCount++;
-
-      // Atualizar caches em memória imediatamente
-      if (typeof window !== 'undefined') {
-        if (colName === 'alunos') window.allStudentsData = docsDaColecao.filter(a => !a?._isResumo);
-        if (colName === 'agenda_eventos' || colName === 'eventos' || colName === 'agenda') window.eventosCache = docsDaColecao;
-        if (colName === 'tarefas_equipe' || colName === 'rotina_equipe' || colName === 'tarefas') window.tasksCache = docsDaColecao;
-        if (colName === 'professores_anotacoes') window.professoresAnotacoesCache = docsDaColecao;
-        if (colName === 'mural_recados_memoria' || colName === 'mural_recados') window.muralRecadosCache = docsDaColecao;
-        if (colName === 'audit_logs') window.allAuditLogsCache = docsDaColecao;
-        if (colName === 'ocorrencias') window.ocorrenciasCache = docsDaColecao;
-        if (colName === 'clovis_horarios_cache' || colName === 'horarios') window.gradeCache = docsDaColecao;
-        if (colName === 'projetos_pei') window.projetosCache = docsDaColecao;
-        if (colName === 'substituicoes_diarias' || colName === 'substituicoes_pei') window.substituicoesCache = docsDaColecao;
-      }
-
-      // Dividir em lotes de gravação
-      for (let i = 0; i < docsDaColecao.length; i += BATCH_LIMIT) {
-        const lote = docsDaColecao.slice(i, i + BATCH_LIMIT);
-        const batch = writeBatch(db);
-
-        const resolverChaveDocumento = (item) => {
-          if (colName === 'alunos') {
-            return String(item.ra || item.id || item.docId || '').replace(/\D/g, '').substring(0, 12);
-          }
-          if (colName === 'conselhos_bimestre') {
-            return String(item.id || item.chaveTurmaBimestre || item.docId || '');
-          }
-          return String(item.id || item.docId || item.codigo || item.email || item.ra || '');
-        };
-
-        for (const item of lote) {
-          if (!item || typeof item !== 'object') continue;
-          if (colName === 'alunos' && item._isResumo === true) continue;
-
-          let docId = resolverChaveDocumento(item);
-          if (!docId) {
-            docId = `migrado_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-          }
-
-          const dadosParaGravar = limparValoresUndefined({ ...item });
-          delete dadosParaGravar.id;
-          delete dadosParaGravar._id;
-          delete dadosParaGravar._isResumo;
-
-          const docRef = doc(db, colName, docId);
-          batch.set(docRef, dadosParaGravar, { merge: true });
+        const resJson = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(resJson?.error || `Falha HTTP ${resp.status} ao restaurar coleção "${colName}" (lote ${chunkIdx + 1}/${chunks.length}).`);
         }
 
-        try {
-          await batch.commit();
-          totalRestaurados += lote.length;
-        } catch (errBatch) {
-          console.warn(`[BackupManager] Erro no writeBatch da coleção ${colName}:`, errBatch);
-          // Fallback doc por doc
-          for (const item of lote) {
-            try {
-              if (!item || typeof item !== 'object') continue;
-              if (colName === 'alunos' && item._isResumo === true) continue;
-              const docId = resolverChaveDocumento(item) || `doc_${Date.now()}`;
-              const dados = limparValoresUndefined({ ...item });
-              delete dados.id;
-              delete dados._id;
-              delete dados._isResumo;
-              await setDoc(doc(db, colName, docId), dados, { merge: true });
-              totalRestaurados++;
-            } catch (eDoc) {}
-          }
+        totalProcessados += Number(resJson.processados) || 0;
+        totalUpserted += Number(resJson.upserted) || 0;
+        totalModified += Number(resJson.modified) || 0;
+        if (Number(resJson.erros) > 0) {
+          totalErros += Number(resJson.erros);
+          if (!colecoesComErro.includes(colName)) colecoesComErro.push(colName);
         }
 
         if (typeof onProgress === 'function') {
-          const percentual = Math.round((totalRestaurados / totalDocsCalculado) * 100);
+          const percentual = totalDocs > 0 ? Math.min(99, Math.round((totalProcessados / totalDocs) * 100)) : 100;
           onProgress({
-            restaurados: totalRestaurados,
-            total: totalDocsCalculado,
+            restaurados: totalProcessados,
+            total: totalDocs,
             percentual,
             colecaoAtual: colName
           });
         }
       }
+
+      colecoesRestauradas.push(colName);
     }
 
-    // Atualização e recarregamento dos componentes do sistema
+    // Finaliza no servidor: invalida caches em RAM, dispara SSE para todos os usuários e registra auditoria
+    const finResp = await fetch('/api/admin/restaurar-backup-finalizar', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+      },
+      body: JSON.stringify({
+        colecoes: colecoesRestauradas,
+        modo,
+        totalDocumentos: totalProcessados,
+        totalErros
+      })
+    });
+    if (!finResp.ok) {
+      console.warn('[BackupManager] Aviso na finalização pós-restauração:', finResp.status);
+    }
+
+    // Restaura SOMENTE preferências locais seguras (NUNCA sobrescreve clovis_auth_token ou sessão ativa!)
+    try {
+      if (typeof localStorage !== 'undefined') {
+        // Limpa caches voláteis antigos para forçar leitura fresca do banco recém-restaurado
+        ['alunos_cache', 'ocorrencias_cache', 'busca_ativa_cache', 'mural_recados_cache', 'audit_logs_cache'].forEach((k) => {
+          try {
+            localStorage.removeItem(k);
+          } catch (_) {}
+        });
+
+        Object.entries(configuracoesLocais || {}).forEach(([k, val]) => {
+          if (!isSafeLocalStorageConfigKey(k)) return;
+          try {
+            localStorage.setItem(k, typeof val === 'object' ? JSON.stringify(val) : String(val));
+          } catch (_) {}
+        });
+
+        if (preferenciasBackup && typeof preferenciasBackup === 'object') {
+          try {
+            localStorage.setItem('clovis_backup_configuracoes', JSON.stringify(preferenciasBackup));
+          } catch (_) {}
+        }
+      }
+    } catch (eCfg) {
+      console.warn('[BackupManager] Aviso ao restaurar preferências locais seguras:', eCfg);
+    }
+
+    if (typeof onProgress === 'function') {
+      onProgress({
+        restaurados: totalProcessados,
+        total: totalDocs,
+        percentual: 100,
+        colecaoAtual: 'Sincronizando interface...'
+      });
+    }
+
+    // Recarregamento limpo de todos os módulos ativos na interface
     if (typeof window !== 'undefined') {
       const recarregadores = [
         window.carregarAlunosDoFirestore,
@@ -1355,7 +1404,7 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
           try {
             await fn();
           } catch (eFn) {
-            console.warn("[BackupManager] Aviso ao recarregar módulo pós-restauração:", eFn);
+            console.warn('[BackupManager] Aviso ao recarregar módulo pós-restauração:', eFn);
           }
         }
       }
@@ -1363,32 +1412,127 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress) {
       window.dispatchEvent(new CustomEvent('agendaeventosupdated'));
       window.dispatchEvent(new CustomEvent('tarefasupdated'));
       window.dispatchEvent(new CustomEvent('studentsdataupdated'));
+      window.dispatchEvent(new CustomEvent('student-data-updated'));
       window.dispatchEvent(new CustomEvent('taborrolechange'));
     }
 
-    // Registrar na Trilha de Auditoria
-    await registrarLogAuditoria({
-      modulo: 'Backup e Restauração',
-      acao: 'RESTAURAR_BACKUP_GLOBAL',
-      descricao: `Restauração global concluída com sucesso: ${totalRestaurados} documentos sincronizados em ${colecoesRestauradasCount} coleções.`,
-      detalhes: { 
-        totalRestaurados, 
-        colecoesRestauradasCount, 
-        colecoes: listaColecoesDetectadas 
-      }
-    });
-
     if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-      window.showToast(`Restauração concluída com sucesso! ${totalRestaurados} registros foram sincronizados em ${colecoesRestauradasCount} coleções sem nenhuma perda!`, 'success', 8000);
+      const modoLabel = modo === 'substituir' ? 'Substituição Integral' : 'Mesclagem';
+      const resumoErro = totalErros > 0 ? ` (${totalErros} erro(s) em: ${colecoesComErro.join(', ')})` : ' — 0 erros!';
+      window.showToast(
+        `Restauração (${modoLabel}) concluída! ${totalProcessados} documentos restaurados em ${colecoesRestauradas.length} coleções${resumoErro}`,
+        totalErros > 0 ? 'warning' : 'success',
+        9000
+      );
     }
 
-    return { sucesso: true, totalDocs: totalRestaurados, totalColecoes: colecoesRestauradasCount };
+    return {
+      sucesso: totalErros === 0,
+      totalDocs: totalProcessados,
+      totalColecoes: colecoesRestauradas.length,
+      upserted: totalUpserted,
+      modified: totalModified,
+      totalErros,
+      colecoesComErro
+    };
   } catch (err) {
     console.error('[BackupManager] Erro ao restaurar backup:', err);
     if (typeof window !== 'undefined' && typeof window.showErrorToast === 'function') {
-      window.showErrorToast('Erro ao processar e restaurar backup JSON no Firestore!', err);
+      window.showErrorToast('Erro ao restaurar backup JSON no banco de dados!', err);
     }
     throw err;
+  }
+}
+
+// Estado temporário do modal de confirmação de restauração
+let _pendingRestoreAnalise = null;
+let _pendingRestoreFileName = '';
+
+function fecharModalRestaurarBackup() {
+  const modal = typeof document !== 'undefined' ? document.getElementById('modal-restaurar-backup-json') : null;
+  if (modal) modal.classList.add('hidden');
+  _pendingRestoreAnalise = null;
+  _pendingRestoreFileName = '';
+}
+
+function atualizarModoModalRestaurarBackup() {
+  if (typeof document === 'undefined') return;
+  const radioSubstituir = document.getElementById('radio-restore-substituir');
+  const boxConfirm = document.getElementById('restore-substituir-confirm-box');
+  const inputConfirm = document.getElementById('input-confirmacao-restaurar-backup');
+  const isSubstituir = Boolean(radioSubstituir && radioSubstituir.checked);
+  if (boxConfirm) {
+    boxConfirm.classList.toggle('hidden', !isSubstituir);
+  }
+  if (isSubstituir && inputConfirm) {
+    inputConfirm.focus();
+  }
+}
+
+async function confirmarExecucaoRestaurarBackup(e) {
+  if (e) e.preventDefault();
+  if (!_pendingRestoreAnalise) return;
+
+  const radioSubstituir = document.getElementById('radio-restore-substituir');
+  const inputConfirm = document.getElementById('input-confirmacao-restaurar-backup');
+  const btnExec = document.getElementById('btn-confirmar-restaurar-backup');
+  const btnRestaurarCard = document.getElementById('btn-restaurar-backup-json');
+  const statusProgress = document.getElementById('backup-import-status');
+  const modalProgressBox = document.getElementById('restore-modal-progress');
+  const modalProgressText = document.getElementById('restore-modal-progress-text');
+  const modalProgressBar = document.getElementById('restore-modal-progress-bar');
+
+  const modo = radioSubstituir && radioSubstituir.checked ? 'substituir' : 'mesclar';
+  const confirmacao = String(inputConfirm?.value || '').trim().toUpperCase();
+
+  if (modo === 'substituir' && confirmacao !== 'RESTAURAR') {
+    window.showToast?.('Digite exatamente RESTAURAR para confirmar o modo de substituição integral.', 'warning', 4500);
+    if (inputConfirm) inputConfirm.focus();
+    return;
+  }
+
+  const analiseParaExecutar = _pendingRestoreAnalise;
+
+  try {
+    if (btnExec) {
+      btnExec.disabled = true;
+      btnExec.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>Restaurando...</span>`;
+    }
+    if (btnRestaurarCard) {
+      btnRestaurarCard.disabled = true;
+      btnRestaurarCard.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>Restaurando...</span>`;
+    }
+    if (modalProgressBox) modalProgressBox.classList.remove('hidden');
+    if (statusProgress) {
+      statusProgress.classList.remove('hidden');
+      statusProgress.textContent = 'Iniciando restauração lossless no servidor...';
+    }
+
+    await restaurarBackupCompleto(
+      analiseParaExecutar,
+      (prog) => {
+        const texto = `Restaurando (${prog.percentual}%): ${prog.restaurados} de ${prog.total} documentos [${prog.colecaoAtual}]`;
+        if (modalProgressText) modalProgressText.textContent = texto;
+        if (modalProgressBar) modalProgressBar.style.width = `${prog.percentual}%`;
+        if (statusProgress) statusProgress.textContent = texto;
+      },
+      { modo, confirmacao }
+    );
+
+    fecharModalRestaurarBackup();
+  } catch (err) {
+    console.error('[BackupManager] Erro global na restauração:', err);
+  } finally {
+    if (btnExec) {
+      btnExec.disabled = false;
+      btnExec.innerHTML = `<i class="fa-solid fa-rotate-left text-xs"></i><span>Iniciar Restauração</span>`;
+    }
+    if (btnRestaurarCard) {
+      btnRestaurarCard.disabled = false;
+      btnRestaurarCard.innerHTML = `<i class="fa-solid fa-fire-flame-curved text-xs text-rose-300"></i><span>🔥 Restaurar e Mesclar Banco de Dados (Upload JSON)</span>`;
+    }
+    if (modalProgressBox) modalProgressBox.classList.add('hidden');
+    if (statusProgress) statusProgress.classList.add('hidden');
   }
 }
 
@@ -1399,45 +1543,98 @@ if (typeof window !== 'undefined') {
   window.exportarBackupCompletoCSV = exportarBackupCompletoCSV;
   window.exportarBaseAlunosCSV = exportarBaseAlunosCSV;
   window._exportarBaseAlunosCSVCompleto = exportarBaseAlunosCSV;
-  
+  window.fecharModalRestaurarBackup = fecharModalRestaurarBackup;
+  window.atualizarModoModalRestaurarBackup = atualizarModoModalRestaurarBackup;
+  window.confirmarExecucaoRestaurarBackup = confirmarExecucaoRestaurarBackup;
+
   window.importarBackupCompletoJSON = async function (event) {
     const inputEl = event?.target || document.getElementById('input-importar-backup-json');
     const file = inputEl?.files?.[0];
     if (!file) return;
 
-    const btnRestaurar = document.getElementById('btn-restaurar-backup-json');
-    const statusProgress = document.getElementById('backup-import-status');
+    if (typeof window.obterRoleAtual === 'function') window.obterRoleAtual();
+    if (window.realUserRole !== 'DIRETOR') {
+      window.showToast?.('Acesso negado: apenas o perfil real de DIRETOR pode restaurar backups no banco.', 'error', 5000);
+      if (inputEl) inputEl.value = '';
+      return;
+    }
 
+    const statusProgress = document.getElementById('backup-import-status');
     try {
-      if (btnRestaurar) {
-        btnRestaurar.disabled = true;
-        btnRestaurar.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>Restaurando...</span>`;
-      }
       if (statusProgress) {
         statusProgress.classList.remove('hidden');
-        statusProgress.innerHTML = `<i class="fa-solid fa-arrows-rotate animate-spin text-indigo-700 mr-2"></i>Lendo arquivo de backup e analisando coleções...`;
+        statusProgress.textContent = `Analisando arquivo "${file.name}"...`;
       }
 
       const content = await file.text();
-      await restaurarBackupCompleto(content, (prog) => {
-        if (statusProgress) {
-          statusProgress.innerHTML = `<i class="fa-solid fa-arrows-rotate animate-spin text-indigo-700 mr-2"></i>Restaurando (${prog.percentual}%): ${prog.restaurados} de ${prog.total} registros em [${prog.colecaoAtual}]...`;
+      const analise = analisarBackupJSON(content);
+
+      if (analise.totalColecoes === 0) {
+        window.showToast?.('O arquivo JSON selecionado não contém coleções válidas de backup.', 'warning', 5000);
+        return;
+      }
+
+      _pendingRestoreAnalise = analise;
+      _pendingRestoreFileName = file.name;
+
+      const modal = document.getElementById('modal-restaurar-backup-json');
+      if (modal) {
+        const elArquivo = document.getElementById('restore-preview-arquivo');
+        const elDocs = document.getElementById('restore-preview-docs');
+        const elCols = document.getElementById('restore-preview-cols');
+        const elResumo = document.getElementById('restore-preview-resumo');
+        const elAviso = document.getElementById('restore-preview-aviso');
+        const radioMesclar = document.getElementById('radio-restore-mesclar');
+        const radioSubstituir = document.getElementById('radio-restore-substituir');
+        const inputConfirm = document.getElementById('input-confirmacao-restaurar-backup');
+        const boxConfirm = document.getElementById('restore-substituir-confirm-box');
+        const modalProgressBox = document.getElementById('restore-modal-progress');
+        const modalProgressBar = document.getElementById('restore-modal-progress-bar');
+
+        if (elArquivo) {
+          const dataGeracao = analise.metadados?.exportadoEm
+            ? new Date(analise.metadados.exportadoEm).toLocaleString('pt-BR')
+            : 'Data não informada';
+          const versao = analise.metadados?.versao ? `v${analise.metadados.versao}` : 'Legado';
+          elArquivo.textContent = `${file.name} (${versao} • ${dataGeracao})`;
         }
-      });
+        if (elDocs) elDocs.textContent = String(analise.totalDocs);
+        if (elCols) elCols.textContent = String(analise.totalColecoes);
+        if (elResumo) {
+          elResumo.textContent = analise.resumoPorColecao
+            .filter((r) => r.quantidade > 0)
+            .map((r) => `${r.colecao}: ${r.quantidade}`)
+            .join(' • ') || 'Apenas coleções vazias.';
+        }
+        if (elAviso) {
+          const completo = analise.metadados?.restauravel100Porcento === true;
+          elAviso.textContent = completo
+            ? 'Backup integral lossless verificado (inclui IDs/tipos BSON originais, configurações da escola, horários, conselhos, atas e credenciais).'
+            : 'Backup parcial ou formato legado detectado: a restauração preservará todas as coleções presentes no arquivo sem corromper o restante.';
+        }
+        if (radioMesclar) radioMesclar.checked = true;
+        if (radioSubstituir) radioSubstituir.checked = false;
+        if (inputConfirm) inputConfirm.value = '';
+        if (boxConfirm) boxConfirm.classList.add('hidden');
+        if (modalProgressBox) modalProgressBox.classList.add('hidden');
+        if (modalProgressBar) modalProgressBar.style.width = '0%';
+
+        modal.classList.remove('hidden');
+      } else {
+        // Fallback caso modal não esteja presente no DOM
+        await restaurarBackupCompleto(analise, null, { modo: 'mesclar' });
+      }
     } catch (e) {
-      console.error('[BackupManager] Erro global na restauração:', e);
+      console.error('[BackupManager] Erro ao analisar arquivo de backup:', e);
+      window.showErrorToast?.('Arquivo JSON inválido ou corrompido.', e);
     } finally {
-      if (btnRestaurar) {
-        btnRestaurar.disabled = false;
-        btnRestaurar.innerHTML = `<i class="fa-solid fa-fire-flame-curved text-xs text-rose-300"></i><span>🔥 Restaurar Banco de Dados (Upload JSON)</span>`;
-      }
-      if (statusProgress) {
-        statusProgress.classList.add('hidden');
-      }
+      if (statusProgress) statusProgress.classList.add('hidden');
       if (inputEl) inputEl.value = '';
     }
   };
+
   window.restaurarBackupCompleto = restaurarBackupCompleto;
+  window.analisarBackupJSON = analisarBackupJSON;
   window.obterOpcoesConfiguracaoBackupUI = obterOpcoesConfiguracaoBackupUI;
   window.capturarConfiguracaoCompletaSistema = capturarConfiguracaoCompletaSistema;
 }
@@ -1446,6 +1643,7 @@ export default {
   exportarBackupCompleto,
   exportarBackupCompletoCSV,
   exportarBaseAlunosCSV,
+  analisarBackupJSON,
   restaurarBackupCompleto,
   extrairTodosDadosSistema,
   obterDocumentosColecao,

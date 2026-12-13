@@ -13919,6 +13919,184 @@ Yasmin Seline`;
       window.zerarBancoTotal = handleZerarBancoTotal;
 
       // =========================================================
+      // MÓDULO ADMIN: APAGAR TODOS OS ALUNOS NÃO ATIVOS (DANGER ZONE)
+      // =========================================================
+      let _previewNaoAtivosCount = 0;
+
+      const fecharModalExcluirNaoAtivos = () => {
+        const modal = document.getElementById("modal-excluir-nao-ativos");
+        if (modal) modal.classList.add("hidden");
+      };
+
+      const abrirModalExcluirNaoAtivos = async (e) => {
+        if (e) e.preventDefault();
+        if (typeof window.obterRoleAtual === "function") window.obterRoleAtual();
+        if (window.realUserRole !== "DIRETOR") {
+          window.showToast?.("Acesso negado: apenas o perfil real de DIRETOR pode apagar alunos não ativos.", "error", 4000);
+          return;
+        }
+
+        const modal = document.getElementById("modal-excluir-nao-ativos");
+        const elExcluir = document.getElementById("nao-ativos-preview-excluir");
+        const elAtivos = document.getElementById("nao-ativos-preview-ativos");
+        const elDetalhes = document.getElementById("nao-ativos-preview-detalhes");
+        const confirmBox = document.getElementById("nao-ativos-confirm-box");
+        const inputConfirm = document.getElementById("input-confirmacao-nao-ativos");
+        const btnConfirm = document.getElementById("btn-confirmar-excluir-nao-ativos");
+
+        _previewNaoAtivosCount = 0;
+        if (elExcluir) elExcluir.textContent = "...";
+        if (elAtivos) elAtivos.textContent = "...";
+        if (elDetalhes) elDetalhes.textContent = "Calculando base atual no servidor...";
+        if (inputConfirm) inputConfirm.value = "";
+        if (confirmBox) confirmBox.classList.remove("hidden");
+        if (btnConfirm) {
+          btnConfirm.disabled = true;
+          btnConfirm.innerHTML = `<i class="fa-solid fa-trash-can text-xs"></i><span>Excluir Não Ativos</span>`;
+        }
+        if (modal) modal.classList.remove("hidden");
+
+        try {
+          const authToken = localStorage.getItem("clovis_auth_token") || "";
+          const resp = await fetch("/api/admin/alunos-nao-ativos-preview", {
+            method: "GET",
+            headers: {
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+            }
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data?.sucesso) {
+            throw new Error(data?.error || `Erro HTTP ${resp.status} ao consultar prévia.`);
+          }
+
+          const naoAtivos = Number(data.naoAtivos) || 0;
+          const ativos = Number(data.ativos) || 0;
+          _previewNaoAtivosCount = naoAtivos;
+
+          if (elExcluir) elExcluir.textContent = String(naoAtivos);
+          if (elAtivos) elAtivos.textContent = String(ativos);
+
+          const entries = Object.entries(data.porStatus || {})
+            .sort((a, b) => Number(b[1]) - Number(a[1]));
+
+          if (naoAtivos === 0) {
+            if (elDetalhes) {
+              elDetalhes.textContent = "Nenhum aluno não ativo encontrado na base atual. Todos os alunos cadastrados estão ativos.";
+            }
+            if (confirmBox) confirmBox.classList.add("hidden");
+            if (btnConfirm) btnConfirm.disabled = true;
+          } else {
+            const resumoStatus = entries.map(([st, qtd]) => `${qtd} ${st}`).join(" • ");
+            if (elDetalhes) {
+              elDetalhes.textContent = resumoStatus || `${naoAtivos} registro(s) não ativo(s).`;
+            }
+            if (confirmBox) confirmBox.classList.remove("hidden");
+            if (btnConfirm) btnConfirm.disabled = false;
+            if (inputConfirm) inputConfirm.focus();
+          }
+        } catch (err) {
+          console.error("[Admin Excluir Não Ativos Preview] Erro:", err);
+          if (elExcluir) elExcluir.textContent = "—";
+          if (elAtivos) elAtivos.textContent = "—";
+          if (elDetalhes) elDetalhes.textContent = "Não foi possível carregar a prévia. Verifique sua conexão e tente novamente.";
+          if (confirmBox) confirmBox.classList.add("hidden");
+          if (btnConfirm) btnConfirm.disabled = true;
+          window.showErrorToast?.("Erro ao calcular prévia de alunos não ativos.", err);
+        }
+      };
+
+      const executarExcluirNaoAtivos = async (e) => {
+        if (e) e.preventDefault();
+        if (typeof window.obterRoleAtual === "function") window.obterRoleAtual();
+        if (window.realUserRole !== "DIRETOR") {
+          window.showToast?.("Acesso negado: apenas o perfil real de DIRETOR pode executar esta exclusão.", "error", 4000);
+          return;
+        }
+
+        if (_previewNaoAtivosCount <= 0) {
+          window.showToast?.("Não há alunos não ativos para excluir.", "info", 3500);
+          return;
+        }
+
+        const inputConfirm = document.getElementById("input-confirmacao-nao-ativos");
+        const btnConfirm = document.getElementById("btn-confirmar-excluir-nao-ativos");
+        const valorDigitado = String(inputConfirm?.value || "").trim().toUpperCase();
+
+        if (valorDigitado !== "CONFIRMAR") {
+          window.showToast?.("Confirmação inválida. Digite exatamente CONFIRMAR para prosseguir.", "warning", 4000);
+          if (inputConfirm) inputConfirm.focus();
+          return;
+        }
+
+        if (btnConfirm) {
+          btnConfirm.disabled = true;
+          btnConfirm.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>Excluindo...</span>`;
+        }
+
+        try {
+          const authToken = localStorage.getItem("clovis_auth_token") || "";
+          const resp = await fetch("/api/admin/excluir-alunos-nao-ativos", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+            },
+            body: JSON.stringify({ confirmacao: "CONFIRMAR" })
+          });
+
+          const resJson = await resp.json().catch(() => ({}));
+          if (!resp.ok || !resJson?.sucesso) {
+            throw new Error(resJson?.error || `Erro HTTP ${resp.status} ao excluir alunos não ativos.`);
+          }
+
+          fecharModalExcluirNaoAtivos();
+
+          try {
+            localStorage.removeItem("alunos_cache");
+          } catch (_) {}
+
+          const snapAlunosAtualizados = await getDocs(collection(db, "alunos"));
+          const listaAtualizada = [];
+          snapAlunosAtualizados.forEach((dSnap) => {
+            listaAtualizada.push({ id: dSnap.id, ...dSnap.data() });
+          });
+          window.allStudentsData = listaAtualizada;
+          window.alunosCache = listaAtualizada;
+          try {
+            localStorage.setItem("alunos_cache", JSON.stringify(listaAtualizada));
+          } catch (_) {}
+
+          if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
+          if (typeof applyStudentFilters === "function") applyStudentFilters();
+          if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
+          if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
+
+          window.dispatchEvent(new CustomEvent("studentsdataupdated"));
+          window.dispatchEvent(new CustomEvent("student-data-updated"));
+
+          const excluidos = Number(resJson.excluidos) || 0;
+          const mantidos = Number(resJson.ativosMantidos) || listaAtualizada.length;
+          window.showToast?.(
+            `${excluidos} aluno(s) não ativo(s) excluído(s) com sucesso! ${mantidos} aluno(s) ativo(s) mantido(s).`,
+            "success",
+            6000
+          );
+        } catch (err) {
+          console.error("[Admin Excluir Não Ativos] Erro:", err);
+          window.showErrorToast?.("Erro ao excluir alunos não ativos.", err);
+        } finally {
+          if (btnConfirm) {
+            btnConfirm.disabled = false;
+            btnConfirm.innerHTML = `<i class="fa-solid fa-trash-can text-xs"></i><span>Excluir Não Ativos</span>`;
+          }
+        }
+      };
+
+      window.abrirModalExcluirNaoAtivos = abrirModalExcluirNaoAtivos;
+      window.fecharModalExcluirNaoAtivos = fecharModalExcluirNaoAtivos;
+      window.executarExcluirNaoAtivos = executarExcluirNaoAtivos;
+
+      // =========================================================
       // MÓDULO ADMIN: BACKUP E RESTAURAÇÃO DE BANCO DE DADOS (DELEGADO AO BACKUPMANAGER)
       // =========================================================
       // Os métodos window.exportarBackupCompletoJSON, window.exportarBackupCompleto, window.exportarBackupCompletoCSV e window.importarBackupCompletoJSON

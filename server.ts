@@ -1503,8 +1503,93 @@ async function startServer() {
   };
 
   // ==========================================
-  // GET: BACKUP COMPLETO DINÂMICO DO MONGODB ATLAS (TODAS AS COLEÇÕES REAIS)
+  // GET: BACKUP COMPLETO DINÂMICO E LOSSLESS DO MONGODB ATLAS (100% DAS COLEÇÕES REAIS)
   // ==========================================
+  const serializeValueForBackup = (val: any): any => {
+    if (val === null || val === undefined) return val;
+    if (val instanceof Date) return val.toISOString();
+    if (val instanceof ObjectId) return val.toHexString();
+    if (Array.isArray(val)) return val.map(serializeValueForBackup);
+    if (typeof val === 'object') {
+      if (typeof val.toHexString === 'function') return val.toHexString();
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        out[k] = serializeValueForBackup(v);
+      }
+      return out;
+    }
+    return val;
+  };
+
+  const formatDocForLosslessBackup = (rawDoc: any, colName: string, isDiretor: boolean): Record<string, any> | null => {
+    if (!rawDoc || typeof rawDoc !== 'object') return null;
+    const rawIdVal = rawDoc._id;
+    let rawIdType: 'objectId' | 'number' | 'string' = 'string';
+    let rawIdSerialized: string | number = '';
+
+    if (rawIdVal && typeof rawIdVal === 'object' && typeof rawIdVal.toHexString === 'function') {
+      rawIdType = 'objectId';
+      rawIdSerialized = rawIdVal.toHexString();
+    } else if (typeof rawIdVal === 'number' && Number.isFinite(rawIdVal)) {
+      rawIdType = 'number';
+      rawIdSerialized = rawIdVal;
+    } else if (rawIdVal !== undefined && rawIdVal !== null) {
+      rawIdType = 'string';
+      rawIdSerialized = String(rawIdVal);
+    }
+
+    const hadIdField = Object.prototype.hasOwnProperty.call(rawDoc, 'id') && rawDoc.id !== undefined;
+    const { _id: _omitRawId, ...restRaw } = rawDoc;
+    const serialized = serializeValueForBackup(restRaw) as Record<string, any>;
+
+    // Segurança: apenas DIRETOR recebe credenciais de login em usuarios para restauração integral de desastres
+    if (colName === 'usuarios' && !isDiretor) {
+      delete serialized.senha;
+      delete serialized.password;
+      delete serialized.passwordHash;
+      delete serialized.salt;
+      delete serialized.resetToken;
+      delete serialized.token;
+    }
+
+    // Normaliza campo cientes se houver legado __arrayUnion
+    if (serialized.cientes && typeof serialized.cientes === 'object' && serialized.cientes.__arrayUnion && Array.isArray(serialized.cientes.elements)) {
+      serialized.cientes = serialized.cientes.elements;
+    }
+
+    const resolvedId = hadIdField && String(serialized.id).trim() !== '' && serialized.id !== 'undefined'
+      ? String(serialized.id)
+      : (rawIdSerialized !== '' ? String(rawIdSerialized) : (serialized.ra ? String(serialized.ra) : ''));
+
+    return {
+      ...serialized,
+      ...(serialized.ra !== undefined && serialized.ra !== null ? { ra: String(serialized.ra) } : {}),
+      id: resolvedId,
+      _backupMeta: {
+        rawId: rawIdSerialized,
+        rawIdType,
+        hadIdField
+      }
+    };
+  };
+
+  const sanitizeRestoreObject = (val: any): any => {
+    if (val === null || val === undefined) return val;
+    if (Array.isArray(val)) return val.map(sanitizeRestoreObject);
+    if (typeof val === 'object') {
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (v !== undefined) {
+          out[k] = sanitizeRestoreObject(v);
+        }
+      }
+      return out;
+    }
+    return val;
+  };
+
   app.get('/api/admin/backup-completo', async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
@@ -1517,6 +1602,7 @@ async function startServer() {
         });
       }
 
+      const isDiretor = realUser.realRole === 'DIRETOR';
       const db = await getDatabase();
       const rawCollections = await db.listCollections().toArray();
       const collectionNames = rawCollections
@@ -1527,6 +1613,7 @@ async function startServer() {
       const colecoes: Record<string, any[]> = {};
       const resumoColecoes: Record<string, number> = {};
       const colecoesOmitidasPorPermissao: string[] = [];
+      const colecoesVazias: string[] = [];
       let totalDocumentos = 0;
 
       for (const colName of collectionNames) {
@@ -1540,7 +1627,9 @@ async function startServer() {
         }
 
         const rawDocs = await db.collection(colName).find({}, { batchSize: 5000 }).toArray();
-        let formattedDocs = rawDocs.map((doc) => formatMongoDoc(doc)!).filter(Boolean);
+        let formattedDocs = rawDocs
+          .map((doc) => formatDocForLosslessBackup(doc, colName, isDiretor))
+          .filter(Boolean) as Record<string, any>[];
 
         if (colName === 'professores_anotacoes' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realUser.realRole)) {
           formattedDocs = formattedDocs.filter((d: any) => podeVerAnotacaoProfessorServer(realUser.realRole, d));
@@ -1548,31 +1637,328 @@ async function startServer() {
 
         colecoes[colName] = formattedDocs;
         resumoColecoes[colName] = formattedDocs.length;
+        if (formattedDocs.length === 0) colecoesVazias.push(colName);
         totalDocumentos += formattedDocs.length;
       }
+
+      const sha256Resumo = crypto
+        .createHash('sha256')
+        .update(JSON.stringify(resumoColecoes))
+        .digest('hex');
 
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json({
         sucesso: true,
         metadados: {
           dbName: db.databaseName || 'escola_clovis',
+          formatoBackup: 'LOSSLESS_V22',
           geradoEm: new Date().toISOString(),
           geradoPor: realUser.nome || realUser.email,
           cargo: realUser.realRole,
+          restauravel100Porcento: isDiretor && colecoesOmitidasPorPermissao.length === 0,
+          usuariosIncluiCredenciais: isDiretor,
           totalColecoes: Object.keys(colecoes).length,
           totalColecoesNoBanco: collectionNames.length,
           totalDocumentos,
           colecoesOmitidasPorPermissao,
-          resumoColecoes
+          colecoesVazias,
+          resumoColecoes,
+          integridadeSha256: sha256Resumo
         },
         colecoes
       });
     } catch (err: any) {
       console.error('[API Admin Backup Completo] Erro:', err?.message || err);
       res.status(500).json({
-        error: 'Erro ao gerar backup completo diretamente do MongoDB Atlas.',
-        details: err?.message || String(err)
+        error: 'Erro ao gerar backup completo diretamente do MongoDB Atlas.'
       });
+    }
+  });
+
+  // ==========================================
+  // POST: RESTAURAÇÃO LOSSLESS EM LOTES NO SERVIDOR (SOMENTE DIRETOR)
+  // ==========================================
+  app.post('/api/admin/restaurar-backup-colecao', async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+
+      const colecaoRaw = typeof req.body?.colecao === 'string' ? req.body.colecao.trim() : '';
+      if (!colecaoRaw || !/^[a-zA-Z0-9_-]{1,80}$/.test(colecaoRaw) || colecaoRaw.startsWith('system.')) {
+        return res.status(400).json({ error: 'Nome de coleção inválido para restauração.' });
+      }
+
+      const documentos = req.body?.documentos;
+      if (!Array.isArray(documentos) || documentos.length > 1000) {
+        return res.status(400).json({ error: 'Lote de documentos inválido (máximo de 1000 documentos por envio).' });
+      }
+
+      const modo = req.body?.modo === 'substituir' ? 'substituir' : 'mesclar';
+      const chunkIndex = Number(req.body?.chunkIndex ?? 0);
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
+        return res.status(400).json({ error: 'Índice de lote inválido.' });
+      }
+
+      if (modo === 'substituir') {
+        const confirmacao = typeof req.body?.confirmacao === 'string' ? req.body.confirmacao.trim().toUpperCase() : '';
+        if (confirmacao !== 'RESTAURAR') {
+          return res.status(400).json({ error: 'Confirmação RESTAURAR obrigatória para o modo de substituição integral.' });
+        }
+      }
+
+      const realCol = resolveCollectionName(colecaoRaw);
+      const db = await getDatabase();
+      const col = db.collection(realCol);
+
+      // Trava de segurança: nunca apagar 'usuarios' sem garantir ao menos 1 DIRETOR válido no lote de substituição
+      if (modo === 'substituir' && realCol === 'usuarios' && chunkIndex === 0) {
+        const temDiretor = documentos.some((u: any) => {
+          const r = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || '');
+          return r === 'DIRETOR';
+        });
+        if (documentos.length === 0 || !temDiretor) {
+          return res.status(400).json({
+            error: 'Proteção de segurança: não é permitido substituir a coleção de usuários sem ao menos uma conta DIRETOR válida no backup.'
+          });
+        }
+      }
+
+      if (modo === 'substituir' && chunkIndex === 0) {
+        await col.deleteMany({});
+      }
+
+      if (documentos.length === 0) {
+        invalidateCollectionCache(realCol);
+        return res.json({
+          sucesso: true,
+          colecao: realCol,
+          processados: 0,
+          upserted: 0,
+          modified: 0,
+          matched: 0,
+          erros: 0
+        });
+      }
+
+      // Prepara reconstrução lossless de cada documento + mapa de chaves naturais para mesclagem sem duplicatas
+      const reconstruirIdOriginal = (item: Record<string, any>, meta: any): any => {
+        if (meta && meta.rawId !== undefined && meta.rawId !== null && meta.rawId !== '') {
+          if (meta.rawIdType === 'objectId' && typeof meta.rawId === 'string' && ObjectId.isValid(meta.rawId) && meta.rawId.length === 24) {
+            return new ObjectId(meta.rawId);
+          }
+          if (meta.rawIdType === 'number') {
+            const num = Number(meta.rawId);
+            if (Number.isFinite(num)) return num;
+          }
+          return String(meta.rawId);
+        }
+
+        // Fallback inteligente para backups legados (sem _backupMeta)
+        if (realCol === 'alunos') {
+          const raLimpo = String(item.ra || item.id || item.docId || '').trim();
+          if (raLimpo) return raLimpo;
+        }
+        if (realCol === 'clovis_periodos_aula') {
+          const idRaw = String(item.id || '').trim();
+          if (idRaw && /^\d+$/.test(idRaw)) return Number(idRaw);
+          if (idRaw) return idRaw;
+        }
+        const candId = String(item.id || item.docId || '').trim();
+        if (candId) {
+          if (ObjectId.isValid(candId) && candId.length === 24) {
+            return new ObjectId(candId);
+          }
+          return candId;
+        }
+        return new ObjectId();
+      };
+
+      const obterChaveNatural = (item: Record<string, any>): { field: string; value: any } | null => {
+        if (realCol === 'alunos') {
+          const raVal = String(item.ra || item.id || '').trim();
+          return raVal ? { field: 'ra', value: raVal } : null;
+        }
+        if (realCol === 'conselhos_bimestre' && item.chaveTurmaBimestre) {
+          return { field: 'chaveTurmaBimestre', value: String(item.chaveTurmaBimestre).trim() };
+        }
+        if ((realCol === 'config_escola' || realCol === 'configuracoes' || realCol === 'frequencia_diaria') && item.id) {
+          return { field: 'id', value: String(item.id).trim() };
+        }
+        if (realCol === 'sistema_meta' && item.chave) {
+          return { field: 'chave', value: String(item.chave).trim() };
+        }
+        if (realCol === 'usuarios' && item.email) {
+          return { field: 'email', value: String(item.email).trim().toLowerCase() };
+        }
+        return null;
+      };
+
+      // Em modo mesclar, busca em 1 única consulta os _id existentes por chave natural para evitar duplicação ou conflito de _id imutável
+      const existingByNaturalKey = new Map<string, any>();
+      if (modo === 'mesclar') {
+        const naturalValuesByField = new Map<string, Set<any>>();
+        for (const rawItem of documentos) {
+          if (!rawItem || typeof rawItem !== 'object') continue;
+          const nk = obterChaveNatural(rawItem);
+          if (nk && nk.value !== '' && nk.value !== undefined && nk.value !== null) {
+            if (!naturalValuesByField.has(nk.field)) naturalValuesByField.set(nk.field, new Set());
+            naturalValuesByField.get(nk.field)!.add(nk.value);
+          }
+        }
+        for (const [field, valSet] of naturalValuesByField.entries()) {
+          const values = Array.from(valSet);
+          if (values.length === 0) continue;
+          const existingDocs =
+            realCol === 'usuarios' && field === 'email'
+              ? await col.find({}, { projection: { _id: 1, email: 1 } }).toArray()
+              : await col.find({ [field]: { $in: values } }, { projection: { _id: 1, [field]: 1 } }).toArray();
+          for (const ex of existingDocs) {
+            const v = ex[field];
+            if (v !== undefined && v !== null) {
+              const keyNorm = field === 'email' ? String(v).trim().toLowerCase() : String(v).trim();
+              existingByNaturalKey.set(`${field}::${keyNorm}`, ex._id);
+            }
+          }
+        }
+      }
+
+      const bulkOps: any[] = [];
+      let ignorados = 0;
+
+      for (const rawItem of documentos) {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+          ignorados++;
+          continue;
+        }
+        if (realCol === 'alunos' && rawItem._isResumo === true) {
+          ignorados++;
+          continue;
+        }
+
+        const meta = rawItem._backupMeta && typeof rawItem._backupMeta === 'object' ? rawItem._backupMeta : null;
+        const cleanDoc = sanitizeRestoreObject(rawItem) as Record<string, any>;
+        delete cleanDoc._backupMeta;
+        delete cleanDoc._id;
+        delete cleanDoc._isResumo;
+
+        const targetOriginalId = reconstruirIdOriginal(cleanDoc, meta);
+        const nk = obterChaveNatural(cleanDoc);
+
+        // Respeita exatamente se o documento original tinha ou não o campo 'id'
+        if (meta && meta.hadIdField === false) {
+          delete cleanDoc.id;
+        } else if (!meta && realCol === 'clovis_periodos_aula') {
+          delete cleanDoc.id;
+        } else if (!meta && realCol === 'ocorrencias') {
+          // Mantém conformidade estrita para ocorrências sem campo id artificial
+          if (!rawItem.id) delete cleanDoc.id;
+        }
+
+        let resolvedTargetId = targetOriginalId;
+        if (modo === 'mesclar' && nk) {
+          const nkKey = `${nk.field}::${nk.field === 'email' ? String(nk.value).trim().toLowerCase() : String(nk.value).trim()}`;
+          if (existingByNaturalKey.has(nkKey)) {
+            resolvedTargetId = existingByNaturalKey.get(nkKey);
+          }
+        }
+
+        bulkOps.push({
+          replaceOne: {
+            filter: { _id: resolvedTargetId },
+            replacement: cleanDoc,
+            upsert: true
+          }
+        });
+      }
+
+      let upserted = 0;
+      let modified = 0;
+      let matched = 0;
+      let erros = 0;
+
+      if (bulkOps.length > 0) {
+        try {
+          const bulkResult = await col.bulkWrite(bulkOps, { ordered: false });
+          upserted = bulkResult.upsertedCount || 0;
+          modified = bulkResult.modifiedCount || 0;
+          matched = bulkResult.matchedCount || 0;
+        } catch (bulkErr: any) {
+          if (bulkErr?.result) {
+            upserted = bulkErr.result.nUpserted || bulkErr.result.upsertedCount || 0;
+            modified = bulkErr.result.nModified || bulkErr.result.modifiedCount || 0;
+            matched = bulkErr.result.nMatched || bulkErr.result.matchedCount || 0;
+            erros = Array.isArray(bulkErr.writeErrors) ? bulkErr.writeErrors.length : 1;
+          } else {
+            throw bulkErr;
+          }
+        }
+      }
+
+      invalidateCollectionCache(realCol);
+
+      res.json({
+        sucesso: erros === 0,
+        colecao: realCol,
+        processados: bulkOps.length,
+        ignorados,
+        upserted,
+        modified,
+        matched,
+        erros
+      });
+    } catch (err: any) {
+      console.error('[API Admin Restaurar Coleção] Erro:', err);
+      res.status(500).json({ error: 'Erro ao restaurar lote da coleção no MongoDB.' });
+    }
+  });
+
+  // ==========================================
+  // POST: FINALIZAR RESTAURAÇÃO (INVALIDAR CACHES, BROADCAST SSE E AUDITORIA)
+  // ==========================================
+  app.post('/api/admin/restaurar-backup-finalizar', async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+
+      const colecoesRaw = Array.isArray(req.body?.colecoes) ? req.body.colecoes : [];
+      const colecoesRestauradas: string[] = colecoesRaw
+        .map((c: any) => String(c || '').trim())
+        .filter((c: string) => Boolean(c) && /^[a-zA-Z0-9_-]{1,80}$/.test(c));
+
+      const modo = req.body?.modo === 'substituir' ? 'substituir' : 'mesclar';
+      const totalDocumentos = Number(req.body?.totalDocumentos) || 0;
+      const totalErros = Number(req.body?.totalErros) || 0;
+
+      for (const c of colecoesRestauradas) {
+        const canonical = resolveCollectionName(c);
+        invalidateCollectionCache(canonical);
+        emitRealtimeChange(canonical, undefined, 'batch');
+      }
+
+      const db = await getDatabase();
+      const userNome = user.nome || user.email || 'DIRETOR';
+      await db.collection('audit_logs').insertOne({
+        modulo: 'Backup e Restauração',
+        acao: modo === 'substituir' ? 'RESTAURAR_BACKUP_INTEGRAL_EXATO' : 'RESTAURAR_BACKUP_GLOBAL_MESCLADO',
+        descricao: `Restauração (${modo === 'substituir' ? 'Substituição Integral' : 'Mesclagem'}) concluída por ${userNome}: ${totalDocumentos} documento(s) em ${colecoesRestauradas.length} coleção(ões) (${totalErros} erro(s)).`,
+        usuario: userNome,
+        role: user.realRole,
+        data: new Date().toISOString(),
+        detalhes: {
+          modo,
+          totalDocumentos,
+          totalErros,
+          colecoes: colecoesRestauradas
+        }
+      });
+
+      invalidateCollectionCache('audit_logs');
+      emitRealtimeChange('audit_logs', undefined, 'add');
+
+      res.json({ sucesso: true, colecoesSincronizadas: colecoesRestauradas.length });
+    } catch (err: any) {
+      console.error('[API Admin Finalizar Restauração] Erro:', err);
+      res.status(500).json({ error: 'Erro ao finalizar sincronização pós-restauração.' });
     }
   });
 
@@ -4926,6 +5312,121 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     } catch (err: any) {
       console.error('[API Virada de Ano] Erro fatal na virada:', err);
       res.status(500).json({ error: 'Erro ao executar a Virada de Ano Letivo.', details: err.message });
+    }
+  });
+
+  // GET: Prévia segura da exclusão de alunos não ativos (somente DIRETOR)
+  app.get('/api/admin/alunos-nao-ativos-preview', async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+
+      const db = await getDatabase();
+      const alunos = await db
+        .collection('alunos')
+        .find({}, { projection: { _id: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } })
+        .toArray();
+
+      let ativos = 0;
+      let naoAtivos = 0;
+      const porStatus: Record<string, number> = {};
+
+      for (const al of alunos) {
+        if (isAlunoAtivoBackend(al)) {
+          ativos++;
+        } else {
+          naoAtivos++;
+          const stLabel = String(
+            al.status ?? al.situacao ?? al.situacaoMatricula ?? al.situacao_matricula ?? al.status_aluno ?? al.situacao_aluno ?? 'INATIVO'
+          ).trim().toUpperCase() || 'INATIVO';
+          porStatus[stLabel] = (porStatus[stLabel] || 0) + 1;
+        }
+      }
+
+      res.json({
+        sucesso: true,
+        totalAlunos: alunos.length,
+        ativos,
+        naoAtivos,
+        porStatus
+      });
+    } catch (err: any) {
+      console.error('[API Excluir Não Ativos Preview] Erro:', err);
+      res.status(500).json({ error: 'Erro ao calcular prévia de alunos não ativos.' });
+    }
+  });
+
+  // POST: Excluir definitivamente todos os alunos não ativos (transferidos, inativos, evadidos, abandono, etc.) - somente DIRETOR
+  app.post('/api/admin/excluir-alunos-nao-ativos', async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+
+      const confirmacaoRaw = req.body?.confirmacao;
+      if (typeof confirmacaoRaw !== 'string' || confirmacaoRaw.trim().toUpperCase() !== 'CONFIRMAR') {
+        return res.status(400).json({ error: 'Frase de confirmação inválida. Digite exatamente CONFIRMAR.' });
+      }
+
+      const db = await getDatabase();
+      const alunosCol = db.collection('alunos');
+      const alunos = await alunosCol
+        .find({}, { projection: { _id: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } })
+        .toArray();
+
+      const idsParaExcluir: any[] = [];
+      const porStatus: Record<string, number> = {};
+      let ativosMantidos = 0;
+
+      for (const al of alunos) {
+        if (isAlunoAtivoBackend(al)) {
+          ativosMantidos++;
+        } else {
+          idsParaExcluir.push(al._id);
+          const stLabel = String(
+            al.status ?? al.situacao ?? al.situacaoMatricula ?? al.situacao_matricula ?? al.status_aluno ?? al.situacao_aluno ?? 'INATIVO'
+          ).trim().toUpperCase() || 'INATIVO';
+          porStatus[stLabel] = (porStatus[stLabel] || 0) + 1;
+        }
+      }
+
+      let excluidos = 0;
+      if (idsParaExcluir.length > 0) {
+        const delRes = await alunosCol.deleteMany({ _id: { $in: idsParaExcluir } });
+        excluidos = delRes.deletedCount || 0;
+      }
+
+      const nowIso = new Date().toISOString();
+      const userNome = user.nome || user.email || 'DIRETOR';
+
+      // Grava trilha de auditoria (estritamente sem id ou _id)
+      await db.collection('audit_logs').insertOne({
+        modulo: 'Configurações',
+        acao: 'EXCLUIR_ALUNOS_NAO_ATIVOS',
+        descricao: `Exclusão em lote de ${excluidos} aluno(s) não ativo(s) executada por ${userNome} (${ativosMantidos} aluno(s) ativo(s) mantidos).`,
+        usuario: userNome,
+        role: user.realRole,
+        data: nowIso,
+        detalhes: {
+          excluidos,
+          ativosMantidos,
+          porStatus
+        }
+      });
+
+      invalidateCollectionCache('alunos');
+      invalidateCollectionCache('audit_logs');
+      emitRealtimeChange('alunos', undefined, 'batch');
+      emitRealtimeChange('audit_logs', undefined, 'add');
+
+      res.json({
+        sucesso: true,
+        excluidos,
+        ativosMantidos,
+        porStatus
+      });
+    } catch (err: any) {
+      console.error('[API Excluir Não Ativos] Erro:', err);
+      res.status(500).json({ error: 'Erro ao excluir alunos não ativos.' });
     }
   });
 
