@@ -171,6 +171,19 @@ export default function ConselhoBimestreEspecial() {
 
   const [baseAlunosCarregada, setBaseAlunosCarregada] = useState(false);
   const autoBimestreAjustadoRef = useRef(false);
+  const turmasDocsRef = useRef<ConselhoTurmaDoc[]>([]);
+  const persistedKeysRef = useRef<Set<string>>(new Set());
+  const turmasCombinadasRef = useRef<ConselhoTurmaDoc[]>([]);
+  const inFlightSavesRef = useRef(0);
+  const pendingReloadAfterSaveRef = useRef(false);
+  const loadTurmasSeqRef = useRef(0);
+  const baseAlunosLoadingRef = useRef(false);
+  const alunoDetalheRef = useRef<AlunoConselhoClassificado | null>(null);
+  const turmaAtualObjRef = useRef<{ doc: ConselhoTurmaDoc; alunos: AlunoConselhoClassificado[]; stats: any } | null>(null);
+
+  useEffect(() => {
+    turmasDocsRef.current = turmasDocs;
+  }, [turmasDocs]);
 
   // Carrega a base COMPLETA de alunos (rejeitando projeções resumidas _isResumo que não trazem fechamento_notas)
   const carregarBaseAlunos = useCallback(async (forceRefresh = false) => {
@@ -189,26 +202,37 @@ export default function ConselhoBimestreEspecial() {
       return;
     }
 
+    if (baseAlunosLoadingRef.current) return;
+    baseAlunosLoadingRef.current = true;
+
     try {
-      const snap = await getDocs(collection(db, 'alunos'), { bypassCache: true });
+      const snap = await getDocs(collection(db, 'alunos'), { bypassCache: forceRefresh });
       const lista: any[] = [];
       snap.forEach(d => {
         const item = { id: d.id, ...d.data() };
         if (!item._isResumo) lista.push(item);
       });
-      setBaseAlunos(lista);
-      if (typeof window !== 'undefined' && lista.length > 0) {
-        (window as any).allStudentsData = lista;
+      if (lista.length > 0) {
+        setBaseAlunos(lista);
+        if (typeof window !== 'undefined') {
+          (window as any).allStudentsData = lista;
+        }
       }
     } catch (e) {
       console.warn('[ConselhoEspecial] Aviso ao carregar base de alunos:', e);
     } finally {
+      baseAlunosLoadingRef.current = false;
       setBaseAlunosCarregada(true);
     }
   }, []);
 
-  // Carrega as turmas salvas do Conselho Especial (com autenticação estrita no servidor)
+  // Carrega as turmas salvas do Conselho Especial (com proteção contra sobrescrita de salvamentos em andamento)
   const carregarTurmasConselho = useCallback(async (silencioso = false) => {
+    if (silencioso && inFlightSavesRef.current > 0) {
+      pendingReloadAfterSaveRef.current = true;
+      return;
+    }
+    const reqSeq = ++loadTurmasSeqRef.current;
     if (!silencioso) setCarregando(true);
     setErroCarga(null);
     try {
@@ -223,13 +247,32 @@ export default function ConselhoBimestreEspecial() {
       }
       const data = await res.json();
       const lista: ConselhoTurmaDoc[] = Array.isArray(data.turmas) ? data.turmas : [];
+      if (reqSeq !== loadTurmasSeqRef.current) return;
+      if (silencioso && inFlightSavesRef.current > 0) {
+        pendingReloadAfterSaveRef.current = true;
+        return;
+      }
+      persistedKeysRef.current = new Set(lista.map(t => t.chaveTurmaBimestre));
       setTurmasDocs(lista);
     } catch (err: any) {
-      setErroCarga(err?.message || 'Não foi possível carregar o módulo especial.');
+      if (reqSeq === loadTurmasSeqRef.current && !silencioso) {
+        setErroCarga(err?.message || 'Não foi possível carregar o módulo especial.');
+      }
     } finally {
-      if (!silencioso) setCarregando(false);
+      if (!silencioso && reqSeq === loadTurmasSeqRef.current) setCarregando(false);
     }
   }, [anoLetivo]);
+
+  const flushReloadSePendente = useCallback(() => {
+    if (inFlightSavesRef.current === 0 && pendingReloadAfterSaveRef.current) {
+      pendingReloadAfterSaveRef.current = false;
+      setTimeout(() => {
+        if (inFlightSavesRef.current === 0) {
+          carregarTurmasConselho(true);
+        }
+      }, 250);
+    }
+  }, [carregarTurmasConselho]);
 
   // Carrega ocorrências disciplinares e registros de Busca Ativa para cruzar com a pauta do Conselho
   const carregarContextoDisciplinarEBuscaAtiva = useCallback(async (forceRefresh = false) => {
@@ -261,37 +304,45 @@ export default function ConselhoBimestreEspecial() {
     carregarTurmasConselho(false);
   }, [carregarBaseAlunos, carregarContextoDisciplinarEBuscaAtiva, carregarTurmasConselho]);
 
-  // Sincronização em tempo real: atualiza Conselho automaticamente quando outro gestor subir Mapão, boletim ou deliberação
+  // Sincronização em tempo real: atualiza Conselho quando OUTRO gestor subir Mapão, boletim ou deliberação
   useEffect(() => {
-    let debounceTimer: any = null;
-    const pendingCols = new Set<string>();
+    let conselhoTimer: any = null;
+    let alunosTimer: any = null;
+    let contextoTimer: any = null;
 
     const onDbChanged = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail || {};
       const col = String(detail.canonicalCollection || detail.collection || '');
-      if (!['conselhos_bimestre', 'alunos', 'ocorrencias', 'busca_ativa'].includes(col)) return;
-      pendingCols.add(col);
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        debounceTimer = null;
-        const cols = Array.from(pendingCols);
-        pendingCols.clear();
-        if (cols.includes('conselhos_bimestre')) {
+      if (col === 'conselhos_bimestre') {
+        if (conselhoTimer) clearTimeout(conselhoTimer);
+        conselhoTimer = setTimeout(() => {
+          conselhoTimer = null;
           carregarTurmasConselho(true);
-        }
-        if (cols.includes('alunos')) {
-          carregarBaseAlunos(true);
-        }
-        if (cols.includes('ocorrencias') || cols.includes('busca_ativa')) {
+        }, 700);
+      } else if (col === 'alunos') {
+        if (inFlightSavesRef.current > 0) return;
+        if (alunosTimer) clearTimeout(alunosTimer);
+        alunosTimer = setTimeout(() => {
+          alunosTimer = null;
+          if (inFlightSavesRef.current === 0) {
+            carregarBaseAlunos(true);
+          }
+        }, 1800);
+      } else if (col === 'ocorrencias' || col === 'busca_ativa') {
+        if (contextoTimer) clearTimeout(contextoTimer);
+        contextoTimer = setTimeout(() => {
+          contextoTimer = null;
           carregarContextoDisciplinarEBuscaAtiva(true);
-        }
-      }, 350);
+        }, 1500);
+      }
     };
 
     window.addEventListener('database-collection-changed', onDbChanged);
     return () => {
       window.removeEventListener('database-collection-changed', onDbChanged);
-      if (debounceTimer) clearTimeout(debounceTimer);
+      if (conselhoTimer) clearTimeout(conselhoTimer);
+      if (alunosTimer) clearTimeout(alunosTimer);
+      if (contextoTimer) clearTimeout(contextoTimer);
     };
   }, [carregarBaseAlunos, carregarContextoDisciplinarEBuscaAtiva, carregarTurmasConselho]);
 
@@ -299,7 +350,9 @@ export default function ConselhoBimestreEspecial() {
   // e aplica a regra oficial do Conselho Final: alunos e faltas do 4º Bimestre + somente nota final do último mapão
   const turmasCombinadas = useMemo(() => {
     const sintetizados = construirConselhoTurmasDeBoletinsAlunos(baseAlunos, anoLetivo, turmasDocs);
-    return aplicarRegraConselhoFinalCom4B([...turmasDocs, ...sintetizados]);
+    const result = aplicarRegraConselhoFinalCom4B([...turmasDocs, ...sintetizados]);
+    turmasCombinadasRef.current = result;
+    return result;
   }, [turmasDocs, baseAlunos, anoLetivo]);
 
   // Só ajusta automaticamente o bimestre inicial depois que AMBAS as fontes (conselhos_bimestre + alunos) terminarem de carregar
@@ -408,24 +461,29 @@ export default function ConselhoBimestreEspecial() {
     setAlunoDetalheChave(null);
   }, [turmaAtualObj?.doc.chaveTurmaBimestre]);
 
-  // Sincroniza rascunho de deliberação ao abrir o detalhe de um aluno
+  // Sincroniza rascunho de deliberação APENAS ao abrir/trocar de estudante (jamais apaga o que está sendo digitado em atualizações de fundo)
   const alunoDetalhe = useMemo(() => {
     if (!alunoDetalheChave || !turmaAtualObj) return null;
     return turmaAtualObj.alunos.find(a => a.chaveAluno === alunoDetalheChave) || null;
   }, [alunoDetalheChave, turmaAtualObj]);
 
+  alunoDetalheRef.current = alunoDetalhe;
+  turmaAtualObjRef.current = turmaAtualObj;
+
   useEffect(() => {
-    if (alunoDetalhe && turmaAtualObj) {
-      setStatusDraft(alunoDetalhe.deliberacao.status || 'PENDENTE');
-      setParecerDraft(alunoDetalhe.deliberacao.parecer || '');
-      const resFin = alunoDetalhe.deliberacao.resultadoFinal || 'PENDENTE';
+    const al = alunoDetalheRef.current;
+    const turmaObj = turmaAtualObjRef.current;
+    if (al && turmaObj) {
+      setStatusDraft(al.deliberacao.status || 'PENDENTE');
+      setParecerDraft(al.deliberacao.parecer || '');
+      const resFin = al.deliberacao.resultadoFinal || 'PENDENTE';
       setResultadoFinalDraft(resFin);
       setTurmaSeguinteDraft(
-        alunoDetalhe.deliberacao.turmaAnoSeguinte ||
-          sugerirTurmasAnoSeguinte(turmaAtualObj.doc.metadata.turmaNormalizada, resFin).sugestaoPrincipal
+        al.deliberacao.turmaAnoSeguinte ||
+          sugerirTurmasAnoSeguinte(turmaObj.doc.metadata.turmaNormalizada, resFin).sugestaoPrincipal
       );
     }
-  }, [alunoDetalhe, turmaAtualObj]);
+  }, [alunoDetalheChave, turmaAtualObj?.doc.chaveTurmaBimestre]);
 
   // Persistir Mapões parseados no MongoDB (e sincronizar boletim escolar em 'alunos')
   const persistirMapoesParsed = useCallback(
@@ -685,7 +743,7 @@ export default function ConselhoBimestreEspecial() {
     [persistirMapoesParsed]
   );
 
-  // Atualizar deliberação, resultado final, turma seguinte ou AEE de um estudante (com upsert para turmas vindas dos Boletins)
+  // Atualizar deliberação, resultado final, turma seguinte ou AEE de um estudante (rápido, merge seguro e sem refetches pesados)
   const salvarDeliberacaoAluno = useCallback(
     async (
       chaveTurma: string,
@@ -693,22 +751,27 @@ export default function ConselhoBimestreEspecial() {
       patch: Partial<DeliberacaoAlunoConselho>,
       silentToast = false
     ) => {
-      const docAlvo = turmasCombinadas.find(t => t.chaveTurmaBimestre === chaveTurma);
+      const docAlvo = turmasCombinadasRef.current.find(t => t.chaveTurmaBimestre === chaveTurma);
       if (!docAlvo) return;
 
-      const atual = docAlvo.deliberacoes?.[chaveAluno] || { status: 'PENDENTE' as StatusDeliberacaoConselho, parecer: '' };
-      const proxima: DeliberacaoAlunoConselho = {
-        ...atual,
-        ...patch
-      };
+      const jaPersistida = persistedKeysRef.current.has(chaveTurma);
 
-      const aplicarNaLista = (lista: ConselhoTurmaDoc[], atualizadoEm?: string, atualizadoPor?: string): ConselhoTurmaDoc[] => {
+      const aplicarPatchFuncional = (
+        lista: ConselhoTurmaDoc[],
+        delibServidor?: Partial<DeliberacaoAlunoConselho>,
+        atualizadoEm?: string,
+        atualizadoPor?: string
+      ): ConselhoTurmaDoc[] => {
         const existe = lista.some(t => t.chaveTurmaBimestre === chaveTurma);
-        const delibCompleta: DeliberacaoAlunoConselho = {
-          ...proxima,
+        const mesclarDelib = (prevDelib?: DeliberacaoAlunoConselho): DeliberacaoAlunoConselho => ({
+          status: 'PENDENTE',
+          parecer: '',
+          ...(prevDelib || {}),
+          ...(delibServidor || patch),
           ...(atualizadoEm ? { atualizadoEm } : {}),
           ...(atualizadoPor ? { atualizadoPor } : {})
-        };
+        });
+
         if (!existe) {
           return [
             ...lista,
@@ -717,7 +780,7 @@ export default function ConselhoBimestreEspecial() {
               atualizadoEm: atualizadoEm || docAlvo.atualizadoEm,
               deliberacoes: {
                 ...(docAlvo.deliberacoes || {}),
-                [chaveAluno]: delibCompleta
+                [chaveAluno]: mesclarDelib(docAlvo.deliberacoes?.[chaveAluno])
               }
             }
           ];
@@ -729,38 +792,43 @@ export default function ConselhoBimestreEspecial() {
                 atualizadoEm: atualizadoEm || t.atualizadoEm,
                 deliberacoes: {
                   ...(t.deliberacoes || {}),
-                  [chaveAluno]: delibCompleta
+                  [chaveAluno]: mesclarDelib(t.deliberacoes?.[chaveAluno])
                 }
               }
             : t
         );
       };
 
-      // Atualização otimista imediata
-      setTurmasDocs(prev => aplicarNaLista(prev));
+      // Atualização otimista imediata (merge funcional garante que cliques consecutivos nunca se anulem)
+      setTurmasDocs(prev => aplicarPatchFuncional(prev));
 
+      inFlightSavesRef.current += 1;
       setSalvandoDeliberacao(true);
       try {
+        const bodyPayload: Record<string, any> = {
+          chaveTurmaBimestre: chaveTurma,
+          chaveAluno,
+          deliberacao: patch
+        };
+        if (!jaPersistida) {
+          bodyPayload.metadataFallback = docAlvo.metadata;
+          bodyPayload.alunosRawFallback = docAlvo.alunosRaw;
+        }
+
         const res = await fetch('/api/conselho-especial/deliberacao', {
           method: 'PATCH',
           headers: getAuthHeaders(),
-          body: JSON.stringify({
-            chaveTurmaBimestre: chaveTurma,
-            chaveAluno,
-            deliberacao: proxima,
-            metadataFallback: docAlvo.metadata,
-            alunosRawFallback: docAlvo.alunosRaw
-          })
+          body: JSON.stringify(bodyPayload)
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.error || 'Erro ao salvar deliberação.');
         }
         const data = await res.json();
-        setTurmasDocs(prev => aplicarNaLista(prev, data.atualizadoEm, data.atualizadoPor));
-        if (docAlvo.metadata?.bimestreKey === 'FINAL') {
-          carregarBaseAlunos(true);
-        }
+        persistedKeysRef.current.add(chaveTurma);
+        setTurmasDocs(prev =>
+          aplicarPatchFuncional(prev, data.deliberacao || patch, data.atualizadoEm, data.atualizadoPor)
+        );
         if (!silentToast) {
           const msgDossie =
             docAlvo.metadata?.bimestreKey === 'FINAL' && data.alunosDossieSincronizados > 0
@@ -769,12 +837,17 @@ export default function ConselhoBimestreEspecial() {
           showFeedback(`Deliberação do conselho salva${msgDossie}.`, 'success');
         }
       } catch (err: any) {
-        showFeedback(err?.message || 'Erro ao gravar deliberação.', 'error');
+        showFeedback(err?.message || 'Erro ao gravar deliberação. Tente novamente.', 'error');
+        pendingReloadAfterSaveRef.current = true;
       } finally {
-        setSalvandoDeliberacao(false);
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+        if (inFlightSavesRef.current === 0) {
+          setSalvandoDeliberacao(false);
+        }
+        flushReloadSePendente();
       }
     },
-    [turmasCombinadas, carregarBaseAlunos]
+    [flushReloadSePendente]
   );
 
   // Salvar lote de deliberações/resultados finais e turma do ano seguinte
@@ -838,23 +911,29 @@ export default function ConselhoBimestreEspecial() {
         return;
       }
 
+      const jaPersistida = persistedKeysRef.current.has(docAlvo.chaveTurmaBimestre);
+      inFlightSavesRef.current += 1;
       setSalvandoLote(true);
       try {
+        const bodyPayload: Record<string, any> = {
+          chaveTurmaBimestre: docAlvo.chaveTurmaBimestre,
+          updates
+        };
+        if (!jaPersistida) {
+          bodyPayload.metadataFallback = docAlvo.metadata;
+          bodyPayload.alunosRawFallback = docAlvo.alunosRaw;
+        }
         const res = await fetch('/api/conselho-especial/deliberacoes-lote', {
           method: 'POST',
           headers: getAuthHeaders(),
-          body: JSON.stringify({
-            chaveTurmaBimestre: docAlvo.chaveTurmaBimestre,
-            updates,
-            metadataFallback: docAlvo.metadata,
-            alunosRawFallback: docAlvo.alunosRaw
-          })
+          body: JSON.stringify(bodyPayload)
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.error || 'Erro ao atualizar turma em lote.');
         }
         const data = await res.json();
+        persistedKeysRef.current.add(docAlvo.chaveTurmaBimestre);
         setTurmasDocs(prev => {
           const existe = prev.some(t => t.chaveTurmaBimestre === docAlvo.chaveTurmaBimestre);
           const novoItem: ConselhoTurmaDoc = {
@@ -866,9 +945,6 @@ export default function ConselhoBimestreEspecial() {
             ? prev.map(t => (t.chaveTurmaBimestre === docAlvo.chaveTurmaBimestre ? novoItem : t))
             : [...prev, novoItem];
         });
-        if (docAlvo.metadata?.bimestreKey === 'FINAL') {
-          carregarBaseAlunos(true);
-        }
         showFeedback(
           modo === 'APROVAR_REGULARES'
             ? 'Estudantes regulares (<4 vermelhas e >=75% anual) aprovados para a próxima turma.'
@@ -878,10 +954,12 @@ export default function ConselhoBimestreEspecial() {
       } catch (err: any) {
         showFeedback(err?.message || 'Erro ao aplicar atualização em lote.', 'error');
       } finally {
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
         setSalvandoLote(false);
+        flushReloadSePendente();
       }
     },
-    [turmaAtualObj, carregarBaseAlunos]
+    [turmaAtualObj, flushReloadSePendente]
   );
 
   // Salvar explicitamente todo o Conselho Final e turmas de destino da turma atual (para Dossiê e Virada de Ano)
@@ -919,23 +997,29 @@ export default function ConselhoBimestreEspecial() {
       return;
     }
 
+    const jaPersistida = persistedKeysRef.current.has(docAlvo.chaveTurmaBimestre);
+    inFlightSavesRef.current += 1;
     setSalvandoLote(true);
     try {
+      const bodyPayload: Record<string, any> = {
+        chaveTurmaBimestre: docAlvo.chaveTurmaBimestre,
+        updates
+      };
+      if (!jaPersistida) {
+        bodyPayload.metadataFallback = docAlvo.metadata;
+        bodyPayload.alunosRawFallback = docAlvo.alunosRaw;
+      }
       const res = await fetch('/api/conselho-especial/deliberacoes-lote', {
         method: 'POST',
         headers: getAuthHeaders(),
-        body: JSON.stringify({
-          chaveTurmaBimestre: docAlvo.chaveTurmaBimestre,
-          updates,
-          metadataFallback: docAlvo.metadata,
-          alunosRawFallback: docAlvo.alunosRaw
-        })
+        body: JSON.stringify(bodyPayload)
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Erro ao salvar fechamento final da turma.');
       }
       const data = await res.json();
+      persistedKeysRef.current.add(docAlvo.chaveTurmaBimestre);
       setTurmasDocs(prev => {
         const existe = prev.some(t => t.chaveTurmaBimestre === docAlvo.chaveTurmaBimestre);
         const novoItem: ConselhoTurmaDoc = {
@@ -948,9 +1032,6 @@ export default function ConselhoBimestreEspecial() {
           : [...prev, novoItem];
       });
       setCustomTurmasDraft({});
-      if (docAlvo.metadata?.bimestreKey === 'FINAL') {
-        carregarBaseAlunos(true);
-      }
       showFeedback(
         `Conselho Final e turmas para ${anoLetivo + 1} salvos com sucesso (${data.alunosDossieSincronizados ?? 0} dossiês sincronizados)!`,
         'success'
@@ -958,31 +1039,39 @@ export default function ConselhoBimestreEspecial() {
     } catch (err: any) {
       showFeedback(err?.message || 'Erro ao salvar Conselho Final da turma.', 'error');
     } finally {
+      inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
       setSalvandoLote(false);
+      flushReloadSePendente();
     }
-  }, [turmaAtualObj, customTurmasDraft, anoLetivo, carregarBaseAlunos]);
+  }, [turmaAtualObj, customTurmasDraft, anoLetivo, flushReloadSePendente]);
 
   // Salvar síntese/observações gerais da turma
   const salvarObservacoesTurma = useCallback(async () => {
     if (!turmaAtualObj) return;
     const docAlvo = turmaAtualObj.doc;
     const chave = docAlvo.chaveTurmaBimestre;
+    const jaPersistida = persistedKeysRef.current.has(chave);
+    inFlightSavesRef.current += 1;
     setSalvandoObsTurma(true);
     try {
+      const bodyPayload: Record<string, any> = {
+        chaveTurmaBimestre: chave,
+        observacoesGeraisTurma: obsTurmaDraft
+      };
+      if (!jaPersistida) {
+        bodyPayload.metadataFallback = docAlvo.metadata;
+        bodyPayload.alunosRawFallback = docAlvo.alunosRaw;
+      }
       const res = await fetch('/api/conselho-especial/deliberacao', {
         method: 'PATCH',
         headers: getAuthHeaders(),
-        body: JSON.stringify({
-          chaveTurmaBimestre: chave,
-          observacoesGeraisTurma: obsTurmaDraft,
-          metadataFallback: docAlvo.metadata,
-          alunosRawFallback: docAlvo.alunosRaw
-        })
+        body: JSON.stringify(bodyPayload)
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Erro ao salvar observação.');
       }
+      persistedKeysRef.current.add(chave);
       setTurmasDocs(prev => {
         const existe = prev.some(t => t.chaveTurmaBimestre === chave);
         return existe
@@ -993,9 +1082,11 @@ export default function ConselhoBimestreEspecial() {
     } catch (err: any) {
       showFeedback(err?.message || 'Erro ao salvar síntese da turma.', 'error');
     } finally {
+      inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
       setSalvandoObsTurma(false);
+      flushReloadSePendente();
     }
-  }, [turmaAtualObj, obsTurmaDraft]);
+  }, [turmaAtualObj, obsTurmaDraft, flushReloadSePendente]);
 
   // Salvar Ata do Conselho da Turma (para geração de PDF com assinaturas)
   const salvarAtaTurma = useCallback(
@@ -1003,35 +1094,46 @@ export default function ConselhoBimestreEspecial() {
       if (!turmaAtualObj) return;
       const docAlvo = turmaAtualObj.doc;
       const chave = docAlvo.chaveTurmaBimestre;
-      const res = await fetch('/api/conselho-especial/deliberacao', {
-        method: 'PATCH',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
+      const jaPersistida = persistedKeysRef.current.has(chave);
+      inFlightSavesRef.current += 1;
+      try {
+        const bodyPayload: Record<string, any> = {
           chaveTurmaBimestre: chave,
-          ataConselho: ataData,
-          metadataFallback: docAlvo.metadata,
-          alunosRawFallback: docAlvo.alunosRaw
-        })
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Erro ao salvar rascunho da Ata.');
+          ataConselho: ataData
+        };
+        if (!jaPersistida) {
+          bodyPayload.metadataFallback = docAlvo.metadata;
+          bodyPayload.alunosRawFallback = docAlvo.alunosRaw;
+        }
+        const res = await fetch('/api/conselho-especial/deliberacao', {
+          method: 'PATCH',
+          headers: getAuthHeaders(),
+          body: JSON.stringify(bodyPayload)
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || 'Erro ao salvar rascunho da Ata.');
+        }
+        const data = await res.json();
+        persistedKeysRef.current.add(chave);
+        const ataSalva: AtaConselhoTurmaData = {
+          ...ataData,
+          atualizadoEm: data.atualizadoEm,
+          atualizadoPor: data.atualizadoPor
+        };
+        setTurmasDocs(prev => {
+          const existe = prev.some(t => t.chaveTurmaBimestre === chave);
+          return existe
+            ? prev.map(t => (t.chaveTurmaBimestre === chave ? { ...t, ataConselho: ataSalva } : t))
+            : [...prev, { ...docAlvo, ataConselho: ataSalva }];
+        });
+        showFeedback('Rascunho da Ata do Conselho salvo.', 'success');
+      } finally {
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+        flushReloadSePendente();
       }
-      const data = await res.json();
-      const ataSalva: AtaConselhoTurmaData = {
-        ...ataData,
-        atualizadoEm: data.atualizadoEm,
-        atualizadoPor: data.atualizadoPor
-      };
-      setTurmasDocs(prev => {
-        const existe = prev.some(t => t.chaveTurmaBimestre === chave);
-        return existe
-          ? prev.map(t => (t.chaveTurmaBimestre === chave ? { ...t, ataConselho: ataSalva } : t))
-          : [...prev, { ...docAlvo, ataConselho: ataSalva }];
-      });
-      showFeedback('Rascunho da Ata do Conselho salvo.', 'success');
     },
-    [turmaAtualObj]
+    [turmaAtualObj, flushReloadSePendente]
   );
 
   // Excluir Mapão de uma turma

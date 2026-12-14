@@ -371,7 +371,8 @@ function updateCacheItem(realName: string, id: string, data: Record<string, any>
   const idx = entry.docs.findIndex((d: any) =>
     String(d.id || '') === cleanId ||
     String(d.ra || '') === cleanId ||
-    String(d.docId || '') === cleanId
+    String(d.docId || '') === cleanId ||
+    String(d.chaveTurmaBimestre || '') === cleanId
   );
 
   const existingDoc = idx >= 0 ? entry.docs[idx] : {};
@@ -401,8 +402,8 @@ function updateCacheItem(realName: string, id: string, data: Record<string, any>
     }
   }
 
-  nextDoc.id = cleanId;
-  nextDoc.docId = cleanId;
+  nextDoc.id = (isMerge && existingDoc.id) ? existingDoc.id : cleanId;
+  nextDoc.docId = (isMerge && existingDoc.docId) ? existingDoc.docId : nextDoc.id;
   if (realName === 'alunos' && !nextDoc.ra) {
     nextDoc.ra = cleanId;
   }
@@ -426,8 +427,30 @@ function removeCacheItem(realName: string, id: string) {
   entry.docs = entry.docs.filter((d: any) => 
     String(d.id || '') !== cleanId && 
     String(d.ra || '') !== cleanId &&
-    String(d.docId || '') !== cleanId
+    String(d.docId || '') !== cleanId &&
+    String(d.chaveTurmaBimestre || '') !== cleanId
   );
+}
+
+/**
+ * Atualiza um documento específico no cache em RAM (Write-Through) sem invalidar toda a coleção
+ */
+export function patchCollectionCacheItem(
+  collectionName: string,
+  id: string,
+  data: Record<string, any>,
+  isMerge = true
+) {
+  const realName = resolveCollectionName(collectionName);
+  updateCacheItem(realName, id, data, isMerge);
+}
+
+/**
+ * Remove um documento específico do cache em RAM sem invalidar toda a coleção
+ */
+export function removeCollectionCacheItem(collectionName: string, id: string) {
+  const realName = resolveCollectionName(collectionName);
+  removeCacheItem(realName, id);
 }
 
 /**
@@ -451,7 +474,8 @@ export async function prewarmCache(): Promise<void> {
     'clovis_horarios_cache',
     'substituicoes_diarias',
     'frequencia_diaria',
-    'notificacoes_tutor'
+    'notificacoes_tutor',
+    'conselhos_bimestre'
   ];
 
   console.log('[MongoDB Prewarm] Pré-aquecendo coleções essenciais em paralelo...');

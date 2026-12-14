@@ -4,6 +4,8 @@
  * autenticando diretamente na coleção 'usuarios' do MongoDB Atlas.
  */
 
+import { getRealtimeClientId } from './mongoFirestoreBridge';
+
 export interface MongoUser {
   uid: string;
   id: string;
@@ -71,8 +73,10 @@ export function getAuthToken(): string | null {
 
 export function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
   const token = getAuthToken();
+  const clientId = getRealtimeClientId();
   return {
     'Content-Type': 'application/json',
+    ...(clientId ? { 'X-Client-Id': clientId } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...extraHeaders
   };

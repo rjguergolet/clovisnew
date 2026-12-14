@@ -42,7 +42,7 @@ async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
   return '';
 }
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached } from './src/server/mongodb.ts';
+import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached, patchCollectionCacheItem, removeCollectionCacheItem } from './src/server/mongodb.ts';
 import { parseBoletimSEDText, limparNomeDisciplina, mesclarDisciplinaBoletim } from './src/modules/boletimPdfParser.ts';
 import { parseRelatorioFrequenciaSED, normalizarNomeTurmaSED, normalizarRaSED } from './src/modules/frequenciaSedPdfParser.ts';
 import {
@@ -3261,28 +3261,34 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
   });
 
-  // GET: Listar todas as turmas salvas do Conselho de Bimestre
+  // GET: Listar todas as turmas salvas do Conselho de Bimestre (servido em <1ms via cache RAM aquecido)
   app.get('/api/conselho-especial/turmas', async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
 
-      const db = await getDatabase();
-      const filter: Record<string, any> = {};
-      if (req.query.bimestreKey && String(req.query.bimestreKey).toUpperCase() !== 'TODOS') {
-        filter['metadata.bimestreKey'] = String(req.query.bimestreKey).toUpperCase();
-      }
-      if (req.query.anoLetivo) {
-        const ano = parseInt(String(req.query.anoLetivo), 10);
-        if (!Number.isNaN(ano)) filter['metadata.anoLetivo'] = ano;
-      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
-      const docs = await db.collection('conselhos_bimestre').find(filter).toArray();
-      const formatados = docs.map(d => {
+      const bimFilter =
+        req.query.bimestreKey && String(req.query.bimestreKey).toUpperCase() !== 'TODOS'
+          ? String(req.query.bimestreKey).toUpperCase()
+          : '';
+      const anoParsed = req.query.anoLetivo ? parseInt(String(req.query.anoLetivo), 10) : NaN;
+      const anoFilter = !Number.isNaN(anoParsed) ? anoParsed : null;
+
+      const allDocs = await getDocs<any>('conselhos_bimestre');
+      const filtrados = allDocs.filter(d => {
+        if (!d || typeof d !== 'object') return false;
+        if (bimFilter && String(d.metadata?.bimestreKey || '').toUpperCase() !== bimFilter) return false;
+        if (anoFilter !== null && Number(d.metadata?.anoLetivo) !== anoFilter) return false;
+        return true;
+      });
+
+      const formatados = filtrados.map(d => {
         const { _id, id: _legacyId, ...rest } = d;
         return {
           ...rest,
-          docId: _id?.toString?.() || rest.chaveTurmaBimestre
+          docId: rest.docId || _legacyId || _id?.toString?.() || rest.chaveTurmaBimestre
         };
       });
 
@@ -3392,6 +3398,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         { $set: payload },
         { upsert: true }
       );
+      patchCollectionCacheItem('conselhos_bimestre', chaveTurmaBimestre, payload, true);
 
       // Se o 4º Bimestre foi atualizado e já existir um Conselho Final salvo desta turma, reconsolida automaticamente
       if (bimKey === '4B') {
@@ -3407,36 +3414,34 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             metadataFinalParaSalvar.disciplinas || [],
             docFinalExistente.metadata?.disciplinas || []
           );
+          const finalReconPatch = {
+            alunosRaw: reconsolidado.alunos,
+            metadata: {
+              ...(docFinalExistente.metadata || {}),
+              totalAulasDadas: metadataFinalParaSalvar.totalAulasDadas || docFinalExistente.metadata?.totalAulasDadas || 0,
+              totalAulasDadasEletiva:
+                metadataFinalParaSalvar.totalAulasDadasEletiva || docFinalExistente.metadata?.totalAulasDadasEletiva || 0,
+              disciplinas: reconsolidado.disciplinas,
+              base4BConsolidada: true,
+              possuiNotasMapaoFinal: reconsolidado.possuiNotasFinais,
+              totalAlunosComNotaFinal: reconsolidado.totalComNotasFinais
+            },
+            atualizadoEm: nowIso
+          };
           await col.updateOne(
             { chaveTurmaBimestre: chaveFinalExistente },
-            {
-              $set: {
-                alunosRaw: reconsolidado.alunos,
-                metadata: {
-                  ...(docFinalExistente.metadata || {}),
-                  totalAulasDadas: metadataFinalParaSalvar.totalAulasDadas || docFinalExistente.metadata?.totalAulasDadas || 0,
-                  totalAulasDadasEletiva:
-                    metadataFinalParaSalvar.totalAulasDadasEletiva || docFinalExistente.metadata?.totalAulasDadasEletiva || 0,
-                  disciplinas: reconsolidado.disciplinas,
-                  base4BConsolidada: true,
-                  possuiNotasMapaoFinal: reconsolidado.possuiNotasFinais,
-                  totalAlunosComNotaFinal: reconsolidado.totalComNotasFinais
-                },
-                atualizadoEm: nowIso
-              }
-            }
+            { $set: finalReconPatch }
           );
+          patchCollectionCacheItem('conselhos_bimestre', chaveFinalExistente, finalReconPatch, true);
         }
       }
 
-      // Sincroniza fechamento_notas.<bimKey> na coleção 'alunos' para manter o boletim escolar atualizado
+      // Sincroniza fechamento_notas.<bimKey> na coleção 'alunos' para manter o boletim escolar atualizado (mantendo cache RAM aquecido)
       let alunosBoletimSincronizados = 0;
       if (sincronizarBoletimAlunos !== false && alunosParaSalvar.length > 0) {
         try {
           const alunosCol = db.collection('alunos');
-          const allAlunosDb = await alunosCol
-            .find({}, { projection: { _id: 1, id: 1, ra: 1, nome: 1, turma: 1, serie: 1 } })
-            .toArray();
+          const allAlunosDb = await getDocs<any>('alunos');
 
           const turmaChaveAlvo = gerarChaveTurma(String(metadata.turmaNormalizada || metadata.turmaOriginal || ''));
           const byTurma = allAlunosDb.filter(
@@ -3469,10 +3474,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           };
 
           const bulkOps: any[] = [];
+          const cachePatches: Array<{ alunoId: string; setFields: Record<string, any> }> = [];
           for (const al of alunosParaSalvar) {
             if (!al?.nome) continue;
             const matched = findAlunoMatch(al.nome);
-            if (!matched) continue;
+            const matchedKey = String(matched?.ra || matched?.id || '').trim();
+            if (!matched || !matchedKey) continue;
 
             const disciplinasSync: Record<string, any> = {};
             if (al.disciplinas && typeof al.disciplinas === 'object') {
@@ -3521,14 +3528,18 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
             bulkOps.push({
               updateOne: {
-                filter: { _id: matched._id },
+                filter: buildDocumentQuery(matchedKey),
                 update: { $set: setFields }
               }
             });
+            cachePatches.push({ alunoId: matchedKey, setFields });
           }
 
           if (bulkOps.length > 0) {
             await alunosCol.bulkWrite(bulkOps, { ordered: false });
+            for (const cp of cachePatches) {
+              patchCollectionCacheItem('alunos', cp.alunoId, cp.setFields, true);
+            }
             alunosBoletimSincronizados = bulkOps.length;
           }
         } catch (syncErr: any) {
@@ -3536,10 +3547,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         }
       }
 
-      invalidateCollectionCache('conselhos_bimestre');
       emitRealtimeChange('conselhos_bimestre', chaveTurmaBimestre, 'set');
       if (alunosBoletimSincronizados > 0) {
-        invalidateCollectionCache('alunos');
         emitRealtimeChange('alunos', undefined, 'batch');
       }
 
@@ -3551,6 +3560,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
   });
 
   // Helper interno: sincroniza parecer individual, resultado final e turma seguinte do Conselho Final no Dossiê do estudante ('alunos')
+  // Lê da RAM aquecida (0ms) e faz write-through direto no cache RAM sem jamais invalidar os 22MB da coleção 'alunos'
   const sincronizarConselhoFinalNoDossieAlunos = async (
     db: any,
     metadata: any,
@@ -3564,12 +3574,10 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const bimKey = String(metadata?.bimestreKey || '').toUpperCase();
       if (bimKey !== 'FINAL' || !Array.isArray(chavesAlvo) || chavesAlvo.length === 0) return 0;
 
-      const alunosCol = db.collection('alunos');
-      const allAlunosDb = await alunosCol
-        .find({}, { projection: { _id: 1, ra: 1, nome: 1, turma: 1, serie: 1 } })
-        .toArray();
+      const allAlunosDb = await getDocs<any>('alunos');
       if (!allAlunosDb.length) return 0;
 
+      const alunosCol = db.collection('alunos');
       const turmaChaveAlvo = gerarChaveTurma(String(metadata?.turmaNormalizada || metadata?.turmaOriginal || ''));
       const byTurma = allAlunosDb.filter(
         (a: any) => gerarChaveTurma(String(a.turma || a.serie || '')) === turmaChaveAlvo
@@ -3610,6 +3618,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       });
 
       const bulkOps: any[] = [];
+      const cachePatches: Array<{ alunoId: string; setFields: Record<string, any> }> = [];
+
       for (const chaveAluno of chavesAlvo) {
         const delib = deliberacoesMap?.[chaveAluno];
         if (!delib || typeof delib !== 'object') continue;
@@ -3618,7 +3628,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         const nomeFallback = chaveAluno.replace(/^n\d+_/, '').replace(/_/g, ' ');
         const nomeAlvo = alRaw?.nome || nomeFallback;
         const matched = findAlunoMatch(nomeAlvo);
-        if (!matched) continue;
+        const matchedKey = String(matched?.ra || matched?.id || '').trim();
+        if (!matched || !matchedKey) continue;
 
         const statusKey = String(delib.status || 'PENDENTE');
         const resFinalKey = String(delib.resultadoFinal || 'PENDENTE');
@@ -3652,14 +3663,18 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
         bulkOps.push({
           updateOne: {
-            filter: { _id: matched._id },
+            filter: buildDocumentQuery(matchedKey),
             update: { $set: setFields }
           }
         });
+        cachePatches.push({ alunoId: matchedKey, setFields });
       }
 
       if (bulkOps.length > 0) {
         await alunosCol.bulkWrite(bulkOps, { ordered: false });
+        for (const cp of cachePatches) {
+          patchCollectionCacheItem('alunos', cp.alunoId, cp.setFields, true);
+        }
         return bulkOps.length;
       }
     } catch (err: any) {
@@ -3668,7 +3683,14 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     return 0;
   };
 
-  // PATCH: Atualizar deliberação individual, observação geral ou Ata do Conselho (com upsert seguro para turmas vindas do Boletim)
+  const isSafeConselhoFieldKey = (k: string): boolean => {
+    if (!k || typeof k !== 'string') return false;
+    if (k.includes('.') || k.includes('$')) return false;
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') return false;
+    return true;
+  };
+
+  // PATCH: Atualizar deliberação individual, observação geral ou Ata do Conselho (com merge seguro de campos e cache RAM write-through)
   app.patch('/api/conselho-especial/deliberacao', async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
@@ -3684,27 +3706,64 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         alunosRawFallback
       } = req.body || {};
 
-      if (!chaveTurmaBimestre) {
+      const chaveStr = String(chaveTurmaBimestre || '').trim();
+      if (!chaveStr) {
         return res.status(400).json({ error: 'Chave da turma/bimestre é obrigatória.' });
+      }
+      const safeChaveAluno = chaveAluno ? String(chaveAluno).trim() : '';
+      if (safeChaveAluno && !isSafeConselhoFieldKey(safeChaveAluno)) {
+        return res.status(400).json({ error: 'Chave do estudante inválida.' });
       }
 
       const db = await getDatabase();
       const col = db.collection('conselhos_bimestre');
       const nowIso = new Date().toISOString();
-      const setPayload: Record<string, any> = { atualizadoEm: nowIso };
       const userName = user.nome || user.email;
 
-      if (chaveAluno && deliberacao && typeof deliberacao === 'object') {
-        const cleanDelib: Record<string, any> = {
-          status: String(deliberacao.status || 'PENDENTE'),
-          parecer: String(deliberacao.parecer || ''),
+      const existing = await col.findOne({ chaveTurmaBimestre: chaveStr });
+      const setPayload: Record<string, any> = { atualizadoEm: nowIso };
+      let mergedDelib: Record<string, any> | undefined;
+
+      if (safeChaveAluno && deliberacao && typeof deliberacao === 'object') {
+        const atualNoBanco =
+          existing?.deliberacoes && typeof existing.deliberacoes === 'object'
+            ? existing.deliberacoes[safeChaveAluno] || {}
+            : {};
+
+        // Merge seguro por campo: preserva campos não enviados no patch parcial (evita perda em cliques rápidos)
+        const nextDelib: Record<string, any> = {
+          status:
+            deliberacao.status !== undefined
+              ? String(deliberacao.status || 'PENDENTE')
+              : String(atualNoBanco.status || 'PENDENTE'),
+          parecer:
+            deliberacao.parecer !== undefined
+              ? String(deliberacao.parecer ?? '')
+              : String(atualNoBanco.parecer || ''),
           atualizadoPor: userName,
           atualizadoEm: nowIso
         };
-        if (deliberacao.aeeManual !== undefined) cleanDelib.aeeManual = deliberacao.aeeManual;
-        if (deliberacao.resultadoFinal !== undefined) cleanDelib.resultadoFinal = String(deliberacao.resultadoFinal);
-        if (deliberacao.turmaAnoSeguinte !== undefined) cleanDelib.turmaAnoSeguinte = String(deliberacao.turmaAnoSeguinte);
-        setPayload[`deliberacoes.${chaveAluno}`] = cleanDelib;
+
+        if (deliberacao.aeeManual !== undefined) {
+          nextDelib.aeeManual = deliberacao.aeeManual;
+        } else if (atualNoBanco.aeeManual !== undefined) {
+          nextDelib.aeeManual = atualNoBanco.aeeManual;
+        }
+
+        if (deliberacao.resultadoFinal !== undefined) {
+          nextDelib.resultadoFinal = String(deliberacao.resultadoFinal);
+        } else if (atualNoBanco.resultadoFinal !== undefined) {
+          nextDelib.resultadoFinal = String(atualNoBanco.resultadoFinal);
+        }
+
+        if (deliberacao.turmaAnoSeguinte !== undefined) {
+          nextDelib.turmaAnoSeguinte = String(deliberacao.turmaAnoSeguinte);
+        } else if (atualNoBanco.turmaAnoSeguinte !== undefined) {
+          nextDelib.turmaAnoSeguinte = String(atualNoBanco.turmaAnoSeguinte);
+        }
+
+        mergedDelib = nextDelib;
+        setPayload[`deliberacoes.${safeChaveAluno}`] = mergedDelib;
       }
 
       if (observacoesGeraisTurma !== undefined) {
@@ -3720,11 +3779,10 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         };
       }
 
-      const existing = await col.findOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) });
       if (!existing) {
         if (metadataFallback && Array.isArray(alunosRawFallback)) {
           const novoDoc: Record<string, any> = {
-            chaveTurmaBimestre: String(chaveTurmaBimestre),
+            chaveTurmaBimestre: chaveStr,
             metadata: metadataFallback,
             alunosRaw: alunosRawFallback,
             origemDados: 'BOLETIM_SISTEMA',
@@ -3732,37 +3790,37 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             observacoesGeraisTurma: observacoesGeraisTurma !== undefined ? String(observacoesGeraisTurma) : '',
             importadoPor: userName,
             importadoEm: nowIso,
-            ...setPayload
+            atualizadoEm: nowIso
           };
-          if (chaveAluno && setPayload[`deliberacoes.${chaveAluno}`]) {
-            novoDoc.deliberacoes = { [chaveAluno]: setPayload[`deliberacoes.${chaveAluno}`] };
-            delete novoDoc[`deliberacoes.${chaveAluno}`];
+          if (safeChaveAluno && mergedDelib) {
+            novoDoc.deliberacoes = { [safeChaveAluno]: mergedDelib };
+          }
+          if (setPayload.ataConselho) {
+            novoDoc.ataConselho = setPayload.ataConselho;
           }
           await col.updateOne(
-            { chaveTurmaBimestre: String(chaveTurmaBimestre) },
+            { chaveTurmaBimestre: chaveStr },
             { $set: novoDoc },
             { upsert: true }
           );
+          patchCollectionCacheItem('conselhos_bimestre', chaveStr, novoDoc, true);
+
           const alunosDossieSincronizados =
-            chaveAluno && setPayload[`deliberacoes.${chaveAluno}`]
+            safeChaveAluno && mergedDelib
               ? await sincronizarConselhoFinalNoDossieAlunos(
                   db,
                   metadataFallback,
                   alunosRawFallback,
                   novoDoc.deliberacoes,
-                  [chaveAluno],
+                  [safeChaveAluno],
                   userName,
                   nowIso
                 )
               : 0;
-          invalidateCollectionCache('conselhos_bimestre');
-          emitRealtimeChange('conselhos_bimestre', String(chaveTurmaBimestre), 'update');
-          if (alunosDossieSincronizados > 0) {
-            invalidateCollectionCache('alunos');
-            emitRealtimeChange('alunos', undefined, 'batch');
-          }
+          emitRealtimeChange('conselhos_bimestre', chaveStr, 'update');
           return res.json({
             sucesso: true,
+            deliberacao: mergedDelib,
             atualizadoEm: nowIso,
             atualizadoPor: userName,
             alunosDossieSincronizados
@@ -3771,30 +3829,27 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         return res.status(404).json({ error: 'Turma não encontrada neste bimestre.' });
       }
 
-      await col.updateOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) }, { $set: setPayload });
+      await col.updateOne({ chaveTurmaBimestre: chaveStr }, { $set: setPayload });
+      patchCollectionCacheItem('conselhos_bimestre', chaveStr, setPayload, true);
 
       const alunosDossieSincronizados =
-        chaveAluno && setPayload[`deliberacoes.${chaveAluno}`]
+        safeChaveAluno && mergedDelib
           ? await sincronizarConselhoFinalNoDossieAlunos(
               db,
               existing.metadata || metadataFallback,
               existing.alunosRaw || alunosRawFallback || [],
-              { [chaveAluno]: setPayload[`deliberacoes.${chaveAluno}`] },
-              [chaveAluno],
+              { [safeChaveAluno]: mergedDelib },
+              [safeChaveAluno],
               userName,
               nowIso
             )
           : 0;
 
-      invalidateCollectionCache('conselhos_bimestre');
-      emitRealtimeChange('conselhos_bimestre', String(chaveTurmaBimestre), 'update');
-      if (alunosDossieSincronizados > 0) {
-        invalidateCollectionCache('alunos');
-        emitRealtimeChange('alunos', undefined, 'batch');
-      }
+      emitRealtimeChange('conselhos_bimestre', chaveStr, 'update');
 
       res.json({
         sucesso: true,
+        deliberacao: mergedDelib,
         atualizadoEm: nowIso,
         atualizadoPor: userName,
         alunosDossieSincronizados
@@ -3812,24 +3867,27 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       if (!user) return;
 
       const { chaveTurmaBimestre, updates, metadataFallback, alunosRawFallback } = req.body || {};
-      if (!chaveTurmaBimestre || !updates || typeof updates !== 'object') {
+      const chaveStr = String(chaveTurmaBimestre || '').trim();
+      if (!chaveStr || !updates || typeof updates !== 'object') {
         return res.status(400).json({ error: 'Chave da turma e mapa de atualizações são obrigatórios.' });
       }
 
       const db = await getDatabase();
       const col = db.collection('conselhos_bimestre');
       const nowIso = new Date().toISOString();
-      const existing = await col.findOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) });
+      const userName = user.nome || user.email;
+      const existing = await col.findOne({ chaveTurmaBimestre: chaveStr });
       const deliberacoesAtuais =
         existing?.deliberacoes && typeof existing.deliberacoes === 'object' ? { ...existing.deliberacoes } : {};
 
+      const chavesValidas: string[] = [];
       for (const [chaveAluno, patch] of Object.entries<any>(updates)) {
-        if (!chaveAluno || !patch || typeof patch !== 'object') continue;
+        if (!isSafeConselhoFieldKey(chaveAluno) || !patch || typeof patch !== 'object') continue;
         const atual = deliberacoesAtuais[chaveAluno] || { status: 'PENDENTE', parecer: '' };
         const merged: Record<string, any> = {
           status: String(patch.status ?? atual.status ?? 'PENDENTE'),
           parecer: String(patch.parecer ?? atual.parecer ?? ''),
-          atualizadoPor: user.nome || user.email,
+          atualizadoPor: userName,
           atualizadoEm: nowIso
         };
         if (patch.aeeManual !== undefined || atual.aeeManual !== undefined) {
@@ -3842,33 +3900,40 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           merged.turmaAnoSeguinte = String(patch.turmaAnoSeguinte ?? atual.turmaAnoSeguinte);
         }
         deliberacoesAtuais[chaveAluno] = merged;
+        chavesValidas.push(chaveAluno);
       }
 
       if (!existing) {
         if (!metadataFallback || !Array.isArray(alunosRawFallback)) {
           return res.status(404).json({ error: 'Turma não encontrada para atualização em lote.' });
         }
+        const novoDocLote = {
+          chaveTurmaBimestre: chaveStr,
+          metadata: metadataFallback,
+          alunosRaw: alunosRawFallback,
+          origemDados: 'BOLETIM_SISTEMA',
+          deliberacoes: deliberacoesAtuais,
+          observacoesGeraisTurma: '',
+          importadoPor: userName,
+          importadoEm: nowIso,
+          atualizadoEm: nowIso
+        };
         await col.updateOne(
-          { chaveTurmaBimestre: String(chaveTurmaBimestre) },
-          {
-            $set: {
-              chaveTurmaBimestre: String(chaveTurmaBimestre),
-              metadata: metadataFallback,
-              alunosRaw: alunosRawFallback,
-              origemDados: 'BOLETIM_SISTEMA',
-              deliberacoes: deliberacoesAtuais,
-              observacoesGeraisTurma: '',
-              importadoPor: user.nome || user.email,
-              importadoEm: nowIso,
-              atualizadoEm: nowIso
-            }
-          },
+          { chaveTurmaBimestre: chaveStr },
+          { $set: novoDocLote },
           { upsert: true }
         );
+        patchCollectionCacheItem('conselhos_bimestre', chaveStr, novoDocLote, true);
       } else {
         await col.updateOne(
-          { chaveTurmaBimestre: String(chaveTurmaBimestre) },
+          { chaveTurmaBimestre: chaveStr },
           { $set: { deliberacoes: deliberacoesAtuais, atualizadoEm: nowIso } }
+        );
+        patchCollectionCacheItem(
+          'conselhos_bimestre',
+          chaveStr,
+          { deliberacoes: deliberacoesAtuais, atualizadoEm: nowIso },
+          true
         );
       }
 
@@ -3877,23 +3942,18 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         existing?.metadata || metadataFallback,
         existing?.alunosRaw || alunosRawFallback || [],
         deliberacoesAtuais,
-        Object.keys(updates),
-        user.nome || user.email,
+        chavesValidas,
+        userName,
         nowIso
       );
 
-      invalidateCollectionCache('conselhos_bimestre');
-      emitRealtimeChange('conselhos_bimestre', String(chaveTurmaBimestre), 'batch');
-      if (alunosDossieSincronizados > 0) {
-        invalidateCollectionCache('alunos');
-        emitRealtimeChange('alunos', undefined, 'batch');
-      }
+      emitRealtimeChange('conselhos_bimestre', chaveStr, 'batch');
 
       res.json({
         sucesso: true,
         deliberacoes: deliberacoesAtuais,
         atualizadoEm: nowIso,
-        atualizadoPor: user.nome || user.email,
+        atualizadoPor: userName,
         alunosDossieSincronizados
       });
     } catch (err: any) {
@@ -3960,7 +4020,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       const db = await getDatabase();
       await db.collection('conselhos_bimestre').deleteOne({ chaveTurmaBimestre: chave });
-      invalidateCollectionCache('conselhos_bimestre');
+      removeCollectionCacheItem('conselhos_bimestre', chave);
       emitRealtimeChange('conselhos_bimestre', chave, 'delete');
       res.json({ sucesso: true });
     } catch (err: any) {
