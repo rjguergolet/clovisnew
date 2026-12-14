@@ -134,7 +134,9 @@ export interface AtaConselhoTurmaData {
   decisoesEncaminhamentos: string;
   direcaoNome: string;
   viceDirecaoNome: string;
+  viceDirecaoNomes?: string[];
   cgpgNome: string;
+  cgpgNomes?: string[];
   professores: ParticipanteAssinaturaAta[];
   alunosRepresentantes: ParticipanteAssinaturaAta[];
   convidados: ParticipanteAssinaturaAta[];

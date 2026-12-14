@@ -808,21 +808,58 @@ export async function exportarAtaConselhoOficialPDF(
     curY += 2;
   };
 
-  // 1. Equipe Gestora (Direção, Vice-Direção, CGPG)
-  renderGrupoAssinaturas('ASSINATURAS — EQUIPE GESTORA (DIREÇÃO, VICE-DIREÇÃO E CGPG)', [
-    {
-      linha1: ata.direcaoNome?.trim() || 'Direção Escolar',
-      linha2: ata.direcaoNome?.trim() ? 'Direção Escolar' : 'Assinatura e Carimbo'
-    },
-    {
-      linha1: ata.viceDirecaoNome?.trim() || 'Vice-Direção Escolar',
-      linha2: ata.viceDirecaoNome?.trim() ? 'Vice-Direção Escolar' : 'Assinatura e Carimbo'
-    },
-    {
-      linha1: ata.cgpgNome?.trim() || 'CGPG · Coordenação Geral de Gestão Pedagógica',
-      linha2: ata.cgpgNome?.trim() ? 'CGPG · Coordenação Pedagógica' : 'Assinatura e Carimbo'
-    }
-  ]);
+  // 1. Equipe Gestora (Direção, todos os Vice-Diretores e CGPG)
+  const gestaoAssinaturas: Array<{ linha1: string; linha2?: string }> = [];
+
+  const dirNome = String(ata.direcaoNome || '').trim();
+  gestaoAssinaturas.push({
+    linha1: dirNome || 'Direção Escolar',
+    linha2: dirNome ? 'Direção Escolar' : 'Assinatura e Carimbo'
+  });
+
+  const vicesListaPdf = Array.isArray(ata.viceDirecaoNomes) && ata.viceDirecaoNomes.length > 0
+    ? ata.viceDirecaoNomes.map(v => String(v || '').trim()).filter(Boolean)
+    : String(ata.viceDirecaoNome || '')
+        .split(/[;\n]+/)
+        .map(v => v.trim())
+        .filter(Boolean);
+
+  if (vicesListaPdf.length > 0) {
+    vicesListaPdf.forEach(nomeVice => {
+      gestaoAssinaturas.push({
+        linha1: nomeVice,
+        linha2: 'Vice-Direção Escolar'
+      });
+    });
+  } else {
+    gestaoAssinaturas.push({
+      linha1: 'Vice-Direção Escolar',
+      linha2: 'Assinatura e Carimbo'
+    });
+  }
+
+  const cgpgsListaPdf = Array.isArray(ata.cgpgNomes) && ata.cgpgNomes.length > 0
+    ? ata.cgpgNomes.map(c => String(c || '').trim()).filter(Boolean)
+    : String(ata.cgpgNome || '')
+        .split(/[;\n]+/)
+        .map(c => c.trim())
+        .filter(Boolean);
+
+  if (cgpgsListaPdf.length > 0) {
+    cgpgsListaPdf.forEach(nomeCgpg => {
+      gestaoAssinaturas.push({
+        linha1: nomeCgpg,
+        linha2: 'CGPG · Coordenação Pedagógica'
+      });
+    });
+  } else {
+    gestaoAssinaturas.push({
+      linha1: 'CGPG · Coordenação Geral de Gestão Pedagógica',
+      linha2: 'Assinatura e Carimbo'
+    });
+  }
+
+  renderGrupoAssinaturas('ASSINATURAS — EQUIPE GESTORA (DIREÇÃO, VICE-DIREÇÃO E CGPG)', gestaoAssinaturas);
 
   // 2. Professores (Vários docentes + linhas extras em branco para assinatura presencial)
   const profAssinaturas: Array<{ linha1: string; linha2?: string }> = (ata.professores || [])

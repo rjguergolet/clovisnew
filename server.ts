@@ -3962,43 +3962,195 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
   });
 
-  // GET: Listar equipe gestora e docentes da escola para seleção rápida na Ata do Conselho
+  // GET: Listar equipe gestora (Diretor, todos os Vices, CGPG via 'usuarios') e docentes da turma (via horário 'clovis_horarios_cache')
   app.get('/api/conselho-especial/participantes', async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
 
-      const db = await getDatabase();
-      const usuariosDocs = await db
-        .collection('usuarios')
-        .find({}, { projection: { senha: 0, password: 0, hash: 0, _id: 0 } })
-        .toArray();
+      const turmaParam = String(req.query.turma || '').trim();
 
+      const extrairChaveTurmaHorario = (raw: string): string => {
+        const norm = normalizarTextoComparacao(raw);
+        if (!norm) return '';
+        const m = norm.match(/^(\d)\s*(?:O|A|º|ª)?\s*(?:ANO|SERIE)?\s*([A-Z])\b/);
+        if (m) return `${m[1]}${m[2]}`;
+        const m2 = norm.match(/^(\d)([A-Z])(?:\s|$)/);
+        if (m2) return `${m2[1]}${m2[2]}`;
+        return '';
+      };
+
+      const isDisciplinaNaoRegencia = (disc: string): boolean => {
+        const d = normalizarTextoComparacao(disc);
+        if (!d || d === '-') return true;
+        return /\b(ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|FORMACAO|ATENDIMENTO|TUTORIA)\b/.test(d);
+      };
+
+      const [usuariosDocs, horariosDocs] = await Promise.all([
+        getDocs<any>('usuarios'),
+        getDocs<any>('clovis_horarios_cache')
+      ]);
+
+      interface UsuarioLimpo {
+        nome: string;
+        cargo: string;
+        roleNorm: string;
+        disciplina: string;
+        professorVinculado: string;
+        nomeNorm: string;
+        vincNorm: string;
+      }
+
+      const usuariosAtivos: UsuarioLimpo[] = [];
       const seen = new Map<string, { nome: string; cargo: string; roleNorm: string; disciplina: string }>();
 
       for (const u of usuariosDocs) {
+        if (u?.ativo === false || String(u?.status || '').trim().toUpperCase() === 'INATIVO') continue;
         const nome = String(u?.nome || '').trim();
         if (!nome || nome.length < 2) continue;
         const roleNorm = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || u?.role);
         const key = normalizarTextoComparacao(nome);
+        const profVinc = String(u?.professorVinculado || '').trim();
+        const disc = String(u?.disciplina || u?.componente || '').trim();
+
         if (!seen.has(key)) {
           seen.set(key, {
             nome,
             cargo: String(u?.cargo || roleNorm).trim(),
             roleNorm,
-            disciplina: String(u?.disciplina || u?.componente || '').trim()
+            disciplina: disc
+          });
+          usuariosAtivos.push({
+            nome,
+            cargo: String(u?.cargo || roleNorm).trim(),
+            roleNorm,
+            disciplina: disc,
+            professorVinculado: profVinc,
+            nomeNorm: key,
+            vincNorm: normalizarTextoComparacao(profVinc)
           });
         }
       }
 
+      // Resolve o apelido usado no horário (ex: 'RITA DE CÁSSIA', 'ALINE', 'ELISANGELA') para o nome oficial em 'usuarios'
+      const resolverUsuarioPorHorario = (profHorario: string): UsuarioLimpo | null => {
+        const hNorm = normalizarTextoComparacao(profHorario);
+        if (!hNorm) return null;
+
+        // 1. Match exato por professorVinculado
+        const exVinc = usuariosAtivos.find(u => u.vincNorm && u.vincNorm === hNorm);
+        if (exVinc) return exVinc;
+
+        // 2. Match exato por nome completo
+        const exNome = usuariosAtivos.find(u => u.nomeNorm === hNorm);
+        if (exNome) return exNome;
+
+        // 3. Nome completo começa com o nome do horário (ex: 'RITA DE CASSIA' -> 'RITA DE CASSIA MORMITO')
+        const startsNome = usuariosAtivos.filter(
+          u => u.nomeNorm === hNorm || u.nomeNorm.startsWith(`${hNorm} `)
+        );
+        if (startsNome.length === 1) return startsNome[0];
+
+        // 4. professorVinculado é o primeiro token do nome do horário (ex: 'RITA' dentro de 'RITA DE CASSIA')
+        const hFirst = hNorm.split(' ')[0];
+        if (hFirst && hFirst.length >= 3) {
+          const byFirstVinc = usuariosAtivos.filter(
+            u => u.vincNorm && (u.vincNorm === hFirst || hNorm.startsWith(`${u.vincNorm} `))
+          );
+          if (byFirstVinc.length === 1) return byFirstVinc[0];
+        }
+
+        return null;
+      };
+
+      // Mapeia disciplinas gerais por professor (para enriquecer a lista de professores do sistema)
+      // e os professores específicos que dão aula para a turma solicitada
+      const targetTurmaKey = extrairChaveTurmaHorario(turmaParam);
+      const discGeralPorProfKey = new Map<string, Set<string>>();
+      const profsTurmaMap = new Map<
+        string,
+        { nome: string; cargo: string; roleNorm: string; apelidoHorario: string; disciplinas: Set<string> }
+      >();
+
+      for (const h of horariosDocs) {
+        const profRaw = String(h?.professor || '').trim();
+        const turmaRaw = String(h?.turma || '').trim();
+        const discRaw = String(h?.disciplina || '').trim();
+        if (!profRaw || profRaw === '-') continue;
+
+        const slotTurmaKey = extrairChaveTurmaHorario(turmaRaw);
+        if (!slotTurmaKey || isDisciplinaNaoRegencia(discRaw)) continue;
+
+        const usuarioMatch = resolverUsuarioPorHorario(profRaw);
+        const nomeFinal = usuarioMatch ? usuarioMatch.nome : profRaw;
+        const nomeKey = normalizarTextoComparacao(nomeFinal);
+
+        if (!discGeralPorProfKey.has(nomeKey)) discGeralPorProfKey.set(nomeKey, new Set());
+        discGeralPorProfKey.get(nomeKey)!.add(discRaw);
+
+        // Garante que docentes presentes no horário mesmo sem cadastro em 'usuarios' (ex: MÁRCIO, MARCELO) apareçam na lista
+        if (!seen.has(nomeKey)) {
+          seen.set(nomeKey, {
+            nome: nomeFinal,
+            cargo: 'PROFESSOR',
+            roleNorm: 'PROFESSOR',
+            disciplina: discRaw
+          });
+        }
+
+        if (targetTurmaKey && slotTurmaKey === targetTurmaKey) {
+          if (!profsTurmaMap.has(nomeKey)) {
+            profsTurmaMap.set(nomeKey, {
+              nome: nomeFinal,
+              cargo: usuarioMatch?.cargo || 'PROFESSOR',
+              roleNorm: usuarioMatch?.roleNorm || 'PROFESSOR',
+              apelidoHorario: profRaw,
+              disciplinas: new Set<string>()
+            });
+          }
+          profsTurmaMap.get(nomeKey)!.disciplinas.add(discRaw);
+        }
+      }
+
+      // Enriquece a disciplina dos docentes sem disciplina cadastrada em 'usuarios' usando o horário escolar
+      for (const [key, item] of seen.entries()) {
+        if (!item.disciplina) {
+          const ds = discGeralPorProfKey.get(key);
+          if (ds && ds.size > 0) {
+            item.disciplina = Array.from(ds).slice(0, 3).join(', ');
+          }
+        }
+      }
+
       const lista = Array.from(seen.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-      const gestao = lista.filter(p => ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(p.roleNorm));
+      const gestao = lista.filter(p => ['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'SENIOR_GOE'].includes(p.roleNorm));
       const professores = lista.filter(p => ['PROFESSOR', 'PAAC'].includes(p.roleNorm));
+
+      const diretores = lista.filter(p => p.roleNorm === 'DIRETOR');
+      const vices = lista.filter(p => p.roleNorm === 'VICE_DIRETOR');
+      const cgpgs = lista.filter(p => p.roleNorm === 'CGPG');
+
+      const professoresDaTurma = Array.from(profsTurmaMap.values())
+        .map(p => ({
+          nome: p.nome,
+          cargo: p.cargo,
+          roleNorm: p.roleNorm,
+          apelidoHorario: p.apelidoHorario,
+          disciplina: Array.from(p.disciplinas).join(', ')
+        }))
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 
       res.json({
         sucesso: true,
         gestao,
+        gestaoDetalhada: {
+          diretores,
+          vices,
+          cgpgs
+        },
         professores,
+        professoresDaTurma,
+        turmaConsultada: targetTurmaKey || turmaParam,
         todos: lista
       });
     } catch (err: any) {

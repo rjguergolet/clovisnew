@@ -31,6 +31,13 @@ interface ParticipanteServidor {
   cargo: string;
   roleNorm: string;
   disciplina: string;
+  apelidoHorario?: string;
+}
+
+interface GestaoDetalhadaServidor {
+  diretores: ParticipanteServidor[];
+  vices: ParticipanteServidor[];
+  cgpgs: ParticipanteServidor[];
 }
 
 interface ConselhoAtaEditorProps {
@@ -50,11 +57,23 @@ function hojeIsoLocal(): string {
   return `${y}-${m}-${day}`;
 }
 
+function normalizarListaNomes(arr?: string[], fallbackStr?: string): string[] {
+  if (Array.isArray(arr) && arr.length > 0) {
+    return arr.map(s => String(s || '').trim()).filter(Boolean);
+  }
+  return String(fallbackStr || '')
+    .split(/[;\n]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
 function criarAtaPadrao(
   metadata: MapaoConselhoMetadata,
   ataSalva?: AtaConselhoTurmaData
 ): AtaConselhoTurmaData {
   if (ataSalva) {
+    const vices = normalizarListaNomes(ataSalva.viceDirecaoNomes, ataSalva.viceDirecaoNome);
+    const cgpgs = normalizarListaNomes(ataSalva.cgpgNomes, ataSalva.cgpgNome);
     return {
       dataReuniao: ataSalva.dataReuniao || hojeIsoLocal(),
       horarioInicio: ataSalva.horarioInicio || '14:00',
@@ -66,13 +85,15 @@ function criarAtaPadrao(
       oqueFoiPensadoEstrategias: ataSalva.oqueFoiPensadoEstrategias || '',
       decisoesEncaminhamentos: ataSalva.decisoesEncaminhamentos || '',
       direcaoNome: ataSalva.direcaoNome || '',
-      viceDirecaoNome: ataSalva.viceDirecaoNome || '',
-      cgpgNome: ataSalva.cgpgNome || '',
+      viceDirecaoNome: vices.join('; '),
+      viceDirecaoNomes: vices,
+      cgpgNome: cgpgs.join('; '),
+      cgpgNomes: cgpgs,
       professores: Array.isArray(ataSalva.professores) ? ataSalva.professores : [],
       alunosRepresentantes: Array.isArray(ataSalva.alunosRepresentantes) ? ataSalva.alunosRepresentantes : [],
       convidados: Array.isArray(ataSalva.convidados) ? ataSalva.convidados : [],
       linhasEmBrancoProfessores:
-        typeof ataSalva.linhasEmBrancoProfessores === 'number' ? ataSalva.linhasEmBrancoProfessores : 6,
+        typeof ataSalva.linhasEmBrancoProfessores === 'number' ? ataSalva.linhasEmBrancoProfessores : 2,
       linhasEmBrancoAlunos:
         typeof ataSalva.linhasEmBrancoAlunos === 'number' ? ataSalva.linhasEmBrancoAlunos : 2,
       linhasEmBrancoConvidados:
@@ -99,11 +120,13 @@ function criarAtaPadrao(
     decisoesEncaminhamentos: '',
     direcaoNome: metadata.diretor || '',
     viceDirecaoNome: '',
+    viceDirecaoNomes: [],
     cgpgNome: '',
+    cgpgNomes: [],
     professores: [],
     alunosRepresentantes: [],
     convidados: [],
-    linhasEmBrancoProfessores: 6,
+    linhasEmBrancoProfessores: 2,
     linhasEmBrancoAlunos: 2,
     linhasEmBrancoConvidados: 2,
     incluirTabelaDeliberacoes: true,
@@ -124,9 +147,15 @@ export default function ConselhoAtaEditor({
   const [gerandoPdf, setGerandoPdf] = useState(false);
   const [mostrarPreview, setMostrarPreview] = useState(false);
 
-  // Participantes carregados do servidor (Gestão e Professores)
+  // Participantes carregados do servidor (Gestão dos usuários + Professores do horário da turma)
   const [gestaoLista, setGestaoLista] = useState<ParticipanteServidor[]>([]);
+  const [gestaoDetalhada, setGestaoDetalhada] = useState<GestaoDetalhadaServidor>({
+    diretores: [],
+    vices: [],
+    cgpgs: []
+  });
   const [professoresLista, setProfessoresLista] = useState<ParticipanteServidor[]>([]);
+  const [professoresDaTurmaLista, setProfessoresDaTurmaLista] = useState<ParticipanteServidor[]>([]);
   const [carregandoPart, setCarregandoPart] = useState(false);
   const [buscaProf, setBuscaProf] = useState('');
 
@@ -144,35 +173,69 @@ export default function ConselhoAtaEditor({
     setAta(criarAtaPadrao(metadata, ataInicial));
   }, [chaveTurmaBimestre, metadata.bimestreKey]);
 
-  // Busca equipe gestora e docentes cadastrados no sistema
+  // Busca equipe gestora (usuarios) e professores da turma (horário de aula) e preenche automaticamente os assinantes
   useEffect(() => {
     let cancelled = false;
+    const turmaQuery = metadata.turmaNormalizada || metadata.turmaOriginal || '';
     const loadParticipantes = async () => {
       setCarregandoPart(true);
       try {
-        const res = await fetch('/api/conselho-especial/participantes', {
-          method: 'GET',
-          headers: getAuthHeaders()
-        });
+        const res = await fetch(
+          `/api/conselho-especial/participantes?turma=${encodeURIComponent(turmaQuery)}`,
+          {
+            method: 'GET',
+            headers: getAuthHeaders()
+          }
+        );
         if (!res.ok) return;
         const data = await res.json();
         if (cancelled) return;
         const gestao: ParticipanteServidor[] = Array.isArray(data.gestao) ? data.gestao : [];
         const profs: ParticipanteServidor[] = Array.isArray(data.professores) ? data.professores : [];
+        const profsTurma: ParticipanteServidor[] = Array.isArray(data.professoresDaTurma)
+          ? data.professoresDaTurma
+          : [];
+        const det: GestaoDetalhadaServidor = {
+          diretores: Array.isArray(data.gestaoDetalhada?.diretores)
+            ? data.gestaoDetalhada.diretores
+            : gestao.filter(g => g.roleNorm === 'DIRETOR'),
+          vices: Array.isArray(data.gestaoDetalhada?.vices)
+            ? data.gestaoDetalhada.vices
+            : gestao.filter(g => g.roleNorm === 'VICE_DIRETOR'),
+          cgpgs: Array.isArray(data.gestaoDetalhada?.cgpgs)
+            ? data.gestaoDetalhada.cgpgs
+            : gestao.filter(g => g.roleNorm === 'CGPG')
+        };
+
         setGestaoLista(gestao);
+        setGestaoDetalhada(det);
         setProfessoresLista(profs);
+        setProfessoresDaTurmaLista(profsTurma);
 
-        // Pré-preenche Direção, Vice e CGPG se ainda estiverem vazios no rascunho
-        const dirAuto = gestao.find(g => g.roleNorm === 'DIRETOR' || g.roleNorm === 'SENIOR_GOE')?.nome || '';
-        const viceAuto = gestao.find(g => g.roleNorm === 'VICE_DIRETOR')?.nome || '';
-        const cgpgAuto = gestao.find(g => g.roleNorm === 'CGPG')?.nome || '';
-
-        setAta(prev => ({
-          ...prev,
-          direcaoNome: prev.direcaoNome || dirAuto,
-          viceDirecaoNome: prev.viceDirecaoNome || viceAuto,
-          cgpgNome: prev.cgpgNome || cgpgAuto
+        const dirAuto = det.diretores[0]?.nome || 'Rodrigo José Guergolet';
+        const vicesAuto = det.vices.map(v => v.nome).filter(Boolean);
+        const cgpgsAuto = det.cgpgs.map(c => c.nome).filter(Boolean);
+        const profsTurmaAssinaturas: ParticipanteAssinaturaAta[] = profsTurma.map(p => ({
+          nome: p.nome,
+          detalhe: p.disciplina || p.cargo || 'Docente'
         }));
+
+        setAta(prev => {
+          const vicesAtuais = normalizarListaNomes(prev.viceDirecaoNomes, prev.viceDirecaoNome);
+          const cgpgsAtuais = normalizarListaNomes(prev.cgpgNomes, prev.cgpgNome);
+          const vicesFinais = vicesAtuais.length > 0 ? vicesAtuais : vicesAuto;
+          const cgpgsFinais = cgpgsAtuais.length > 0 ? cgpgsAtuais : cgpgsAuto;
+
+          return {
+            ...prev,
+            direcaoNome: prev.direcaoNome?.trim() ? prev.direcaoNome : dirAuto,
+            viceDirecaoNomes: vicesFinais,
+            viceDirecaoNome: vicesFinais.join('; '),
+            cgpgNomes: cgpgsFinais,
+            cgpgNome: cgpgsFinais.join('; '),
+            professores: prev.professores.length > 0 ? prev.professores : profsTurmaAssinaturas
+          };
+        });
       } catch {
         // Silencioso: usuário ainda pode digitar manualmente
       } finally {
@@ -183,7 +246,7 @@ export default function ConselhoAtaEditor({
     return () => {
       cancelled = true;
     };
-  }, [chaveTurmaBimestre]);
+  }, [chaveTurmaBimestre, metadata.turmaNormalizada, metadata.turmaOriginal]);
 
   const stats = useMemo(() => resumirEstatisticasTurma(alunos), [alunos]);
   const ativosOrdenados = useMemo(
@@ -196,16 +259,89 @@ export default function ConselhoAtaEditor({
     [ata.professores]
   );
 
+  const profsTurmaMap = useMemo(() => {
+    const map = new Map<string, ParticipanteServidor>();
+    professoresDaTurmaLista.forEach(p => map.set(p.nome.trim().toUpperCase(), p));
+    return map;
+  }, [professoresDaTurmaLista]);
+
+  // Ordena colocando os professores do horário desta turma no topo do seletor
   const professoresFiltrados = useMemo(() => {
     const q = buscaProf.trim().toLowerCase();
-    if (!q) return professoresLista;
-    return professoresLista.filter(
-      p => p.nome.toLowerCase().includes(q) || p.disciplina.toLowerCase().includes(q)
-    );
-  }, [professoresLista, buscaProf]);
+    const combinadosMap = new Map<string, ParticipanteServidor>();
+    professoresDaTurmaLista.forEach(p => combinadosMap.set(p.nome.trim().toUpperCase(), p));
+    professoresLista.forEach(p => {
+      const k = p.nome.trim().toUpperCase();
+      if (!combinadosMap.has(k)) combinadosMap.set(k, p);
+    });
+    const todos = Array.from(combinadosMap.values());
+    const filtrados = q
+      ? todos.filter(p => p.nome.toLowerCase().includes(q) || p.disciplina.toLowerCase().includes(q))
+      : todos;
+    return filtrados.sort((a, b) => {
+      const aTurma = profsTurmaMap.has(a.nome.trim().toUpperCase()) ? 0 : 1;
+      const bTurma = profsTurmaMap.has(b.nome.trim().toUpperCase()) ? 0 : 1;
+      if (aTurma !== bTurma) return aTurma - bTurma;
+      return a.nome.localeCompare(b.nome, 'pt-BR');
+    });
+  }, [professoresLista, professoresDaTurmaLista, profsTurmaMap, buscaProf]);
+
+  const vicesEditaveis = useMemo(() => {
+    const list = normalizarListaNomes(ata.viceDirecaoNomes, ata.viceDirecaoNome);
+    return list.length > 0 ? list : [''];
+  }, [ata.viceDirecaoNomes, ata.viceDirecaoNome]);
+
+  const cgpgsEditaveis = useMemo(() => {
+    const list = normalizarListaNomes(ata.cgpgNomes, ata.cgpgNome);
+    return list.length > 0 ? list : [''];
+  }, [ata.cgpgNomes, ata.cgpgNome]);
+
+  const atualizarVices = (proximaLista: string[]) => {
+    const limpos = proximaLista.map(v => v.trim()).filter(Boolean);
+    setAta(prev => ({
+      ...prev,
+      viceDirecaoNomes: proximaLista,
+      viceDirecaoNome: limpos.join('; ')
+    }));
+  };
+
+  const atualizarCgpgs = (proximaLista: string[]) => {
+    const limpos = proximaLista.map(c => c.trim()).filter(Boolean);
+    setAta(prev => ({
+      ...prev,
+      cgpgNomes: proximaLista,
+      cgpgNome: limpos.join('; ')
+    }));
+  };
+
+  const reaplicarGestaoAutomatica = () => {
+    const dirAuto = gestaoDetalhada.diretores[0]?.nome || 'Rodrigo José Guergolet';
+    const vicesAuto = gestaoDetalhada.vices.map(v => v.nome).filter(Boolean);
+    const cgpgsAuto = gestaoDetalhada.cgpgs.map(c => c.nome).filter(Boolean);
+    setAta(prev => ({
+      ...prev,
+      direcaoNome: dirAuto,
+      viceDirecaoNomes: vicesAuto,
+      viceDirecaoNome: vicesAuto.join('; '),
+      cgpgNomes: cgpgsAuto,
+      cgpgNome: cgpgsAuto.join('; ')
+    }));
+  };
+
+  const aplicarProfessoresDaTurmaHorario = () => {
+    if (professoresDaTurmaLista.length === 0) return;
+    setAta(prev => ({
+      ...prev,
+      professores: professoresDaTurmaLista.map(p => ({
+        nome: p.nome,
+        detalhe: p.disciplina || p.cargo || 'Docente'
+      }))
+    }));
+  };
 
   const toggleProfessorSistema = (p: ParticipanteServidor) => {
     const key = p.nome.trim().toUpperCase();
+    const infoTurma = profsTurmaMap.get(key);
     setAta(prev => {
       const existe = prev.professores.some(item => item.nome.trim().toUpperCase() === key);
       if (existe) {
@@ -218,7 +354,7 @@ export default function ConselhoAtaEditor({
         ...prev,
         professores: [
           ...prev.professores,
-          { nome: p.nome, detalhe: p.disciplina || p.cargo || 'Docente' }
+          { nome: p.nome, detalhe: infoTurma?.disciplina || p.disciplina || p.cargo || 'Docente' }
         ]
       };
     });
@@ -231,7 +367,8 @@ export default function ConselhoAtaEditor({
       professoresLista.forEach(p => {
         const key = p.nome.trim().toUpperCase();
         if (!map.has(key)) {
-          map.set(key, { nome: p.nome, detalhe: p.disciplina || 'Docente' });
+          const infoTurma = profsTurmaMap.get(key);
+          map.set(key, { nome: p.nome, detalhe: infoTurma?.disciplina || p.disciplina || 'Docente' });
         }
       });
       return { ...prev, professores: Array.from(map.values()) };
@@ -487,7 +624,9 @@ export default function ConselhoAtaEditor({
           </div>
 
           <div className="border-t border-slate-200 pt-3 text-xs text-slate-600 font-sans flex flex-wrap gap-x-4 gap-y-1">
-            <span>Gestão: 3 espaços (Direção, Vice, CGPG)</span>
+            <span>
+              Gestão: {1 + Math.max(1, vicesEditaveis.filter(v => v.trim()).length) + Math.max(1, cgpgsEditaveis.filter(c => c.trim()).length)} espaços (Direção, {Math.max(1, vicesEditaveis.filter(v => v.trim()).length)} Vice(s), {Math.max(1, cgpgsEditaveis.filter(c => c.trim()).length)} CGPG)
+            </span>
             <span aria-hidden="true">·</span>
             <span>
               Professores: {ata.professores.length} selecionados + {ata.linhasEmBrancoProfessores} linhas em branco
@@ -652,15 +791,27 @@ export default function ConselhoAtaEditor({
         <div className="xl:col-span-5 space-y-5">
           {/* 2A. EQUIPE GESTORA */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
               <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-slate-700" />
-                <span>2. Equipe Gestora (Direção, Vice e CGPG)</span>
+                <span>2. Equipe Gestora (Direção, Vices e CGPG)</span>
               </h4>
-              {carregandoPart && <span className="text-[11px] text-slate-400">Buscando equipe...</span>}
+              <div className="flex items-center gap-2">
+                {carregandoPart && <span className="text-[11px] text-slate-400">Buscando equipe...</span>}
+                {!carregandoPart && gestaoLista.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={reaplicarGestaoAutomatica}
+                    className="text-[11px] font-semibold text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                    title="Preencher novamente Diretor, Vice-Diretores e CGPG a partir do cadastro de usuários"
+                  >
+                    Atualizar dos Usuários
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">Direção Escolar</label>
                 <input
@@ -672,28 +823,93 @@ export default function ConselhoAtaEditor({
                   className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Vice-Direção Escolar</label>
-                <input
-                  type="text"
-                  list="lista-gestao-ata"
-                  value={ata.viceDirecaoNome}
-                  onChange={e => setAta(prev => ({ ...prev, viceDirecaoNome: e.target.value }))}
-                  placeholder="Nome completo do(a) Vice-Diretor(a)"
-                  className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
-                />
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-slate-600">
+                    Vice-Direção Escolar ({vicesEditaveis.filter(v => v.trim()).length})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => atualizarVices([...vicesEditaveis, ''])}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Adicionar Vice</span>
+                  </button>
+                </div>
+                {vicesEditaveis.map((viceNome, vIdx) => (
+                  <div key={`vice_${vIdx}`} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      list="lista-gestao-ata"
+                      value={viceNome}
+                      onChange={e => {
+                        const copia = [...vicesEditaveis];
+                        copia[vIdx] = e.target.value;
+                        atualizarVices(copia);
+                      }}
+                      placeholder={`Nome completo do(a) Vice-Diretor(a) ${vicesEditaveis.length > 1 ? vIdx + 1 : ''}`}
+                      className="flex-1 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
+                    />
+                    {vicesEditaveis.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => atualizarVices(vicesEditaveis.filter((_, i) => i !== vIdx))}
+                        className="p-1.5 text-slate-400 hover:text-rose-700 cursor-pointer shrink-0"
+                        title="Remover Vice-Diretor(a)"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">CGPG (Coordenação Pedagógica)</label>
-                <input
-                  type="text"
-                  list="lista-gestao-ata"
-                  value={ata.cgpgNome}
-                  onChange={e => setAta(prev => ({ ...prev, cgpgNome: e.target.value }))}
-                  placeholder="Nome completo do(a) CGPG"
-                  className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
-                />
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-slate-600">
+                    CGPG (Coordenação Pedagógica)
+                  </label>
+                  {cgpgsEditaveis.length < 3 && (
+                    <button
+                      type="button"
+                      onClick={() => atualizarCgpgs([...cgpgsEditaveis, ''])}
+                      className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Adicionar CGPG</span>
+                    </button>
+                  )}
+                </div>
+                {cgpgsEditaveis.map((cgpgNomeItem, cIdx) => (
+                  <div key={`cgpg_${cIdx}`} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      list="lista-gestao-ata"
+                      value={cgpgNomeItem}
+                      onChange={e => {
+                        const copia = [...cgpgsEditaveis];
+                        copia[cIdx] = e.target.value;
+                        atualizarCgpgs(copia);
+                      }}
+                      placeholder="Nome completo do(a) CGPG"
+                      className="flex-1 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400"
+                    />
+                    {cgpgsEditaveis.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => atualizarCgpgs(cgpgsEditaveis.filter((_, i) => i !== cIdx))}
+                        className="p-1.5 text-slate-400 hover:text-rose-700 cursor-pointer shrink-0"
+                        title="Remover CGPG"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
+
               <datalist id="lista-gestao-ata">
                 {gestaoLista.map(g => (
                   <option key={g.nome} value={g.nome}>
@@ -704,21 +920,31 @@ export default function ConselhoAtaEditor({
             </div>
           </div>
 
-          {/* 2B. CORPO DOCENTE (VÁRIOS PROFESSORES) */}
+          {/* 2B. CORPO DOCENTE (VÁRIOS PROFESSORES — PREENCHIDO AUTOMATICAMENTE PELO HORÁRIO DA TURMA) */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
               <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <Users className="w-4 h-4 text-slate-700" />
                 <span>3. Professores para Assinatura ({ata.professores.length})</span>
               </h4>
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {professoresDaTurmaLista.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={aplicarProfessoresDaTurmaHorario}
+                    className="font-semibold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                    title="Substituir pela lista exata de professores que dão aula para esta turma segundo o Horário Escolar"
+                  >
+                    Horário da turma ({professoresDaTurmaLista.length})
+                  </button>
+                )}
                 {professoresLista.length > 0 && (
                   <button
                     type="button"
                     onClick={selecionarTodosProfessores}
                     className="font-semibold text-slate-700 hover:text-slate-900 underline cursor-pointer"
                   >
-                    Marcar todos ({professoresLista.length})
+                    Todos ({professoresLista.length})
                   </button>
                 )}
                 {ata.professores.length > 0 && (
@@ -733,7 +959,13 @@ export default function ConselhoAtaEditor({
               </div>
             </div>
 
-            {professoresLista.length > 0 && (
+            {professoresDaTurmaLista.length > 0 && (
+              <p className="text-[11px] text-slate-600">
+                Preenchido automaticamente com os <span className="font-semibold text-slate-800">{professoresDaTurmaLista.length} professores</span> vinculados ao horário de aula da turma <span className="font-semibold text-slate-800">{metadata.turmaNormalizada}</span>. Você pode marcar ou remover livremente.
+              </p>
+            )}
+
+            {professoresFiltrados.length > 0 && (
               <div className="space-y-2">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -747,7 +979,10 @@ export default function ConselhoAtaEditor({
                 </div>
                 <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
                   {professoresFiltrados.map(p => {
-                    const checked = profSet.has(p.nome.trim().toUpperCase());
+                    const key = p.nome.trim().toUpperCase();
+                    const checked = profSet.has(key);
+                    const daTurma = profsTurmaMap.get(key);
+                    const discLabel = daTurma?.disciplina || p.disciplina;
                     return (
                       <button
                         key={p.nome}
@@ -759,9 +994,18 @@ export default function ConselhoAtaEditor({
                       >
                         <div className="min-w-0 truncate">
                           <span className="font-semibold">{p.nome}</span>
-                          {p.disciplina && (
+                          {daTurma && (
+                            <span
+                              className={`ml-1.5 text-[10px] font-semibold uppercase tracking-wide ${
+                                checked ? 'text-emerald-300' : 'text-indigo-700'
+                              }`}
+                            >
+                              · Turma
+                            </span>
+                          )}
+                          {discLabel && (
                             <span className={`ml-1.5 text-[11px] ${checked ? 'text-slate-300' : 'text-slate-500'}`}>
-                              · {p.disciplina}
+                              · {discLabel}
                             </span>
                           )}
                         </div>
