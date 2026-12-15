@@ -14,6 +14,7 @@ import ModalImportarBoletimPDF from './components/ModalImportarBoletimPDF';
 import ConselhoBimestreEspecial from './components/ConselhoBimestreEspecial';
 import GeradorHorarioDirecao from './components/GeradorHorarioDirecao';
 import ModuloAEE from './components/ModuloAEE';
+import ModuloDocumentos from './components/ModuloDocumentos';
 import ErrorBoundary from './components/ErrorBoundary';
 
 // Inicializa módulos globais (window.*)
@@ -124,16 +125,15 @@ export default function App() {
   const isAuthorizedGeradorHorarioDirecao = roleNorm === 'DIRETOR' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
   const isAuthorizedAEE =
     roleNorm === 'DIRETOR' ||
+    roleNorm === 'SENIOR_GOE' ||
+    roleNorm === 'GOE' ||
+    roleNorm.includes('GOE') ||
     roleNorm === 'VICE_DIRETOR' ||
     roleNorm.includes('VICE') ||
     roleNorm === 'CGPG' ||
     roleNorm === 'CGPCG' ||
     roleNorm === 'PROF_AEE';
-  const isAuthorizedPeiDocente =
-    roleNorm === 'PROFESSOR' ||
-    roleNorm === 'PROF_RECOMPOSICAO' ||
-    roleNorm === 'PAAC' ||
-    roleNorm === 'PROFESSOR_PAAC';
+  const isAuthorizedDocumentos = roleNorm !== 'SECRETARIA';
 
   const renderizarConteudoDaAba = () => {
     switch (currentTab) {
@@ -244,13 +244,39 @@ export default function App() {
             Acesso Sigiloso Restrito: O Gerador de Horários é exclusivo para Direção e Vice-Direção.
           </div>
         );
-      case 'aee':
-        return isAuthorizedAEE || isAuthorizedPeiDocente ? (
-          <ModuloAEE />
+      case 'documentos':
+        return isAuthorizedDocumentos ? (
+          <ModuloDocumentos />
         ) : (
           <div className="p-8 text-center text-rose-700 font-bold bg-white rounded-2xl border border-rose-200 m-4 shadow-xs">
             <i className="fa-solid fa-lock text-2xl mb-2 block"></i>
-            Acesso Restrito: O módulo AEE é exclusivo para Prof AEE, CGPG, Vice-Direção e Direção (e PEI para Professores Regentes).
+            Acesso Restrito: O módulo Documentos é destinado a docentes e equipe pedagógica.
+          </div>
+        );
+      case 'aee':
+        return isAuthorizedAEE ? (
+          <ModuloAEE />
+        ) : (
+          <div className="p-8 text-center text-slate-700 bg-white rounded-2xl border border-slate-200 m-4 shadow-xs space-y-3">
+            <i className="fa-solid fa-lock text-2xl text-rose-600 block"></i>
+            <p className="font-bold text-rose-700">
+              Acesso Restrito: O módulo AEE é exclusivo para Prof AEE, CGPG, Vice-Direção, Direção e GOE.
+            </p>
+            <p className="text-xs text-slate-600">
+              Para preencher o PEI (Plano Educacional Individualizado) ou o Guia de Aprendizagem, acesse o módulo <strong>Documentos</strong>.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                (window as any).__documentosInitialSubtab = 'pei';
+                if (typeof (window as any).switchTab === 'function') {
+                  (window as any).switchTab('documentos');
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-bold hover:bg-blue-800 cursor-pointer"
+            >
+              Ir para Documentos → PEI
+            </button>
           </div>
         );
       case 'presenca-diaria':

@@ -59,6 +59,13 @@ import {
 } from './src/modules/mapaoConselhoParser.ts';
 import { getTipoAtaConfig } from './src/modules/atasTiposConfig.ts';
 import { buildHorariosPeiIntegrationPayload } from './src/modules/horarioIntegracao.ts';
+import {
+  BIMESTRES_OFICIAIS_2026,
+  MARCOS_OFICIAIS_CALENDARIO_2026,
+  normalizarBimestres2026,
+  normalizarDiaSemanaParaChave
+} from './src/modules/calendarioEscolar2026.ts';
+import { formatarSerieExibicao } from './src/modules/documentosTypes.ts';
 
 const AUTH_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'clovis-lucca-2026-hmac-auth-secret-shield';
 
@@ -5029,11 +5036,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
   });
 
   // ==========================================
-  // MÓDULO AEE (RESTRITO: PROF_AEE, CGPG, VICE_DIRETOR E DIRETOR; PEI TAMBÉM PARA PROFESSORES REGENTES)
+  // MÓDULO AEE (RESTRITO: PROF_AEE, CGPG, VICE_DIRETOR, DIRETOR E GOE; PEI TAMBÉM PARA PROFESSORES REGENTES)
   // ==========================================
-  const ROLES_MODULO_AEE = new Set(['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE']);
+  const ROLES_MODULO_AEE = new Set(['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE']);
   const ROLES_PEI_AEE = new Set([
     'DIRETOR',
+    'SENIOR_GOE',
     'VICE_DIRETOR',
     'CGPG',
     'PROF_AEE',
@@ -5050,7 +5058,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
     if (!ROLES_MODULO_AEE.has(realUser.realRole)) {
       res.status(403).json({
-        error: `Acesso restrito: este documento do módulo AEE é exclusivo para Prof AEE, CGPG, Vice-Direção e Direção (perfil: ${realUser.realRole}).`
+        error: `Acesso restrito: este documento do módulo AEE é exclusivo para Prof AEE, CGPG, Vice-Direção, Direção e GOE (perfil: ${realUser.realRole}).`
       });
       return null;
     }
@@ -5065,7 +5073,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
     if (!ROLES_PEI_AEE.has(realUser.realRole)) {
       res.status(403).json({
-        error: `Acesso restrito: o PEI é exclusivo para Professores Regentes, Prof AEE, CGPG, Vice-Direção e Direção (perfil: ${realUser.realRole}).`
+        error: `Acesso restrito: o PEI é exclusivo para Professores Regentes, Prof AEE, CGPG, Vice-Direção, Direção e GOE (perfil: ${realUser.realRole}).`
       });
       return null;
     }
@@ -6424,6 +6432,579 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     } catch (err: any) {
       console.error('[API AEE] Erro ao excluir PEI:', err);
       res.status(500).json({ error: 'Erro ao excluir PEI.', details: err.message });
+    }
+  });
+
+  // ==========================================
+  // CALENDÁRIO ESCOLAR 2026 (BIMESTRES SEDUC-SP) & MÓDULO DOCUMENTOS (GUIA DE APRENDIZAGEM)
+  // ==========================================
+  const ROLES_GESTAO_CALENDARIO = new Set(['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG']);
+  const ROLES_GESTAO_DOCUMENTOS = new Set(['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC']);
+
+  async function carregarBimestres2026DoBanco() {
+    try {
+      const cfg = await getDoc<any>('config_escola', 'calendario_bimestres_2026');
+      if (cfg && Array.isArray(cfg.bimestres) && cfg.bimestres.length > 0) {
+        return normalizarBimestres2026(cfg.bimestres);
+      }
+    } catch {
+      // fallback oficial
+    }
+    return BIMESTRES_OFICIAIS_2026.map((b) => ({ ...b }));
+  }
+
+  // GET: Bimestres oficiais de 2026 (SEDUC-SP) configurados no calendário escolar
+  app.get('/api/calendario/bimestres', async (_req, res) => {
+    try {
+      const bimestres = await carregarBimestres2026DoBanco();
+      res.json({
+        anoLetivo: 2026,
+        bimestres,
+        marcosOficiais: MARCOS_OFICIAIS_CALENDARIO_2026
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'Erro ao carregar bimestres de 2026.', details: err.message });
+    }
+  });
+
+  // POST: Atualizar datas dos 4 bimestres de 2026 no Calendário Escolar (apenas Gestão)
+  app.post('/api/calendario/bimestres', async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: 'Autenticação obrigatória.' });
+      }
+      if (!ROLES_GESTAO_CALENDARIO.has(user.realRole)) {
+        return res.status(403).json({ error: 'Apenas Direção, Vice-Direção e CGPG podem alterar os bimestres.' });
+      }
+
+      const bimestresNorm = normalizarBimestres2026(req.body?.bimestres);
+      await setDoc(
+        'config_escola',
+        'calendario_bimestres_2026',
+        {
+          anoLetivo: 2026,
+          bimestres: bimestresNorm,
+          atualizadoPor: user.nome || user.email || user.realRole,
+          atualizadoEm: new Date().toISOString()
+        },
+        { merge: true }
+      );
+      emitRealtimeChange('config_escola', 'calendario_bimestres_2026', 'update');
+
+      res.json({ sucesso: true, anoLetivo: 2026, bimestres: bimestresNorm });
+    } catch (err: any) {
+      console.error('[API Calendário] Erro ao salvar bimestres 2026:', err);
+      res.status(500).json({ error: 'Erro ao salvar bimestres de 2026.', details: err.message });
+    }
+  });
+
+  // POST: Lançar marcos oficiais dos 4 bimestres e feriados/recessos SEDUC-SP 2026 na coleção eventos (idempotente)
+  app.post('/api/calendario/sincronizar-2026', async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: 'Autenticação obrigatória.' });
+      }
+      if (!ROLES_GESTAO_CALENDARIO.has(user.realRole)) {
+        return res.status(403).json({ error: 'Apenas Direção, Vice-Direção e CGPG podem sincronizar o calendário 2026.' });
+      }
+
+      const existentes = await getDocs<any>('eventos');
+      const chavesExistentes = new Set<string>();
+      for (const ev of existentes) {
+        const dt = String(ev?.dataInicio || ev?.data || '').slice(0, 10);
+        const tit = normalizarTextoComparacao(String(ev?.titulo || ''));
+        if (dt && tit) {
+          chavesExistentes.add(`${dt}|${tit.slice(0, 18)}`);
+        }
+      }
+
+      let adicionados = 0;
+      const agoraIso = new Date().toISOString();
+      for (const marco of MARCOS_OFICIAIS_CALENDARIO_2026) {
+        const chave = `${marco.dataInicio}|${normalizarTextoComparacao(marco.titulo).slice(0, 18)}`;
+        const jaExisteNaData = existentes.some((ev: any) => {
+          const dt = String(ev?.dataInicio || ev?.data || '').slice(0, 10);
+          if (dt !== marco.dataInicio) return false;
+          const titEx = normalizarTextoComparacao(String(ev?.titulo || ''));
+          const titM = normalizarTextoComparacao(marco.titulo);
+          return (
+            titEx === titM ||
+            titEx.includes(titM.slice(0, 14)) ||
+            titM.includes(titEx.slice(0, 14))
+          );
+        });
+        if (chavesExistentes.has(chave) || jaExisteNaData) continue;
+
+        await addDoc('eventos', {
+          titulo: marco.titulo,
+          categoria: marco.categoria,
+          descricao: marco.descricao,
+          dataInicio: marco.dataInicio,
+          dataFim: marco.dataFim,
+          atribuirA: marco.atribuirA,
+          anoLetivo: 2026,
+          concluido: false,
+          origemCalendarioSeduc2026: true,
+          criadoPor: user.nome || user.email || user.realRole,
+          criadoEm: agoraIso
+        });
+        chavesExistentes.add(chave);
+        adicionados++;
+      }
+
+      if (adicionados > 0) {
+        invalidateCollectionCache('eventos');
+        emitRealtimeChange('eventos', 'calendario_2026_sync', 'update');
+      }
+
+      res.json({ sucesso: true, adicionados });
+    } catch (err: any) {
+      console.error('[API Calendário] Erro ao sincronizar marcos 2026:', err);
+      res.status(500).json({ error: 'Erro ao sincronizar calendário 2026.', details: err.message });
+    }
+  });
+
+  // GET: Contexto completo do Módulo Documentos (Guia de Aprendizagem: professor logado + horários + calendário 2026 + guias salvos)
+  app.get('/api/documentos/contexto', async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para acessar o Módulo Documentos.' });
+      }
+
+      const [usuariosDocs, horariosDocs, eventosDocs, bimestres, guiasDocs] = await Promise.all([
+        getDocs<any>('usuarios'),
+        getDocs<any>('clovis_horarios_cache'),
+        getDocs<any>('eventos'),
+        carregarBimestres2026DoBanco(),
+        getDocs<any>('guias_aprendizagem')
+      ]);
+
+      const podeVerTodosProfessores = ROLES_GESTAO_DOCUMENTOS.has(user.realRole);
+
+      const isDisciplinaNaoRegenciaDoc = (disc: string, turma: string): boolean => {
+        const d = normalizarTextoComparacao(disc);
+        const t = normalizarTextoComparacao(turma);
+        if (!d || d === '-' || !t || t === '-') return true;
+        if (/\b(FORMACAO|ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|ATENDIMENTO)\b/.test(t)) {
+          return true;
+        }
+        return /\b(ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|FORMACAO|ATENDIMENTO|TUTORIA|ESTUDO)\b/.test(d);
+      };
+
+      interface UsuarioLimpoDoc {
+        nome: string;
+        email: string;
+        cargo: string;
+        roleNorm: string;
+        professorVinculado: string;
+        nomeNorm: string;
+        vincNorm: string;
+        emailLower: string;
+      }
+
+      const usuariosAtivos: UsuarioLimpoDoc[] = [];
+      const seenByName = new Map<string, UsuarioLimpoDoc>();
+
+      for (const u of usuariosDocs) {
+        if (u?.ativo === false || String(u?.status || '').trim().toUpperCase() === 'INATIVO') continue;
+        const nome = String(u?.nome || '').trim();
+        if (!nome || nome.length < 2) continue;
+        const roleNorm = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || u?.role);
+        const nomeNorm = normalizarTextoComparacao(nome);
+        const email = String(u?.email || '').trim().toLowerCase();
+        const profVinc = String(u?.professorVinculado || '').trim();
+
+        const item: UsuarioLimpoDoc = {
+          nome,
+          email,
+          cargo: String(u?.cargo || roleNorm).trim(),
+          roleNorm,
+          professorVinculado: profVinc,
+          nomeNorm,
+          vincNorm: normalizarTextoComparacao(profVinc),
+          emailLower: email
+        };
+
+        if (!seenByName.has(nomeNorm)) {
+          seenByName.set(nomeNorm, item);
+          usuariosAtivos.push(item);
+        }
+      }
+
+      const resolverUsuarioDoSlot = (profRaw: string): UsuarioLimpoDoc | null => {
+        const hNorm = normalizarTextoComparacao(profRaw);
+        if (!hNorm) return null;
+        const exVinc = usuariosAtivos.find((u) => u.vincNorm && u.vincNorm === hNorm);
+        if (exVinc) return exVinc;
+        const exNome = usuariosAtivos.find((u) => u.nomeNorm === hNorm);
+        if (exNome) return exNome;
+        const startsNome = usuariosAtivos.filter(
+          (u) => u.nomeNorm === hNorm || u.nomeNorm.startsWith(`${hNorm} `)
+        );
+        if (startsNome.length === 1) return startsNome[0];
+        const hFirst = hNorm.split(' ')[0];
+        if (hFirst && hFirst.length >= 3) {
+          const byFirstVinc = usuariosAtivos.filter(
+            (u) => u.vincNorm && (u.vincNorm === hFirst || hNorm.startsWith(`${u.vincNorm} `))
+          );
+          if (byFirstVinc.length === 1) return byFirstVinc[0];
+          const byFirstNome = usuariosAtivos.filter((u) => u.nomeNorm.startsWith(`${hFirst} `));
+          if (byFirstNome.length === 1) return byFirstNome[0];
+        }
+        return null;
+      };
+
+      // Agrega grade real por professor -> (turmaChave + disciplina) -> aulasPorDia
+      type SlotAgg = {
+        turma: string;
+        turmaExibicao: string;
+        turmaChave: string;
+        ensino: 'Ensino Fundamental' | 'Ensino Médio';
+        disciplina: string;
+        aulasPorDia: { segunda: number; terca: number; quarta: number; quinta: number; sexta: number };
+        totalAulasSemana: number;
+      };
+
+      const profGradeMap = new Map<
+        string,
+        {
+          nome: string;
+          email: string;
+          cargo: string;
+          roleNorm: string;
+          apelidoHorario: string;
+          turmasMap: Map<string, SlotAgg>;
+        }
+      >();
+
+      // Inclui todos os usuários docentes ativos primeiro (mesmo se ainda não tiverem aulas na grade)
+      for (const u of usuariosAtivos) {
+        if (['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'PAAC', 'CGPG', 'VICE_DIRETOR', 'DIRETOR'].includes(u.roleNorm)) {
+          profGradeMap.set(u.nomeNorm, {
+            nome: u.nome,
+            email: u.email,
+            cargo: u.cargo,
+            roleNorm: u.roleNorm,
+            apelidoHorario: u.professorVinculado || '',
+            turmasMap: new Map()
+          });
+        }
+      }
+
+      for (const h of horariosDocs) {
+        const profRaw = String(h?.professor || '').trim();
+        const turmaRaw = String(h?.turma || '').trim();
+        const discRaw = String(h?.disciplina || '').trim();
+        const diaKey = normalizarDiaSemanaParaChave(h?.dia);
+        if (!profRaw || profRaw === '-' || !diaKey) continue;
+        if (isDisciplinaNaoRegenciaDoc(discRaw, turmaRaw)) continue;
+
+        const match = resolverUsuarioDoSlot(profRaw);
+        const nomeFinal = match ? match.nome : profRaw;
+        const nomeKey = normalizarTextoComparacao(nomeFinal);
+        if (!nomeKey) continue;
+
+        if (!profGradeMap.has(nomeKey)) {
+          profGradeMap.set(nomeKey, {
+            nome: nomeFinal,
+            email: match?.email || '',
+            cargo: match?.cargo || 'PROFESSOR',
+            roleNorm: match?.roleNorm || 'PROFESSOR',
+            apelidoHorario: profRaw,
+            turmasMap: new Map()
+          });
+        } else if (!profGradeMap.get(nomeKey)!.apelidoHorario) {
+          profGradeMap.get(nomeKey)!.apelidoHorario = profRaw;
+        }
+
+        const serieInfo = formatarSerieExibicao(turmaRaw);
+        if (!serieInfo.chave) continue;
+
+        const discClean = discRaw.trim();
+        const comboKey = `${serieInfo.chave}|${normalizarTextoComparacao(discClean)}`;
+        const entry = profGradeMap.get(nomeKey)!;
+        if (!entry.turmasMap.has(comboKey)) {
+          entry.turmasMap.set(comboKey, {
+            turma: turmaRaw,
+            turmaExibicao: serieInfo.exibicao,
+            turmaChave: serieInfo.chave,
+            ensino: serieInfo.ensino,
+            disciplina: discClean,
+            aulasPorDia: { segunda: 0, terca: 0, quarta: 0, quinta: 0, sexta: 0 },
+            totalAulasSemana: 0
+          });
+        }
+        const agg = entry.turmasMap.get(comboKey)!;
+        agg.aulasPorDia[diaKey] = (agg.aulasPorDia[diaKey] || 0) + 1;
+        agg.totalAulasSemana += 1;
+      }
+
+      const professoresGrade = Array.from(profGradeMap.values())
+        .map((p) => ({
+          nome: p.nome,
+          email: p.email,
+          cargo: p.cargo,
+          roleNorm: p.roleNorm,
+          apelidoHorario: p.apelidoHorario,
+          turmasDisciplinas: Array.from(p.turmasMap.values()).sort((a, b) =>
+            `${a.turmaExibicao} ${a.disciplina}`.localeCompare(`${b.turmaExibicao} ${b.disciplina}`, 'pt-BR')
+          )
+        }))
+        .filter((p) => p.turmasDisciplinas.length > 0 || ['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'PAAC'].includes(p.roleNorm))
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+      // Descobre o professor correspondente ao usuário autenticado
+      const userEmailLower = String(user.email || '').trim().toLowerCase();
+      const userNomeNorm = normalizarTextoComparacao(String(user.nome || ''));
+      const matchedCurrentProf =
+        professoresGrade.find((p) => p.email && p.email === userEmailLower) ||
+        professoresGrade.find((p) => normalizarTextoComparacao(p.nome) === userNomeNorm) ||
+        professoresGrade.find(
+          (p) =>
+            userNomeNorm &&
+            (normalizarTextoComparacao(p.nome).startsWith(`${userNomeNorm.split(' ')[0]} `) ||
+              (p.apelidoHorario && normalizarTextoComparacao(p.apelidoHorario) === userNomeNorm))
+        ) ||
+        null;
+
+      const validadores = usuariosAtivos
+        .filter((u) => ['CGPG', 'VICE_DIRETOR', 'DIRETOR'].includes(u.roleNorm))
+        .map((u) => ({ nome: u.nome, cargo: u.cargo, roleNorm: u.roleNorm }))
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+      const eventosCalendario = eventosDocs
+        .map((ev: any) => {
+          const dataInicio = String(ev?.dataInicio || ev?.data || ev?.dataLimite || '').slice(0, 10);
+          const dataFim = String(ev?.dataFim || dataInicio).slice(0, 10);
+          return {
+            id: String(ev?.id || ''),
+            titulo: String(ev?.titulo || '').trim(),
+            categoria: String(ev?.categoria || '').trim(),
+            descricao: String(ev?.descricao || '').trim(),
+            dataInicio,
+            dataFim,
+            diaDuplicado: String(ev?.diaDuplicado || '').trim(),
+            turmasProvao: Array.isArray(ev?.turmasProvao) ? ev.turmasProvao : []
+          };
+        })
+        .filter((ev) => Boolean(ev.dataInicio) && (ev.dataInicio.startsWith('2026-') || ev.dataFim.startsWith('2026-')))
+        .sort((a, b) => a.dataInicio.localeCompare(b.dataInicio));
+
+      const guiasLimpos = guiasDocs
+        .map((g: any) => {
+          const { id: _ignoreId, _id: _ignoreMongoId, ...rest } = g || {};
+          return rest;
+        })
+        .filter((g: any) => {
+          if (!g || !g.chaveDocumento) return false;
+          if (podeVerTodosProfessores) return true;
+          const sameEmail =
+            Boolean(g.professorEmail || g.createdByEmail) &&
+            userEmailLower &&
+            (String(g.professorEmail || '').toLowerCase() === userEmailLower ||
+              String(g.createdByEmail || '').toLowerCase() === userEmailLower);
+          const sameName =
+            Boolean(g.professorNome) &&
+            (normalizarTextoComparacao(g.professorNome) === userNomeNorm ||
+              (matchedCurrentProf &&
+                normalizarTextoComparacao(g.professorNome) === normalizarTextoComparacao(matchedCurrentProf.nome)));
+          return Boolean(sameEmail || sameName);
+        })
+        .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+      res.json({
+        anoLetivo: 2026,
+        usuarioAtual: {
+          nome: user.nome || matchedCurrentProf?.nome || '',
+          email: userEmailLower,
+          roleNorm: user.realRole,
+          professorGradeNome: matchedCurrentProf?.nome || user.nome || ''
+        },
+        podeVerTodosProfessores,
+        bimestres,
+        eventosCalendario,
+        professoresGrade,
+        validadores,
+        guiasSalvos: guiasLimpos
+      });
+    } catch (err: any) {
+      console.error('[API Documentos] Erro ao carregar contexto:', err);
+      res.status(500).json({ error: 'Erro ao carregar contexto do Módulo Documentos.', details: err.message });
+    }
+  });
+
+  // POST: Salvar / atualizar Guia de Aprendizagem (NUNCA inclui id/_id no payload do MongoDB)
+  app.post('/api/documentos/guia-aprendizagem', async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: 'Autenticação obrigatória.' });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const { id: _dropId, _id: _dropMongoId, ...cleanInput } = body;
+
+      const anoLetivo = Number(cleanInput.anoLetivo || 2026) || 2026;
+      const bimRaw = String(cleanInput.bimestre || '1B').trim().toUpperCase();
+      const bimestre = (['1B', '2B', '3B', '4B'].includes(bimRaw) ? bimRaw : '1B') as '1B' | '2B' | '3B' | '4B';
+      const professorNome = String(cleanInput.professorNome || user.nome || '').trim();
+      const componenteCurricular = String(cleanInput.componenteCurricular || '').trim();
+      const series = String(cleanInput.series || '').trim();
+
+      if (!professorNome || !componenteCurricular || !series) {
+        return res.status(400).json({
+          error: 'Informe Professor, Componente Curricular e Séries/Turma para salvar o Guia de Aprendizagem.'
+        });
+      }
+
+      const slug = (txt: string, maxLen: number) =>
+        normalizarTextoComparacao(txt)
+          .replace(/[^A-Z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, maxLen) || 'ITEM';
+
+      let chaveDocumento = String(cleanInput.chaveDocumento || '').trim();
+      if (!chaveDocumento || !/^GUIA_\d{4}_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,110}$/.test(chaveDocumento)) {
+        chaveDocumento = `GUIA_${anoLetivo}_${bimestre}_${slug(professorNome, 24)}_${slug(componenteCurricular, 20)}_${slug(series, 20)}`;
+      }
+
+      const db = await getDatabase();
+      const existing = await db.collection('guias_aprendizagem').findOne({ chaveDocumento });
+      const isGestao = ROLES_GESTAO_DOCUMENTOS.has(user.realRole);
+
+      if (existing && !isGestao) {
+        const userEmailLower = String(user.email || '').toLowerCase();
+        const sameEmail =
+          Boolean(userEmailLower) &&
+          (String(existing.createdByEmail || '').toLowerCase() === userEmailLower ||
+            String(existing.professorEmail || '').toLowerCase() === userEmailLower);
+        const sameName =
+          Boolean(user.nome && existing.professorNome) &&
+          normalizarTextoComparacao(String(existing.professorNome || '')) === normalizarTextoComparacao(String(user.nome || ''));
+        if (!sameEmail && !sameName) {
+          return res.status(403).json({ error: 'Você só pode editar Guias de Aprendizagem criados por você.' });
+        }
+      }
+
+      const aulasLimpo = Array.isArray(cleanInput.aulas)
+        ? cleanInput.aulas.slice(0, 120).map((r: any, idx: number) => ({
+            id: String(r?.id || `linha_${idx + 1}`),
+            tipo: r?.tipo === 'evento' ? 'evento' : 'aula',
+            aulaLabel: String(r?.aulaLabel || '').trim(),
+            tituloTema: String(r?.tituloTema || '').trim(),
+            dataIso: String(r?.dataIso || '').trim().slice(0, 10),
+            dataBr: String(r?.dataBr || '').trim().slice(0, 20),
+            diaSemanaLabel: String(r?.diaSemanaLabel || '').trim(),
+            qtdAulas: Number(r?.qtdAulas || 0) || 0,
+            objetosConhecimento: String(r?.objetosConhecimento || ''),
+            objetivosHabilidades: String(r?.objetivosHabilidades || ''),
+            estrategiaDidatica: String(r?.estrategiaDidatica || ''),
+            recursosAmbiente: String(r?.recursosAmbiente || ''),
+            eventoCalendarioOrigem: String(r?.eventoCalendarioOrigem || '')
+          }))
+        : [];
+
+      const agoraIso = new Date().toISOString();
+      const payloadSalvar = {
+        chaveDocumento,
+        anoLetivo,
+        bimestre,
+        professorNome,
+        professorEmail: String(cleanInput.professorEmail || existing?.professorEmail || user.email || '').trim().toLowerCase(),
+        componenteCurricular,
+        ensino: String(cleanInput.ensino || 'Ensino Médio').trim(),
+        series,
+        turmasChaves: Array.isArray(cleanInput.turmasChaves)
+          ? cleanInput.turmasChaves.map((t: any) => String(t || '').trim()).filter(Boolean)
+          : [],
+        cabecalhoEscola: String(cleanInput.cabecalhoEscola || 'ESCOLA ESTADUAL PROFESSOR CLOVIS DE LUCCA').trim(),
+        cabecalhoEndereco: String(
+          cleanInput.cabecalhoEndereco ||
+            'Rua dos Vianas, Nº1915 – Baeta Neves – CEP. 09760-510 – São Bernardo do Campo – SP'
+        ).trim(),
+        tituloGuia: String(cleanInput.tituloGuia || `GUIA DE APRENDIZAGEM ${anoLetivo}`).trim(),
+        subtituloEscola: String(cleanInput.subtituloEscola || 'PEI PROFº CLOVIS DE LUCCA').trim(),
+        temaTransversalIntro: String(cleanInput.temaTransversalIntro || '').trim(),
+        temasTransversaisSelecionados: Array.isArray(cleanInput.temasTransversaisSelecionados)
+          ? cleanInput.temasTransversaisSelecionados.map((x: any) => String(x || '').trim()).filter(Boolean)
+          : [],
+        temaTransversalTexto: String(cleanInput.temaTransversalTexto || ''),
+        atividadesAdaptadas: String(cleanInput.atividadesAdaptadas || ''),
+        aulas: aulasLimpo,
+        valoresTrabalhados: String(cleanInput.valoresTrabalhados || ''),
+        premissas: String(cleanInput.premissas || ''),
+        criteriosAvaliacao: String(cleanInput.criteriosAvaliacao || ''),
+        referenciasProfessor: String(cleanInput.referenciasProfessor || ''),
+        referenciasEstudante: String(cleanInput.referenciasEstudante || ''),
+        validadoPor: String(cleanInput.validadoPor || '').trim(),
+        dataValidacao: String(cleanInput.dataValidacao || '').trim().slice(0, 10),
+        createdByEmail: String(existing?.createdByEmail || user.email || '').trim().toLowerCase(),
+        updatedByNome: user.nome || user.email || user.realRole,
+        updatedAt: agoraIso
+      };
+
+      await db.collection('guias_aprendizagem').updateOne(
+        { chaveDocumento },
+        {
+          $set: payloadSalvar,
+          $setOnInsert: { createdAt: agoraIso }
+        },
+        { upsert: true }
+      );
+      invalidateCollectionCache('guias_aprendizagem');
+      emitRealtimeChange('guias_aprendizagem', chaveDocumento, 'update');
+
+      res.json({ sucesso: true, documento: payloadSalvar, guia: payloadSalvar });
+    } catch (err: any) {
+      console.error('[API Documentos] Erro ao salvar Guia de Aprendizagem:', err);
+      res.status(500).json({ error: 'Erro ao salvar Guia de Aprendizagem.', details: err.message });
+    }
+  });
+
+  // DELETE: Excluir Guia de Aprendizagem
+  app.delete('/api/documentos/guia-aprendizagem/:chave', async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: 'Autenticação obrigatória.' });
+      }
+      const chave = String(req.params.chave || '').trim();
+      if (!/^GUIA_\d{4}_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,110}$/.test(chave)) {
+        return res.status(400).json({ error: 'Chave do Guia de Aprendizagem inválida.' });
+      }
+
+      const db = await getDatabase();
+      const existing = await db.collection('guias_aprendizagem').findOne({ chaveDocumento: chave });
+      if (!existing) {
+        return res.json({ sucesso: true });
+      }
+
+      const isGestao = ROLES_GESTAO_DOCUMENTOS.has(user.realRole);
+      if (!isGestao) {
+        const userEmailLower = String(user.email || '').toLowerCase();
+        const sameEmail =
+          Boolean(userEmailLower) &&
+          (String(existing.createdByEmail || '').toLowerCase() === userEmailLower ||
+            String(existing.professorEmail || '').toLowerCase() === userEmailLower);
+        const sameName =
+          Boolean(user.nome && existing.professorNome) &&
+          normalizarTextoComparacao(String(existing.professorNome || '')) === normalizarTextoComparacao(String(user.nome || ''));
+        if (!sameEmail && !sameName) {
+          return res.status(403).json({ error: 'Você só pode excluir Guias de Aprendizagem criados por você.' });
+        }
+      }
+
+      await db.collection('guias_aprendizagem').deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem('guias_aprendizagem', chave);
+      emitRealtimeChange('guias_aprendizagem', chave, 'delete');
+
+      res.json({ sucesso: true });
+    } catch (err: any) {
+      console.error('[API Documentos] Erro ao excluir Guia de Aprendizagem:', err);
+      res.status(500).json({ error: 'Erro ao excluir Guia de Aprendizagem.', details: err.message });
     }
   });
 

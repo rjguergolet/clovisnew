@@ -776,16 +776,28 @@
               </button>
 
               <button 
+                onclick="switchTab('documentos')" 
+                id="nav-documentos" 
+                class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer"
+                title="Documentos Pedagógicos · Guia de Aprendizagem e PEI"
+              >
+                <div class="nav-icon-tile bg-sky-400/20 border-sky-400/30 text-sky-300 group-hover:scale-110 transition-transform">
+                  <i class="fa-solid fa-file-lines text-xs"></i>
+                </div>
+                <span class="truncate font-black">Documentos</span>
+              </button>
+
+              <button 
                 onclick="switchTab('aee')" 
                 id="nav-aee" 
                 class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer hidden"
-                title="Módulo AEE · PAEE e Documentação da Educação Especial (Prof AEE, CGPG, Vice e Direção)"
+                title="Módulo AEE · Estudo de Caso, PAEE, Acolhimento e Relatório Bimestral (Prof AEE, CGPG, Vice, Direção e GOE)"
               >
                 <div class="nav-icon-tile bg-fuchsia-400/20 border-fuchsia-400/30 text-fuchsia-300 group-hover:scale-110 transition-transform">
                   <i class="fa-solid fa-universal-access text-xs"></i>
                 </div>
                 <span class="truncate font-black">AEE</span>
-                <span class="ml-auto px-1.5 py-0.5 text-[9px] font-black rounded bg-fuchsia-400/20 text-fuchsia-200 border border-fuchsia-400/30">PAEE</span>
+                <span class="ml-auto px-1.5 py-0.5 text-[9px] font-black rounded bg-fuchsia-400/20 text-fuchsia-200 border border-fuchsia-400/30">AEE</span>
               </button>
             </div>
 
@@ -4335,6 +4347,14 @@
                 <i class="fa-solid fa-table-cells"></i>
               </div>
               <span class="text-[11px] font-bold text-slate-800 truncate w-full">Gerador Grade</span>
+            </button>
+
+            <!-- Módulo Documentos (Guia de Aprendizagem e PEI) -->
+            <button type="button" onclick="window.switchTab('documentos'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-sky-50 transition cursor-pointer" id="mob-grid-documentos">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-800 to-sky-600 text-white flex items-center justify-center text-lg shadow-sm">
+                <i class="fa-solid fa-file-lines"></i>
+              </div>
+              <span class="text-[11px] font-bold text-slate-900 truncate w-full">Documentos</span>
             </button>
 
             <!-- Módulo AEE (Prof AEE, CGPG, Vice e Direção) -->

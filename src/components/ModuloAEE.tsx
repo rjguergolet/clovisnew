@@ -463,15 +463,32 @@ function criarPeiInicial(
   };
 }
 
+function isEquipeAeePerfil(roleNorm: string): boolean {
+  return (
+    roleNorm === 'DIRETOR' ||
+    roleNorm === 'SENIOR_GOE' ||
+    roleNorm === 'GOE' ||
+    roleNorm.includes('GOE') ||
+    roleNorm === 'VICE_DIRETOR' ||
+    roleNorm.includes('VICE') ||
+    roleNorm === 'CGPG' ||
+    roleNorm === 'CGPCG' ||
+    roleNorm === 'PROF_AEE'
+  );
+}
+
 export default function ModuloAEE() {
   const lerUsuarioAtual = useCallback(() => {
     try {
       const u = obterUsuarioAtivoCompleto() as any;
       const roleWindow =
         typeof window !== 'undefined' && typeof (window as any).obterRoleAtual === 'function'
-          ? (window as any).obterRoleAtual()
-          : '';
-      const roleNorm = normalizarCargo(u?.roleNorm || u?.cargo || u?.nivelAcesso || roleWindow || '');
+          ? String((window as any).obterRoleAtual() || '').trim()
+          : typeof window !== 'undefined' && (window as any).userRole
+            ? String((window as any).userRole).trim()
+            : '';
+      // Prioriza o perfil efetivo ativo (incluindo o simulador de cargo do Diretor) antes do cargo salvo no login
+      const roleNorm = normalizarCargo(roleWindow || u?.roleNorm || u?.cargo || u?.nivelAcesso || '');
       return {
         nome: String(u?.nome || '').trim(),
         email: String(u?.email || '').trim().toLowerCase(),
@@ -484,20 +501,13 @@ export default function ModuloAEE() {
 
   const [usuarioAtual, setUsuarioAtual] = useState(lerUsuarioAtual);
 
-  const isEquipeAeeInicial =
-    usuarioAtual.roleNorm === 'DIRETOR' ||
-    usuarioAtual.roleNorm === 'VICE_DIRETOR' ||
-    usuarioAtual.roleNorm.includes('VICE') ||
-    usuarioAtual.roleNorm === 'CGPG' ||
-    usuarioAtual.roleNorm === 'CGPCG' ||
-    usuarioAtual.roleNorm === 'PROF_AEE';
-
-  const [acessoCompletoAee, setAcessoCompletoAee] = useState<boolean>(isEquipeAeeInicial);
-  const [abaDocumento, setAbaDocumento] = useState<AbaDocumentoAee>(
-    isEquipeAeeInicial ? 'estudo_caso' : 'pei'
-  );
-  // Garantia absoluta de UI: perfil professor só visualiza e opera o PEI
-  const abaEfetiva: AbaDocumentoAee = acessoCompletoAee ? abaDocumento : 'pei';
+  const isEquipeAeePerfilAtual = isEquipeAeePerfil(usuarioAtual.roleNorm);
+  const [acessoCompletoServidor, setAcessoCompletoServidor] = useState<boolean>(isEquipeAeePerfilAtual);
+  // Exige TANTO permissão real do servidor QUANTO perfil efetivo (respeitando simulação do Diretor)
+  const acessoCompletoAee = acessoCompletoServidor && isEquipeAeePerfilAtual;
+  const [abaDocumento, setAbaDocumento] = useState<AbaDocumentoAee>('estudo_caso');
+  // Módulo AEE agora é dedicado exclusivamente aos 4 documentos da equipe AEE (PEI foi movido para Documentos)
+  const abaEfetiva: AbaDocumentoAee = (abaDocumento === 'pei' ? 'estudo_caso' : abaDocumento) as AbaDocumentoAee;
   const [bimestre, setBimestre] = useState<BimestreAee>('1B');
   const [carregando, setCarregando] = useState<boolean>(true);
   const [erroCarga, setErroCarga] = useState<string>('');
@@ -563,11 +573,13 @@ export default function ModuloAEE() {
         throw new Error(data?.error || `Falha ao carregar dados do módulo AEE (${resp.status}).`);
       }
 
-      const fullAccess = Boolean(data.acessoCompletoAee);
-      setAcessoCompletoAee(fullAccess);
-      if (!fullAccess) {
-        setAbaDocumento('pei');
+      const fullServerAccess = Boolean(data.acessoCompletoAee);
+      setAcessoCompletoServidor(fullServerAccess);
+      const perfilAtualAgora = lerUsuarioAtual();
+      setUsuarioAtual(perfilAtualAgora);
+      if (!fullServerAccess || !isEquipeAeePerfil(perfilAtualAgora.roleNorm)) {
         setApenasAee(true);
+        setPainelMigracaoAberto(false);
       }
 
       setAlunosAEE(Array.isArray(data.alunosAEE) ? data.alunosAEE : []);
@@ -592,7 +604,7 @@ export default function ModuloAEE() {
     } finally {
       setCarregando(false);
     }
-  }, []);
+  }, [lerUsuarioAtual]);
 
   useEffect(() => {
     carregarContexto();
@@ -604,12 +616,33 @@ export default function ModuloAEE() {
       setUsuarioAtual(novoUser);
     };
     window.addEventListener('taborrolechange', onRoleUpdate);
+    window.addEventListener('clovis_role_changed', onRoleUpdate);
     window.addEventListener('storage', onRoleUpdate);
+    const simDesktop = document.getElementById('simulador-cargo');
+    const simMobile = document.getElementById('mobile-simulador-cargo');
+    simDesktop?.addEventListener('change', onRoleUpdate);
+    simMobile?.addEventListener('change', onRoleUpdate);
     return () => {
       window.removeEventListener('taborrolechange', onRoleUpdate);
+      window.removeEventListener('clovis_role_changed', onRoleUpdate);
       window.removeEventListener('storage', onRoleUpdate);
+      simDesktop?.removeEventListener('change', onRoleUpdate);
+      simMobile?.removeEventListener('change', onRoleUpdate);
     };
   }, [lerUsuarioAtual]);
+
+  // Caso o perfil simulado/atual não seja da equipe AEE, limpa os formulários especialistas
+  useEffect(() => {
+    if (!acessoCompletoAee) {
+      setApenasAee(true);
+      setPainelMigracaoAberto(false);
+      setConfirmarExclusao(false);
+      setFormEstudoCaso(null);
+      setFormPaee(null);
+      setFormAcolhimento(null);
+      setFormRelatorioBimestral(null);
+    }
+  }, [acessoCompletoAee]);
 
   const buscarEstudoCasoSalvo = useCallback(
     (ra: string): EstudoDeCasoAeeDocumento | undefined => {
@@ -855,6 +888,13 @@ export default function ModuloAEE() {
       usuarioAtual
     ]
   );
+
+  // Ao sair da simulação de professor e voltar para perfil com acesso completo, recarrega os formulários do estudante selecionado
+  useEffect(() => {
+    if (acessoCompletoAee && alunoSelecionado && !formEstudoCaso && !formPaee) {
+      carregarFormulariosDoAluno(alunoSelecionado, bimestre);
+    }
+  }, [acessoCompletoAee, alunoSelecionado, bimestre, formEstudoCaso, formPaee, carregarFormulariosDoAluno]);
 
   const handleTrocarBimestre = (novoBim: BimestreAee) => {
     setBimestre(novoBim);
@@ -2398,36 +2438,11 @@ export default function ModuloAEE() {
                 <button
                   type="button"
                   onClick={() => {
-                    setAbaDocumento('pei');
-                    setConfirmarExclusao(false);
-                    setPainelMigracaoAberto(false);
-                  }}
-                  title="4ª etapa (Bimestral) — Plano Educacional Individualizado preenchido pelos Professores Regentes"
-                  className={`px-3 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                    abaEfetiva === 'pei'
-                      ? 'bg-blue-900 text-white shadow-xs'
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  <PenTool className="w-4 h-4" />
-                  <span>4. PEI (Prof. Regente)</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
-                      abaEfetiva === 'pei' ? 'bg-cyan-400/20 text-cyan-200' : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    {totalPeisNoBimestre} ({bimestre})
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
                     setAbaDocumento('relatorio_bimestral');
                     setConfirmarExclusao(false);
                     setPainelMigracaoAberto(false);
                   }}
-                  title="5ª etapa (Fim de cada bimestre) — Retorno bimestral aos pais/responsáveis"
+                  title="4ª etapa (Fim de cada bimestre) — Retorno bimestral aos pais/responsáveis"
                   className={`px-3 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 transition cursor-pointer ${
                     abaEfetiva === 'relatorio_bimestral'
                       ? 'bg-blue-900 text-white shadow-xs'
@@ -2435,7 +2450,7 @@ export default function ModuloAEE() {
                   }`}
                 >
                   <BookOpen className="w-4 h-4" />
-                  <span>5. Relatório Bimestral</span>
+                  <span>4. Relatório Bimestral</span>
                   <span
                     className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
                       abaEfetiva === 'relatorio_bimestral'
@@ -2446,16 +2461,40 @@ export default function ModuloAEE() {
                     {totalRelatoriosBimestraisNoBimestre} ({bimestre})
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    (window as any).__documentosInitialSubtab = 'pei';
+                    if (typeof (window as any).switchTab === 'function') {
+                      (window as any).switchTab('documentos');
+                    }
+                    window.dispatchEvent(new CustomEvent('clovis-documentos-subtab', { detail: { subtab: 'pei' } }));
+                  }}
+                  title="O PEI foi movido para o módulo Documentos"
+                  className="px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 transition cursor-pointer"
+                >
+                  <PenTool className="w-3.5 h-3.5" />
+                  <span>PEI em Documentos ({totalPeisNoBimestre})</span>
+                </button>
               </div>
             ) : (
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-blue-900 text-white text-xs sm:text-sm font-bold shadow-xs">
-                  <PenTool className="w-4 h-4" />
-                  <span>PEI · Plano Educacional Individualizado</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded font-bold bg-cyan-400/20 text-cyan-200">
-                    {totalPeisNoBimestre} ({bimestre})
-                  </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs font-semibold text-slate-600">
+                  O PEI agora fica no módulo <strong>Documentos</strong>.
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    (window as any).__documentosInitialSubtab = 'pei';
+                    if (typeof (window as any).switchTab === 'function') {
+                      (window as any).switchTab('documentos');
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-blue-900 text-white text-xs font-bold hover:bg-blue-800 cursor-pointer"
+                >
+                  Abrir PEI em Documentos
+                </button>
               </div>
             )}
 
@@ -2498,7 +2537,7 @@ export default function ModuloAEE() {
 
           {acessoCompletoAee && (
             <p className="text-[11px] text-slate-500 font-medium">
-              <strong className="text-slate-700">Fluxo oficial:</strong> 1. Estudo de Caso (anual) → 2. PAEE (bimestral) → 3. Acolhimento (família) → 4. PEI (aberto aos professores regentes) → 5. Relatório Bimestral (fechamento). Dados em comum podem ser migrados entre os documentos.
+              <strong className="text-slate-700">Fluxo oficial AEE:</strong> 1. Estudo de Caso (anual) → 2. PAEE (bimestral) → 3. Acolhimento (família) → 4. Relatório Bimestral (fechamento). O PEI dos professores regentes fica no módulo <strong>Documentos</strong> e seus registros continuam disponíveis para migração no Relatório Bimestral.
             </p>
           )}
         </div>
@@ -2573,7 +2612,7 @@ export default function ModuloAEE() {
                     ? 'Nenhum estudante marcado como AEE encontrado.'
                     : 'Nenhum estudante encontrado com este filtro.'}
                 </p>
-                {apenasAee && todosAlunosAtivos.length > 0 && (
+                {acessoCompletoAee && apenasAee && todosAlunosAtivos.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setApenasAee(false)}

@@ -8,6 +8,12 @@ import {
   getCategoryConfig,
   checkDayStatus
 } from './agendaConstants';
+import {
+  BIMESTRES_OFICIAIS_2026,
+  formatarDataCurtaBr,
+  normalizarBimestres2026,
+  obterBimestreDaData
+} from '../modules/calendarioEscolar2026';
 
 const CATEGORY_FILTER_PILLS = [
   { id: '', label: 'Todas', icon: 'fa-solid fa-layer-group' },
@@ -62,6 +68,13 @@ export default function AgendaPEI() {
 
   // Modal Guia de Regras Operacionais
   const [isRegrasModalOpen, setIsRegrasModalOpen] = useState(false);
+
+  // Bimestres Letivos 2026 (SEDUC-SP — carregados do servidor com fallback imediato para datas oficiais)
+  const [bimestres2026, setBimestres2026] = useState(() => normalizarBimestres2026());
+  const [editandoBimestres, setEditandoBimestres] = useState(false);
+  const [bimestresForm, setBimestresForm] = useState(() => normalizarBimestres2026());
+  const [salvandoBimestres, setSalvandoBimestres] = useState(false);
+  const [sincronizandoCalendario2026, setSincronizandoCalendario2026] = useState(false);
 
   // Estados de Edição (Apenas Direção, Vice-Diretor e CGPG)
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -233,6 +246,94 @@ export default function AgendaPEI() {
       }
     };
   }, []);
+
+  // Carrega vigência dos 4 bimestres de 2026 do servidor (com fallback automático para datas oficiais SEDUC-SP)
+  useEffect(() => {
+    let ativo = true;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
+    fetch('/api/calendario/bimestres', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!ativo || !data?.bimestres) return;
+        const norm = normalizarBimestres2026(data.bimestres);
+        setBimestres2026(norm);
+        setBimestresForm(norm);
+      })
+      .catch(() => {});
+    return () => {
+      ativo = false;
+    };
+  }, []);
+
+  const handleSalvarBimestres2026 = async () => {
+    if (!podeEditarAgenda) return;
+    setSalvandoBimestres(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
+      const resp = await fetch('/api/calendario/bimestres', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ bimestres: bimestresForm })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível salvar os bimestres.');
+      }
+      const norm = normalizarBimestres2026(data.bimestres || bimestresForm);
+      setBimestres2026(norm);
+      setBimestresForm(norm);
+      setEditandoBimestres(false);
+      notify('Datas dos bimestres de 2026 atualizadas no Calendário Escolar.', 'success');
+    } catch (err) {
+      notify(err?.message || 'Erro ao salvar bimestres de 2026.', 'error');
+    } finally {
+      setSalvandoBimestres(false);
+    }
+  };
+
+  const handleSincronizarCalendario2026 = async () => {
+    if (!podeEditarAgenda || sincronizandoCalendario2026) return;
+    setSincronizandoCalendario2026(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
+      const resp = await fetch('/api/calendario/sincronizar-2026', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível sincronizar o calendário 2026.');
+      }
+      await carregarEventosAgenda();
+      const qtd = Number(data?.adicionados || 0);
+      notify(
+        qtd > 0
+          ? `${qtd} marco(s) e feriado(s) oficiais SEDUC-SP 2026 adicionados ao calendário.`
+          : 'O calendário escolar já contém todos os bimestres e feriados oficiais de 2026.',
+        'success'
+      );
+    } catch (err) {
+      notify(err?.message || 'Erro ao sincronizar calendário 2026.', 'error');
+    } finally {
+      setSincronizandoCalendario2026(false);
+    }
+  };
+
+  const irParaInicioBimestre = (bim) => {
+    if (!bim?.inicio) return;
+    const [y, m] = bim.inicio.split('-').map(Number);
+    if (y && m) {
+      setCurrentDate(new Date(y, m - 1, 1));
+    }
+  };
 
   const carregarEventosAgenda = async () => {
     setLoading(true);
@@ -1342,6 +1443,145 @@ export default function AgendaPEI() {
           </div>
         </section>
 
+        {/* BIMESTRES OFICIAIS 2026 (SEDUC-SP) */}
+        <section
+          aria-label="Bimestres Letivos 2026"
+          className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_2px_15px_-3px_rgba(15,23,42,0.04)] p-4 space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Bimestres Letivos 2026 · Calendário Oficial SEDUC-SP
+              </h2>
+              <p className="text-xs text-slate-500">
+                Vigências oficiais usadas no Calendário Escolar e no cruzamento automático de datas do Guia de Aprendizagem. Clique em um bimestre para navegar até seu início.
+              </p>
+            </div>
+
+            {podeEditarAgenda && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSincronizarCalendario2026}
+                  disabled={sincronizandoCalendario2026}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                >
+                  {sincronizandoCalendario2026 ? 'Sincronizando...' : 'Lançar Feriados e Marcos 2026'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBimestresForm(bimestres2026.map((b) => ({ ...b })));
+                    setEditandoBimestres((v) => !v);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition cursor-pointer"
+                >
+                  {editandoBimestres ? 'Cancelar Edição' : 'Ajustar Datas'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {bimestres2026.map((b) => {
+              const mesRefYmd = `${year}-${String(month + 1).padStart(2, '0')}-15`;
+              const ativoNoMes = mesRefYmd >= b.inicio && mesRefYmd <= b.fim;
+              return (
+                <button
+                  key={b.key}
+                  type="button"
+                  onClick={() => irParaInicioBimestre(b)}
+                  className={`text-left px-3.5 py-2.5 rounded-xl border transition cursor-pointer ${
+                    ativoNoMes
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50/70 hover:bg-slate-100 text-slate-800 border-slate-200/80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold">{b.label}</span>
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        ativoNoMes ? 'text-cyan-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {formatarDataCurtaBr(b.inicio)} a {formatarDataCurtaBr(b.fim)}
+                    </span>
+                  </div>
+                  <p
+                    className={`text-[11px] mt-0.5 truncate ${
+                      ativoNoMes ? 'text-slate-300' : 'text-slate-500'
+                    }`}
+                  >
+                    {b.key === '1B' && 'Início das aulas · 1º Semestre'}
+                    {b.key === '2B' && 'Encerra 1º Semestre · Recesso 07/07'}
+                    {b.key === '3B' && 'Retorno 2º Semestre · 24/07'}
+                    {b.key === '4B' && 'Fechamento Ano Letivo · 18/12'}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {editandoBimestres && podeEditarAgenda && (
+            <div className="pt-3 border-t border-slate-200 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                {bimestresForm.map((b, idx) => (
+                  <div key={b.key} className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="text-xs font-bold text-slate-900">{b.label}</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block">
+                        <span className="text-[11px] text-slate-500 block mb-0.5">Início</span>
+                        <input
+                          type="date"
+                          value={b.inicio}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setBimestresForm((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, inicio: val } : item))
+                            );
+                          }}
+                          className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-[11px] text-slate-500 block mb-0.5">Término</span>
+                        <input
+                          type="date"
+                          value={b.fim}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setBimestresForm((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, fim: val } : item))
+                            );
+                          }}
+                          className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBimestresForm(BIMESTRES_OFICIAIS_2026.map((b) => ({ ...b })))}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Restaurar Padrão SEDUC 2026
+                </button>
+                <button
+                  type="button"
+                  disabled={salvandoBimestres}
+                  onClick={handleSalvarBimestres2026}
+                  className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {salvandoBimestres ? 'Salvando...' : 'Salvar Bimestres'}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
         {/* COMMAND BAR DE FILTROS: BUSCA + FILTER PILLS DESLIZÁVEIS */}
         <section
           aria-label="Filtros da agenda"
@@ -1515,6 +1755,29 @@ export default function AgendaPEI() {
                           )}
                         </div>
                       </div>
+
+                      {/* Marco de Início/Fim de Bimestre SEDUC-SP 2026 */}
+                      {(() => {
+                        const bimInicio = bimestres2026.find((b) => b.inicio === cell.ymd);
+                        const bimFim = bimestres2026.find((b) => b.fim === cell.ymd);
+                        const bimAtualDia = obterBimestreDaData(cell.ymd, bimestres2026);
+                        if (bimInicio) {
+                          return (
+                            <div className="mb-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-900 text-white truncate">
+                              Início · {bimInicio.label}
+                            </div>
+                          );
+                        }
+                        if (bimFim) {
+                          return (
+                            <div className="mb-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 text-white truncate">
+                              Fim · {bimFim.label}
+                            </div>
+                          );
+                        }
+                        void bimAtualDia;
+                        return null;
+                      })()}
 
                       {/* Indicadores Semânticos Suaves para Dias Especiais */}
                       {dayStatus.hasFeriado && (

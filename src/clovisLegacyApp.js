@@ -3315,20 +3315,20 @@
 
       // Matrix de Permissão de Abas por Nível de Acesso (RBAC - Presença Diária & IA liberada para todos os perfis)
       window.PERMISSOES_ABAS = {
-        DIRETOR: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
-        SENIOR_GOE: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        GOE: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        EXTENDIDO: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        ESTENDIDO: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        VICE_DIRETOR: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
-        "VICE-DIRETOR": ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
-        CGPG: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
-        CGPCG: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
-        PROFESSOR_PAAC: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
-        PAAC: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
-        PROFESSOR: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
-        PROF_AEE: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
-        PROF_RECOMPOSICAO: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
+        DIRETOR: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        SENIOR_GOE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
+        GOE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
+        EXTENDIDO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
+        ESTENDIDO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
+        VICE_DIRETOR: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        "VICE-DIRETOR": ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        CGPG: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        CGPCG: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        PROFESSOR_PAAC: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
+        PAAC: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
+        PROFESSOR: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
+        PROF_AEE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
+        PROF_RECOMPOSICAO: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
         SECRETARIA: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-docente", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "horarios", "substituicao-pei"]
       };
 
@@ -4330,9 +4330,9 @@
       window.atualizarVisibilidadeAbasEPermissoes = function() {
         const roleRaw = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
         const role = String(roleRaw || "").toUpperCase().trim();
-        const abasPermitidas = (window.PERMISSOES_ABAS && (window.PERMISSOES_ABAS[role] || window.PERMISSOES_ABAS[window.normalizarUserRole(role)])) || ["mural", "alunos", "registros"];
+        const abasPermitidas = (window.PERMISSOES_ABAS && (window.PERMISSOES_ABAS[role] || window.PERMISSOES_ABAS[window.normalizarUserRole(role)])) || ["inicio", "mural", "documentos", "alunos", "registros"];
 
-        const todasAbas = ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "rotina-pdca", "agenda", "registros", "horarios", "substituicao-pei", "gerador-atas", "secretaria", "admin", "auditoria", "conselho-especial", "gerador-horario-direcao"];
+        const todasAbas = ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "rotina-pdca", "agenda", "registros", "horarios", "substituicao-pei", "gerador-atas", "secretaria", "admin", "auditoria", "conselho-especial", "gerador-horario-direcao"];
 
         todasAbas.forEach(tab => {
           const ehPermitida = abasPermitidas.includes(tab);
@@ -4359,22 +4359,18 @@
           mobBuscaAtivaEl.classList.toggle("hidden", !abasPermitidas.includes("alunos"));
         }
 
-        // Ajusta rótulo do menu AEE: equipe AEE vê "AEE", professores regentes veem "PEI (AEE)"
-        const roleNormMenu = window.normalizarUserRole ? window.normalizarUserRole(role) : role;
-        const isEquipeAeeCompleta = ["DIRETOR", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(roleNormMenu);
+        // Módulo AEE agora é exclusivo para Prof AEE, CGPG, Vice e Direção (PEI foi migrado para Documentos)
         const navAeeEl = document.getElementById("nav-aee");
         if (navAeeEl) {
           const spansAee = navAeeEl.querySelectorAll("span");
-          if (spansAee[0]) spansAee[0].textContent = isEquipeAeeCompleta ? "AEE" : "PEI (AEE)";
-          if (spansAee[1]) spansAee[1].textContent = isEquipeAeeCompleta ? "AEE" : "PEI";
-          navAeeEl.title = isEquipeAeeCompleta
-            ? "Módulo AEE · Estudo de Caso, PAEE, Acolhimento, Relatório Bimestral e PEI"
-            : "PEI · Plano Educacional Individualizado (Professor Regente)";
+          if (spansAee[0]) spansAee[0].textContent = "AEE";
+          if (spansAee[1]) spansAee[1].textContent = "AEE";
+          navAeeEl.title = "Módulo AEE · Estudo de Caso, PAEE, Acolhimento e Relatório Bimestral";
         }
         const mobAeeEl = document.getElementById("mob-grid-aee");
         if (mobAeeEl) {
           const mobSpan = mobAeeEl.querySelector("span");
-          if (mobSpan) mobSpan.textContent = isEquipeAeeCompleta ? "AEE" : "PEI (AEE)";
+          if (mobSpan) mobSpan.textContent = "AEE";
         }
 
         // Visibilidade do botão de novo recado no mural conforme o perfil (Direção, CGPG, Vice-Direção, PAAC)
@@ -19929,7 +19925,7 @@ Yasmin Seline`;
           const docsAee = aluno.documentosAee || null;
           const roleAeeRaw = window.obterRoleAtual ? window.obterRoleAtual() : "";
           const roleAeeDossie = window.normalizarUserRole ? window.normalizarUserRole(roleAeeRaw) : String(roleAeeRaw || "").toUpperCase().trim();
-          const podeAbrirModuloAee = ["DIRETOR", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(roleAeeDossie);
+          const podeAbrirModuloAee = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(roleAeeDossie);
           const podeAbrirPei = ["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC"].includes(roleAeeDossie);
           const bimsLista = ["1B", "2B", "3B", "4B"];
 
@@ -20017,11 +20013,18 @@ Yasmin Seline`;
                     <span>${podeAbrirModuloAee ? "Documentação AEE no Dossiê" : "PEI no Dossiê do Estudante"}</span>
                     <span class="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-[10px] font-bold text-amber-900">${qtdBadge} feito(s)</span>
                   </div>
-                  ${podeAbrirModuloAee || podeAbrirPei ? `
-                    <button type="button" onclick="document.getElementById('modal-ficha-aluno')?.classList.add('hidden'); if(typeof window.switchTab==='function'){window.switchTab('aee');}" class="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[10px] font-bold uppercase tracking-wide cursor-pointer transition">
-                      ${podeAbrirModuloAee ? "Abrir Módulo AEE" : "Preencher PEI"}
-                    </button>
-                  ` : ""}
+                  <div class="flex items-center gap-1.5">
+                    ${podeAbrirModuloAee ? `
+                      <button type="button" onclick="document.getElementById('modal-ficha-aluno')?.classList.add('hidden'); if(typeof window.switchTab==='function'){window.switchTab('aee');}" class="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[10px] font-bold uppercase tracking-wide cursor-pointer transition">
+                        Abrir Módulo AEE
+                      </button>
+                    ` : ""}
+                    ${podeAbrirModuloAee || podeAbrirPei ? `
+                      <button type="button" onclick="document.getElementById('modal-ficha-aluno')?.classList.add('hidden'); window.__documentosInitialSubtab='pei'; window.__documentosInitialPeiRa='${escapeHtmlDossie(String(aluno.ra || ""))}'; if(typeof window.switchTab==='function'){window.switchTab('documentos');} window.dispatchEvent(new CustomEvent('clovis-documentos-subtab',{detail:{subtab:'pei',ra:'${escapeHtmlDossie(String(aluno.ra || ""))}'}}));" class="px-2.5 py-1 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-[10px] font-bold uppercase tracking-wide cursor-pointer transition">
+                        ${podeAbrirModuloAee ? "PEI (Documentos)" : "Preencher PEI"}
+                      </button>
+                    ` : ""}
+                  </div>
                 </div>
                 <div class="bg-white/90 rounded-lg border border-amber-200/80 px-3 py-1">
                   ${linhasHtml}
@@ -26699,7 +26702,8 @@ Yasmin Seline`;
         "dash-aprovacao",
         "conselho-especial",
         "gerador-horario-direcao",
-        "aee"
+        "aee",
+        "documentos"
       ];
       const UNIFIED_DASHBOARD_TABS = [
         "dash-evasao",
@@ -26732,7 +26736,7 @@ Yasmin Seline`;
         }
         const roleRaw = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
         const role = String(roleRaw || "").toUpperCase().trim();
-        const abasPermitidas = (window.PERMISSOES_ABAS && (window.PERMISSOES_ABAS[role] || window.PERMISSOES_ABAS[window.normalizarUserRole(role)])) || ["inicio", "mural", "alunos", "registros"];
+        const abasPermitidas = (window.PERMISSOES_ABAS && (window.PERMISSOES_ABAS[role] || window.PERMISSOES_ABAS[window.normalizarUserRole(role)])) || ["inicio", "mural", "documentos", "alunos", "registros"];
 
         if (!abasPermitidas.includes(tabName)) {
           if (typeof window.showToast === "function") {
@@ -26748,7 +26752,7 @@ Yasmin Seline`;
         contents.forEach(el => el.classList.add("hidden"));
 
         // Atualizar estilos dos botões e manter a ocultação visual estrita (RBAC)
-        const todasAbas = ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "auditoria", "conselho-especial", "gerador-horario-direcao"];
+        const todasAbas = ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "auditoria", "conselho-especial", "gerador-horario-direcao"];
         const isDashboardUnificadoAtivo = UNIFIED_DASHBOARD_TABS.includes(tabName);
         todasAbas.forEach(tab => {
           const ehPermitida = abasPermitidas.includes(tab);
