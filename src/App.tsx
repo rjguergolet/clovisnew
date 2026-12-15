@@ -13,6 +13,7 @@ import RelatorioAlteracoesModal from './components/RelatorioAlteracoesModal';
 import ModalImportarBoletimPDF from './components/ModalImportarBoletimPDF';
 import ConselhoBimestreEspecial from './components/ConselhoBimestreEspecial';
 import GeradorHorarioDirecao from './components/GeradorHorarioDirecao';
+import ModuloAEE from './components/ModuloAEE';
 import ErrorBoundary from './components/ErrorBoundary';
 
 // Inicializa módulos globais (window.*)
@@ -99,7 +100,7 @@ export default function App() {
 
   const roleUpper = String(userRole || 'PROFESSOR').toUpperCase().trim();
   const roleNorm = normalizarCargo(roleUpper);
-  const isProfessorComum = roleNorm === 'PROFESSOR';
+  const isProfessorComum = roleNorm === 'PROFESSOR' || roleNorm === 'PROF_AEE' || roleNorm === 'PROF_RECOMPOSICAO';
   const isAuthorizedPDCA = !isProfessorComum && roleNorm !== 'SECRETARIA' && [
     'DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC'
   ].some((r) => roleNorm === r || roleNorm.includes('VICE') || roleNorm.includes('DIRETOR') || roleNorm.includes('CGPG') || roleNorm.includes('PAAC'));
@@ -121,6 +122,18 @@ export default function App() {
   );
   const isAuthorizedAuditoria = roleNorm === 'DIRETOR' || roleNorm === 'SENIOR_GOE' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
   const isAuthorizedGeradorHorarioDirecao = roleNorm === 'DIRETOR' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
+  const isAuthorizedAEE =
+    roleNorm === 'DIRETOR' ||
+    roleNorm === 'VICE_DIRETOR' ||
+    roleNorm.includes('VICE') ||
+    roleNorm === 'CGPG' ||
+    roleNorm === 'CGPCG' ||
+    roleNorm === 'PROF_AEE';
+  const isAuthorizedPeiDocente =
+    roleNorm === 'PROFESSOR' ||
+    roleNorm === 'PROF_RECOMPOSICAO' ||
+    roleNorm === 'PAAC' ||
+    roleNorm === 'PROFESSOR_PAAC';
 
   const renderizarConteudoDaAba = () => {
     switch (currentTab) {
@@ -229,6 +242,15 @@ export default function App() {
           <div className="p-8 text-center text-rose-700 font-bold bg-white rounded-2xl border border-rose-200 m-4 shadow-xs">
             <i className="fa-solid fa-lock text-2xl mb-2 block"></i>
             Acesso Sigiloso Restrito: O Gerador de Horários é exclusivo para Direção e Vice-Direção.
+          </div>
+        );
+      case 'aee':
+        return isAuthorizedAEE || isAuthorizedPeiDocente ? (
+          <ModuloAEE />
+        ) : (
+          <div className="p-8 text-center text-rose-700 font-bold bg-white rounded-2xl border border-rose-200 m-4 shadow-xs">
+            <i className="fa-solid fa-lock text-2xl mb-2 block"></i>
+            Acesso Restrito: O módulo AEE é exclusivo para Prof AEE, CGPG, Vice-Direção e Direção (e PEI para Professores Regentes).
           </div>
         );
       case 'presenca-diaria':

@@ -450,7 +450,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   }, [simulatedRole, effectiveUser]);
 
   const roleNorm = activeRole.toUpperCase().replace(/-/g, '_');
-  const isProfessor = roleNorm === 'PROFESSOR';
+  const isProfessor = roleNorm === 'PROFESSOR' || roleNorm === 'PROF_AEE' || roleNorm === 'PROF_RECOMPOSICAO';
   const isPAAC = roleNorm === 'PAAC' || roleNorm === 'PROFESSOR_PAAC';
   const isCoord = roleNorm === 'CGPG' || roleNorm === 'CGPCG';
   const isDiretorRole = roleNorm === 'DIRETOR' || roleNorm === 'SENIOR_GOE';
@@ -938,11 +938,11 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
     if (!canAccessRotinaPDCA) return [];
 
     const hierarquiaVisibilidade: Record<string, string[]> = {
-      DIRETOR: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'TODA A EQUIPE'],
-      SENIOR_GOE: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'TODA A EQUIPE'],
-      VICE_DIRETOR: ['VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'TODA A EQUIPE'],
-      CGPG: ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'TODA A EQUIPE'],
-      CGPCG: ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'TODA A EQUIPE'],
+      DIRETOR: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE'],
+      SENIOR_GOE: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE'],
+      VICE_DIRETOR: ['VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE'],
+      CGPG: ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE'],
+      CGPCG: ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE'],
       PAAC: ['PAAC', 'TODA A EQUIPE'],
       PROFESSOR_PAAC: ['PAAC', 'TODA A EQUIPE']
     };
@@ -1468,6 +1468,8 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
           const cgNorm = String(cg || '').toUpperCase().trim();
           if (cgNorm === uCargo) return true;
           if ((cgNorm === 'PROFESSOR' || cgNorm === 'PROFESSORES') && (uCargo.includes('PROF') || uCargo === 'DOCENTE')) return true;
+          if (cgNorm === 'PROF_AEE' && (uCargo === 'PROF_AEE' || uCargo.includes('AEE'))) return true;
+          if (cgNorm === 'PROF_RECOMPOSICAO' && (uCargo === 'PROF_RECOMPOSICAO' || uCargo.normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes('RECOMPOS'))) return true;
           if (cgNorm === 'PAAC' && uCargo.includes('PAAC')) return true;
           if ((cgNorm === 'CGPG' || cgNorm === 'COORDENACAO') && (uCargo.includes('CGPG') || uCargo.includes('COORD'))) return true;
           if ((cgNorm === 'DIRECAO' || cgNorm === 'DIRETOR') && (uCargo.includes('DIRETOR') || uCargo.includes('SENIOR') || uCargo.includes('SÊNIOR') || /\bGOE\b/.test(uCargo) || uCargo.includes('EXTENDIDO') || uCargo.includes('VICE'))) return true;
@@ -1978,10 +1980,12 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
             </div>
 
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1.5 border-t border-slate-200/70">
-              {['PROFESSOR', 'SECRETARIA', 'PAAC', 'CGPG', 'VICE_DIRETOR', 'SENIOR_GOE', 'DIRETOR'].map(roleOption => {
+              {['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA', 'PAAC', 'CGPG', 'VICE_DIRETOR', 'SENIOR_GOE', 'DIRETOR'].map(roleOption => {
                 const isActive = activeRole === roleOption;
                 const labels: Record<string, string> = {
                   PROFESSOR: 'Professor',
+                  PROF_AEE: 'Prof AEE',
+                  PROF_RECOMPOSICAO: 'Prof Recomposição',
                   SECRETARIA: 'Secretaria',
                   PAAC: 'PAAC',
                   CGPG: 'CGPG',

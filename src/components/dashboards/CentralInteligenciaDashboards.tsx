@@ -47,7 +47,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Evasão & Tripla Frequência',
     subtitulo: 'SED × Mapão × Diária + Busca Ativa',
     icon: 'fa-solid fa-heart-pulse',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
   },
   {
     id: 'dash-academico',
@@ -55,7 +55,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Desempenho Acadêmico',
     subtitulo: 'Conselho, Heatmap & Dispersão',
     icon: 'fa-solid fa-graduation-cap',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
   },
   {
     id: 'dash-pontualidade',
@@ -63,7 +63,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Pontualidade & Atrasos',
     subtitulo: 'Reincidência, Horários & Saídas',
     icon: 'fa-solid fa-clock',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
   },
   {
     id: 'dash-convivencia',
@@ -71,7 +71,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Clima & Conviva SP',
     subtitulo: 'Ocorrências & Conformidade',
     icon: 'fa-solid fa-shield-halved',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO']
   },
   {
     id: 'dash-pei',
@@ -79,7 +79,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Gestão Pedagógica PEI',
     subtitulo: 'Tutoria, Clubes, Eletivas & PV',
     icon: 'fa-solid fa-compass',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO']
   },
   {
     id: 'dash-docente',
@@ -103,7 +103,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Aprovação & Retenção SP',
     subtitulo: 'LDB 75% · Nota 5,0 · Risco Iminente',
     icon: 'fa-solid fa-scale-balanced',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
   }
 ];
 

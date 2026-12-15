@@ -190,12 +190,15 @@ const MOCK_FALLBACK_USERS: Record<string, any> = {
 function normalizarRoleBackend(rawRole?: any): string {
   if (!rawRole) return 'PROFESSOR';
   const str = String(rawRole).trim().toUpperCase();
+  const strSemAcento = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   if (str === 'SENIOR_GOE' || str === 'SÊNIOR/GOE' || str === 'SENIOR/GOE' || str === 'GOE' || str === 'SÊNIOR' || str === 'SENIOR' || str.includes('SENIOR') || str.includes('SÊNIOR') || /\bGOE\b/.test(str) || str === 'EXTENDIDO' || str === 'ESTENDIDO' || str.includes('EXTENDIDO') || str.includes('ESTENDIDO')) return 'SENIOR_GOE';
   if (str === 'DIRETOR' || str === 'DIREÇÃO' || str === 'DIRECAO' || str === 'ADMIN') return 'DIRETOR';
   if (str.includes('VICE') || str === 'VICE_DIRETOR' || str === 'VICE-DIRETOR') return 'VICE_DIRETOR';
   if (str.includes('CGPG') || str.includes('COORDENA') || str.includes('CGPCG')) return 'CGPG';
   if (str.includes('SECRETARIA')) return 'SECRETARIA';
   if (str === 'PAAC' || str === 'PROFESSOR_PAAC' || str.includes('PAAC')) return 'PAAC';
+  if (strSemAcento === 'PROF_AEE' || strSemAcento === 'PROFESSOR_AEE' || /\bAEE\b/.test(strSemAcento) || strSemAcento.includes('PROF_AEE') || strSemAcento.includes('PROF AEE')) return 'PROF_AEE';
+  if (strSemAcento === 'PROF_RECOMPOSICAO' || strSemAcento === 'PROFESSOR_RECOMPOSICAO' || strSemAcento.includes('RECOMPOS')) return 'PROF_RECOMPOSICAO';
   if (str.includes('PROFESSOR') || str.includes('TUTOR') || str.includes('DOCENTE')) return 'PROFESSOR';
   if (str.includes('DIRETOR')) return 'DIRETOR';
   return 'PROFESSOR';
@@ -1035,6 +1038,11 @@ async function authorizeDbOperation(
     realCol === 'config_escola' ||
     realCol === 'atas_escolares' ||
     realCol === 'conselhos_bimestre' ||
+    realCol === 'aee_paee' ||
+    realCol === 'aee_acolhimento' ||
+    realCol === 'aee_relatorio_bimestral' ||
+    realCol === 'aee_estudo_caso' ||
+    realCol === 'aee_pei' ||
     realCol === 'professores_anotacoes' ||
     realCol === 'alunos';
 
@@ -1142,6 +1150,31 @@ async function authorizeDbOperation(
         allowed: false,
         status: 403,
         message: `Acesso negado: O Módulo Especial de Conselho de Bimestre é restrito à Direção, Vice-Direção e CGPG (perfil real: ${role}).`
+      };
+    }
+  }
+
+  if (
+    realCol === 'aee_paee' ||
+    realCol === 'aee_acolhimento' ||
+    realCol === 'aee_relatorio_bimestral' ||
+    realCol === 'aee_estudo_caso'
+  ) {
+    if (!['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(role)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Acesso negado: Este documento do módulo AEE é restrito a Prof AEE, CGPG, Vice-Direção e Direção (perfil real: ${role}).`
+      };
+    }
+  }
+
+  if (realCol === 'aee_pei') {
+    if (!['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC'].includes(role)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Acesso negado: O PEI (Plano Educacional Individualizado) é restrito a Professores Regentes, Prof AEE, CGPG, Vice-Direção e Direção (perfil real: ${role}).`
       };
     }
   }
@@ -1623,6 +1656,17 @@ async function startServer() {
           colecoesOmitidasPorPermissao.push(colName);
           continue;
         }
+        if (
+          (colName === 'aee_paee' ||
+            colName === 'aee_acolhimento' ||
+            colName === 'aee_relatorio_bimestral' ||
+            colName === 'aee_estudo_caso' ||
+            colName === 'aee_pei') &&
+          !['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(realUser.realRole)
+        ) {
+          colecoesOmitidasPorPermissao.push(colName);
+          continue;
+        }
         if (colName === 'atas_escolares' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUser.realRole)) {
           colecoesOmitidasPorPermissao.push(colName);
           continue;
@@ -1782,6 +1826,16 @@ async function startServer() {
         }
         if (realCol === 'conselhos_bimestre' && item.chaveTurmaBimestre) {
           return { field: 'chaveTurmaBimestre', value: String(item.chaveTurmaBimestre).trim() };
+        }
+        if (
+          (realCol === 'aee_paee' ||
+            realCol === 'aee_acolhimento' ||
+            realCol === 'aee_relatorio_bimestral' ||
+            realCol === 'aee_estudo_caso' ||
+            realCol === 'aee_pei') &&
+          item.chaveDocumento
+        ) {
+          return { field: 'chaveDocumento', value: String(item.chaveDocumento).trim() };
         }
         if ((realCol === 'config_escola' || realCol === 'configuracoes' || realCol === 'frequencia_diaria') && item.id) {
           return { field: 'id', value: String(item.id).trim() };
@@ -2151,6 +2205,34 @@ async function startServer() {
         }
       }
 
+      if (
+        realColGet === 'aee_paee' ||
+        realColGet === 'aee_acolhimento' ||
+        realColGet === 'aee_relatorio_bimestral' ||
+        realColGet === 'aee_estudo_caso'
+      ) {
+        const realUserGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserGet || !['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(realUserGet.realRole)) {
+          return res.status(403).json({
+            error: 'Acesso restrito: apenas Prof AEE, CGPG, Vice-Direção e Direção podem consultar documentos do módulo AEE.'
+          });
+        }
+      }
+
+      if (realColGet === 'aee_pei') {
+        const realUserGet = await resolveRealAuthenticatedUser(req);
+        if (
+          !realUserGet ||
+          !['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC'].includes(
+            realUserGet.realRole
+          )
+        ) {
+          return res.status(403).json({
+            error: 'Acesso restrito: apenas Professores Regentes, Prof AEE, CGPG, Vice-Direção e Direção podem consultar PEIs.'
+          });
+        }
+      }
+
       if (realColGet === 'atas_escolares') {
         const realUserGet = await resolveRealAuthenticatedUser(req);
         if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUserGet.realRole)) {
@@ -2317,6 +2399,7 @@ async function startServer() {
         updatedAt: a.updatedAt,
         recomposicao: a.recomposicao,
         aee: a.aee,
+        documentosAee: a.documentosAee,
         _fechamentoFreq: fechamentoFreq,
         _mapaoPendente: mapaoPendente,
         _isResumo: true
@@ -4126,7 +4209,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       const lista = Array.from(seen.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
       const gestao = lista.filter(p => ['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'SENIOR_GOE'].includes(p.roleNorm));
-      const professores = lista.filter(p => ['PROFESSOR', 'PAAC'].includes(p.roleNorm));
+      const professores = lista.filter(p => ['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'PAAC'].includes(p.roleNorm));
 
       const diretores = lista.filter(p => p.roleNorm === 'DIRETOR');
       const vices = lista.filter(p => p.roleNorm === 'VICE_DIRETOR');
@@ -4251,6 +4334,16 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       // Janela de meses aproximada por bimestre para filtrar Busca Ativa e Ocorrências do período
       const extrairDataAnoMes = (raw: any): { ano: number; mes: number; texto: string } | null => {
+        if (raw instanceof Date && !isNaN(raw.getTime())) {
+          const ano = raw.getFullYear();
+          const mes = raw.getMonth() + 1;
+          const dia = String(raw.getDate()).padStart(2, '0');
+          return {
+            ano,
+            mes,
+            texto: `${dia}/${String(mes).padStart(2, '0')}/${ano}`
+          };
+        }
         const str = String(raw ?? '').trim();
         if (!str) return null;
         // YYYY-MM-DD ou ISO
@@ -4655,7 +4748,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       // 7. Hash SHA-256 do conteúdo real: se nada mudou, responde direto do cache (0 chamadas Gemini)
       const contentHash = crypto
         .createHash('sha256')
-        .update(`v1|${chaveTurmaBimestre}|${dossieFinal}`)
+        .update(`v2|${chaveTurmaBimestre}|${dossieFinal}`)
         .digest('hex');
 
       const now = Date.now();
@@ -4688,22 +4781,22 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             ].join('\n');
 
             const responseSchema = {
-              type: Type.OBJECT,
+              type: 'object',
               properties: {
                 aberturaPanorama: {
-                  type: Type.STRING,
+                  type: 'string',
                   description: 'Seção I da Ata: Abertura e Panorama Inicial da Turma.'
                 },
                 oqueFoiFaladoDiscurso: {
-                  type: Type.STRING,
+                  type: 'string',
                   description: 'Seção II da Ata: O que foi Falado e Discutido no Conselho.'
                 },
                 oqueFoiPensadoEstrategias: {
-                  type: Type.STRING,
+                  type: 'string',
                   description: 'Seção III da Ata: O que foi Pensado e Proposto (estratégias pedagógicas).'
                 },
                 decisoesEncaminhamentos: {
-                  type: Type.STRING,
+                  type: 'string',
                   description: 'Seção IV da Ata: Decisões Coletivas, Encaminhamentos e Combinados Finais.'
                 }
               },
@@ -4715,13 +4808,32 @@ Rigorosamente retorne APENAS um JSON válido no formato:
               ]
             };
 
-            const candidatos: Array<{ model: string; thinkingLevel?: ThinkingLevel }> = sortCandidatesByHealth([
+            const isAuthError = (err: any): boolean => {
+              const status = Number(err?.status || err?.code || 0);
+              const msg = String(err?.message || err || '');
+              return (
+                status === 401 ||
+                status === 403 ||
+                msg.includes('PERMISSION_DENIED') ||
+                msg.includes('API_KEY_INVALID')
+              );
+            };
+
+            // Prioriza gemini-3.5-flash-lite (rápido e maior cota gratuita) com fallback para gemini-4-hydrogen via Interactions API
+            const candidatos: Array<{
+              model: string;
+              thinkingLevel: 'minimal' | 'low';
+              timeoutMs: number;
+            }> = sortCandidatesByHealth([
               {
-                model: 'gemini-4-hydrogen',
-                thinkingLevel: ThinkingLevel.LOW
+                model: 'gemini-3.5-flash-lite',
+                thinkingLevel: 'minimal',
+                timeoutMs: 22000
               },
               {
-                model: 'gemini-3.5-flash-lite'
+                model: 'gemini-4-hydrogen',
+                thinkingLevel: 'low',
+                timeoutMs: 25000
               }
             ]);
 
@@ -4731,50 +4843,85 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
             for (const cand of candidatos) {
               try {
-                const response = await withGeminiTimeout(
-                  ai.models.generateContent({
+                const interaction = await withGeminiTimeout(
+                  ai.interactions.create({
                     model: cand.model,
-                    contents: dossieFinal,
-                    config: {
-                      systemInstruction,
-                      responseMimeType: 'application/json',
-                      responseSchema,
-                      ...(cand.thinkingLevel
-                        ? { thinkingConfig: { thinkingLevel: cand.thinkingLevel } }
-                        : {})
-                    }
-                  }),
-                  28000,
+                    system_instruction: systemInstruction,
+                    input: dossieFinal,
+                    generation_config: {
+                      thinking_level: cand.thinkingLevel
+                    },
+                    response_format: {
+                      type: 'text',
+                      mime_type: 'application/json',
+                      schema: responseSchema
+                    },
+                    store: false
+                  } as any),
+                  cand.timeoutMs,
                   cand.model
                 );
 
-                const rawText = String(response.text || '').trim();
+                const rawText = String(
+                  (interaction as any)?.output_text ||
+                    (Array.isArray((interaction as any)?.outputs)
+                      ? (interaction as any).outputs
+                          .filter((o: any) => o && o.type === 'text' && typeof o.text === 'string')
+                          .map((o: any) => o.text)
+                          .join('')
+                      : '') ||
+                    ''
+                ).trim();
+
                 if (!rawText) {
                   throw new Error('Resposta vazia retornada pelo modelo Gemini.');
                 }
 
-                const jsonClean = rawText
+                let jsonClean = rawText
                   .replace(/^```json\s*/i, '')
                   .replace(/^```\s*/i, '')
                   .replace(/\s*```$/i, '')
                   .trim();
 
-                parsedJson = JSON.parse(jsonClean);
+                let candidateParsed: Record<string, any>;
+                try {
+                  candidateParsed = JSON.parse(jsonClean);
+                } catch {
+                  const firstBrace = jsonClean.indexOf('{');
+                  const lastBrace = jsonClean.lastIndexOf('}');
+                  if (firstBrace >= 0 && lastBrace > firstBrace) {
+                    candidateParsed = JSON.parse(jsonClean.slice(firstBrace, lastBrace + 1));
+                  } else {
+                    throw new Error('Resposta em formato JSON inválido retornada pelo Gemini.');
+                  }
+                }
+
+                if (!candidateParsed || typeof candidateParsed !== 'object') {
+                  throw new Error('Estrutura JSON inesperada retornada pelo Gemini.');
+                }
+
+                parsedJson = candidateParsed;
                 modeloUsado = cand.model;
                 clearGeminiModelHealth(cand.model);
                 break;
               } catch (err: any) {
                 ultimoErro = err;
+                console.warn(`[API Conselho Especial] Falha no modelo ${cand.model}:`, String(err?.message || err).slice(0, 260));
+                if (isAuthError(err)) {
+                  // Erro de chave/permissão não se resolve trocando de modelo
+                  throw err;
+                }
                 if (isGeminiQuotaError(err)) {
                   markGeminiModelQuotaExhausted(cand.model, err);
                   continue;
                 }
                 if (isTransientGeminiError(err)) {
-                  markGeminiModelCooldown(cand.model, 30 * 1000);
+                  markGeminiModelCooldown(cand.model, 90 * 1000);
                   continue;
                 }
-                // Erro não recuperável (ex: 403/400 API key inválida): interrompe imediatamente
-                throw err;
+                // Outros erros específicos do modelo (400/404/JSON inválido): tenta o próximo candidato
+                markGeminiModelCooldown(cand.model, 45 * 1000);
+                continue;
               }
             }
 
@@ -4837,6 +4984,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         });
       }
       if (
+        statusNum === 401 ||
         statusNum === 403 ||
         rawMsg.includes('PERMISSION_DENIED') ||
         rawMsg.includes('API_KEY_INVALID')
@@ -4877,6 +5025,1405 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     } catch (err: any) {
       console.error('[API Conselho Especial] Erro ao remover turma:', err);
       res.status(500).json({ error: 'Erro ao excluir turma do conselho.', details: err.message });
+    }
+  });
+
+  // ==========================================
+  // MÓDULO AEE (RESTRITO: PROF_AEE, CGPG, VICE_DIRETOR E DIRETOR; PEI TAMBÉM PARA PROFESSORES REGENTES)
+  // ==========================================
+  const ROLES_MODULO_AEE = new Set(['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE']);
+  const ROLES_PEI_AEE = new Set([
+    'DIRETOR',
+    'VICE_DIRETOR',
+    'CGPG',
+    'PROF_AEE',
+    'PROFESSOR',
+    'PROF_RECOMPOSICAO',
+    'PAAC'
+  ]);
+
+  async function requireAeeUser(req: express.Request, res: express.Response) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: 'Autenticação obrigatória para acessar o módulo AEE.' });
+      return null;
+    }
+    if (!ROLES_MODULO_AEE.has(realUser.realRole)) {
+      res.status(403).json({
+        error: `Acesso restrito: este documento do módulo AEE é exclusivo para Prof AEE, CGPG, Vice-Direção e Direção (perfil: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+
+  async function requirePeiOrAeeUser(req: express.Request, res: express.Response) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: 'Autenticação obrigatória para acessar o PEI / módulo AEE.' });
+      return null;
+    }
+    if (!ROLES_PEI_AEE.has(realUser.realRole)) {
+      res.status(403).json({
+        error: `Acesso restrito: o PEI é exclusivo para Professores Regentes, Prof AEE, CGPG, Vice-Direção e Direção (perfil: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+
+  const normalizarBimestreAeeGlobal = (raw: unknown): '1B' | '2B' | '3B' | '4B' => {
+    const s = String(raw || '').trim().toUpperCase();
+    if (s === '2B' || s === '2' || s.startsWith('2')) return '2B';
+    if (s === '3B' || s === '3' || s.startsWith('3')) return '3B';
+    if (s === '4B' || s === '4' || s.startsWith('4')) return '4B';
+    return '1B';
+  };
+
+  const parseAeeFlag = (a: any): boolean => {
+    if (!a) return false;
+    if (a.aee === true || a.aee === 1) return true;
+    if (typeof a.aee === 'string') {
+      const s = a.aee.trim().toUpperCase();
+      return s === 'SIM' || s === 'TRUE' || s === '1' || s === 'S';
+    }
+    return false;
+  };
+
+  // Sincroniza no dossiê do estudante (coleção alunos) o registro dos 5 documentos AEE realizados
+  // REGRA CRÍTICA: nunca inclui id ou _id no payload enviado ao MongoDB ($set)
+  async function sincronizarDocumentosAeeNoDossieAluno(db: any, raLimpo: string) {
+    if (!raLimpo) return null;
+    try {
+      const [paeeDocs, acolhDocs, relBimDocs, estudoCasoDocs, peiDocs] = await Promise.all([
+        getDocs<any>('aee_paee'),
+        getDocs<any>('aee_acolhimento'),
+        getDocs<any>('aee_relatorio_bimestral'),
+        getDocs<any>('aee_estudo_caso'),
+        getDocs<any>('aee_pei')
+      ]);
+
+      const raDigits = raLimpo.replace(/\D/g, '');
+      const mesmoRa = (docRa: unknown): boolean => {
+        const s = String(docRa || '').trim();
+        if (!s) return false;
+        if (s === raLimpo) return true;
+        if (raDigits && s.replace(/\D/g, '') === raDigits) return true;
+        return false;
+      };
+
+      const resumo: {
+        estudoCaso: { salvo: boolean; atualizadoEm: string; atualizadoPor: string } | null;
+        paee: Record<string, { salvo: boolean; atualizadoEm: string; atualizadoPor: string }>;
+        acolhimento: Record<string, { salvo: boolean; atualizadoEm: string; atualizadoPor: string }>;
+        relatorioBimestral: Record<string, { salvo: boolean; atualizadoEm: string; atualizadoPor: string }>;
+        pei: Record<
+          string,
+          { salvo: boolean; quantidade: number; componentes: string[]; atualizadoEm: string; atualizadoPor: string }
+        >;
+        totalRealizados: number;
+        ultimaAtualizacao: string;
+      } = {
+        estudoCaso: null,
+        paee: {},
+        acolhimento: {},
+        relatorioBimestral: {},
+        pei: {},
+        totalRealizados: 0,
+        ultimaAtualizacao: ''
+      };
+
+      const atualizarUltima = (atualizadoEm: string) => {
+        if (!resumo.ultimaAtualizacao || atualizadoEm > resumo.ultimaAtualizacao) {
+          resumo.ultimaAtualizacao = atualizadoEm;
+        }
+      };
+
+      for (const d of estudoCasoDocs) {
+        if (!d || !mesmoRa(d.raAluno)) continue;
+        const atualizadoEm = String(d.updatedAt || d.createdAt || new Date().toISOString());
+        const atualizadoPor = String(d.updatedBy || 'Equipe AEE');
+        if (!resumo.estudoCaso || atualizadoEm >= resumo.estudoCaso.atualizadoEm) {
+          resumo.estudoCaso = { salvo: true, atualizadoEm, atualizadoPor };
+        }
+        atualizarUltima(atualizadoEm);
+      }
+
+      const registrar = (
+        destino: Record<string, { salvo: boolean; atualizadoEm: string; atualizadoPor: string }>,
+        docs: any[]
+      ) => {
+        for (const d of docs) {
+          if (!d || !mesmoRa(d.raAluno)) continue;
+          const bim = normalizarBimestreAeeGlobal(d.bimestre);
+          const atualizadoEm = String(d.updatedAt || d.createdAt || new Date().toISOString());
+          const atualizadoPor = String(d.updatedBy || 'Equipe AEE');
+          const atual = destino[bim];
+          if (!atual || atualizadoEm >= atual.atualizadoEm) {
+            destino[bim] = { salvo: true, atualizadoEm, atualizadoPor };
+          }
+          atualizarUltima(atualizadoEm);
+        }
+      };
+
+      registrar(resumo.paee, paeeDocs);
+      registrar(resumo.acolhimento, acolhDocs);
+      registrar(resumo.relatorioBimestral, relBimDocs);
+
+      let totalPeiDocs = 0;
+      for (const d of peiDocs) {
+        if (!d || !mesmoRa(d.raAluno)) continue;
+        totalPeiDocs += 1;
+        const bim = normalizarBimestreAeeGlobal(d.bimestre);
+        const atualizadoEm = String(d.updatedAt || d.createdAt || new Date().toISOString());
+        const atualizadoPor = String(d.updatedBy || d.professorRegente || 'Professor Regente');
+        const compLabel = String(d.componenteCurricular || d.professorRegente || 'PEI').trim();
+        const atual = resumo.pei[bim];
+        if (!atual) {
+          resumo.pei[bim] = {
+            salvo: true,
+            quantidade: 1,
+            componentes: compLabel ? [compLabel] : [],
+            atualizadoEm,
+            atualizadoPor
+          };
+        } else {
+          atual.quantidade += 1;
+          if (compLabel && !atual.componentes.includes(compLabel) && atual.componentes.length < 15) {
+            atual.componentes.push(compLabel);
+          }
+          if (atualizadoEm >= atual.atualizadoEm) {
+            atual.atualizadoEm = atualizadoEm;
+            atual.atualizadoPor = atualizadoPor;
+          }
+        }
+        atualizarUltima(atualizadoEm);
+      }
+
+      resumo.totalRealizados =
+        (resumo.estudoCaso ? 1 : 0) +
+        Object.keys(resumo.paee).length +
+        Object.keys(resumo.acolhimento).length +
+        Object.keys(resumo.relatorioBimestral).length +
+        totalPeiDocs;
+
+      const alunosCol = db.collection('alunos');
+      const alunoExist = await alunosCol.findOne({
+        $or: [{ ra: raLimpo }, { _id: raLimpo as any }]
+      });
+
+      if (alunoExist) {
+        await alunosCol.updateOne(
+          { _id: alunoExist._id },
+          { $set: { documentosAee: resumo } }
+        );
+        const alunoAtualizado = { ...formatMongoDoc(alunoExist), documentosAee: resumo };
+        const cacheId = String(alunoExist.ra || alunoExist._id || raLimpo);
+        patchCollectionCacheItem('alunos', cacheId, alunoAtualizado, true);
+        emitRealtimeChange('alunos', cacheId, 'set');
+      }
+
+      return resumo;
+    } catch (syncErr) {
+      console.warn('[API AEE] Aviso ao sincronizar resumo AEE no dossiê do aluno:', syncErr);
+      return null;
+    }
+  }
+
+  // GET: Contexto do Módulo AEE (com separação estrita de acesso: AEE completo vs Professores Regentes somente PEI)
+  app.get('/api/aee/contexto', async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+
+      const acessoCompletoAee = ROLES_MODULO_AEE.has(user.realRole);
+
+      const [
+        alunosDocs,
+        usuariosDocs,
+        horariosDocs,
+        peiDocs,
+        paeeDocs,
+        acolhimentoDocs,
+        relatorioBimestralDocs,
+        estudoCasoDocs
+      ] = await Promise.all([
+        getDocs<any>('alunos'),
+        getDocs<any>('usuarios'),
+        getDocs<any>('clovis_horarios_cache'),
+        getDocs<any>('aee_pei'),
+        acessoCompletoAee ? getDocs<any>('aee_paee') : Promise.resolve([]),
+        acessoCompletoAee ? getDocs<any>('aee_acolhimento') : Promise.resolve([]),
+        acessoCompletoAee ? getDocs<any>('aee_relatorio_bimestral') : Promise.resolve([]),
+        acessoCompletoAee ? getDocs<any>('aee_estudo_caso') : Promise.resolve([])
+      ]);
+
+      const isAlunoAtivoAee = (a: any): boolean => {
+        if (a?.ativo === false) return false;
+        const st = normalizarTextoComparacao(String(a?.status || a?.situacao || 'ATIVO'));
+        if (!st || st === 'ATIVO' || st === 'ATIVA' || st === 'MATRICULADO' || st === 'CURSANDO') return true;
+        return !/(TRANSFER|BAIXA|REMANEJ|ABANDON|DESIST|EVAD|CONCLU|INATIV|CANCEL|NAO COMPAREC|FALEC)/.test(st);
+      };
+
+      const extrairChaveTurmaAee = (raw: string): string => {
+        const norm = normalizarTextoComparacao(raw);
+        if (!norm) return '';
+        const limpo = norm
+          .replace(/\b(TURMA|ENSINO|MEDIO|FUNDAMENTAL|PEI|INTEGRAL|MANHA|TARDE|NOITE|REGULAR|EM|EF)\b/g, ' ')
+          .replace(/[^0-9A-Z]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const m = limpo.match(/\b(\d)\s*(?:O|A)?\s*(?:ANO|SERIE)?\s*([A-Z])\b/);
+        if (m) return `${m[1]}${m[2]}`;
+        const m2 = limpo.match(/\b(\d)([A-Z])\b/);
+        if (m2) return `${m2[1]}${m2[2]}`;
+        return '';
+      };
+
+      const isDisciplinaNaoRegenciaAee = (disc: string): boolean => {
+        const d = normalizarTextoComparacao(disc);
+        if (!d || d === '-') return true;
+        return /\b(ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|FORMACAO|ATENDIMENTO|TUTORIA)\b/.test(d);
+      };
+
+      const mapearAlunoAee = (a: any) => {
+        const ra = String(a?.ra || a?.id || '').trim();
+        const turma = String(a?.turma || a?.serie || '').trim();
+        const dataNascRaw =
+          a?.dataNascimento ||
+          a?.data_nascimento ||
+          a?.nascimento ||
+          a?.dt_nascimento ||
+          a?.dtNascimento ||
+          '';
+        const sexoRaw = String(a?.sexo || a?.genero || '').trim();
+        const responsavelRaw = String(
+          a?.responsavel || a?.mae || a?.pai || a?.filiacao_1 || a?.filiacao || ''
+        ).trim();
+        const turnoRaw = String(a?.turno || a?.periodo || '').trim();
+
+        const enderecoRaw = String(
+          a?.endereco || a?.enderecoResidencial || a?.logradouro || ''
+        ).trim();
+        const telefoneRaw = String(
+          a?.telefone || a?.celular || a?.whatsapp || a?.fone || a?.telefoneResponsavel || ''
+        ).trim();
+
+        return {
+          ra,
+          nome: String(a?.nome || '').trim(),
+          turma,
+          turmaChave: extrairChaveTurmaAee(turma),
+          segmento: String(a?.segmento || '').trim(),
+          dataNascimento: String(dataNascRaw || '').trim(),
+          sexo: sexoRaw,
+          turno: turnoRaw || 'Integral (PEI 9h)',
+          responsavel: responsavelRaw,
+          endereco: enderecoRaw,
+          telefone: telefoneRaw,
+          aee: parseAeeFlag(a),
+          infoAEE: String(a?.infoAEE || a?.observacoes_aee || a?.laudo || a?.deficiencia || '').trim(),
+          tutor: String(a?.tutor || a?.tutorNome || a?.nomeTutor || a?.tutor_2026 || '').trim()
+        };
+      };
+
+      const alunosAtivos = alunosDocs
+        .filter((a: any) => a && a.nome && isAlunoAtivoAee(a))
+        .map(mapearAlunoAee)
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+      const alunosAEE = alunosAtivos.filter((a) => a.aee);
+
+      interface UsuarioLimpoAee {
+        nome: string;
+        cargo: string;
+        roleNorm: string;
+        disciplina: string;
+        professorVinculado: string;
+        nomeNorm: string;
+        vincNorm: string;
+      }
+
+      const usuariosAtivos: UsuarioLimpoAee[] = [];
+      const seenUsers = new Map<string, { nome: string; cargo: string; roleNorm: string; disciplina: string }>();
+
+      for (const u of usuariosDocs) {
+        if (u?.ativo === false || String(u?.status || '').trim().toUpperCase() === 'INATIVO') continue;
+        const nome = String(u?.nome || '').trim();
+        if (!nome || nome.length < 2) continue;
+        const roleNorm = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || u?.role);
+        const key = normalizarTextoComparacao(nome);
+        const profVinc = String(u?.professorVinculado || '').trim();
+        const disc = String(u?.disciplina || u?.componente || '').trim();
+
+        if (!seenUsers.has(key)) {
+          seenUsers.set(key, {
+            nome,
+            cargo: String(u?.cargo || roleNorm).trim(),
+            roleNorm,
+            disciplina: disc
+          });
+          usuariosAtivos.push({
+            nome,
+            cargo: String(u?.cargo || roleNorm).trim(),
+            roleNorm,
+            disciplina: disc,
+            professorVinculado: profVinc,
+            nomeNorm: key,
+            vincNorm: normalizarTextoComparacao(profVinc)
+          });
+        }
+      }
+
+      const resolverUsuarioPorHorarioAee = (profHorario: string): UsuarioLimpoAee | null => {
+        const hNorm = normalizarTextoComparacao(profHorario);
+        if (!hNorm) return null;
+        const exVinc = usuariosAtivos.find((u) => u.vincNorm && u.vincNorm === hNorm);
+        if (exVinc) return exVinc;
+        const exNome = usuariosAtivos.find((u) => u.nomeNorm === hNorm);
+        if (exNome) return exNome;
+        const startsNome = usuariosAtivos.filter(
+          (u) => u.nomeNorm === hNorm || u.nomeNorm.startsWith(`${hNorm} `)
+        );
+        if (startsNome.length === 1) return startsNome[0];
+        const hFirst = hNorm.split(' ')[0];
+        if (hFirst && hFirst.length >= 3) {
+          const byFirstVinc = usuariosAtivos.filter(
+            (u) => u.vincNorm && (u.vincNorm === hFirst || hNorm.startsWith(`${u.vincNorm} `))
+          );
+          if (byFirstVinc.length === 1) return byFirstVinc[0];
+        }
+        return null;
+      };
+
+      const discGeralPorProf = new Map<string, Set<string>>();
+      const turmaProfMap = new Map<
+        string,
+        Map<string, { nome: string; cargo: string; roleNorm: string; disciplinas: Set<string> }>
+      >();
+
+      for (const h of horariosDocs) {
+        const profRaw = String(h?.professor || '').trim();
+        const turmaRaw = String(h?.turma || '').trim();
+        const discRaw = String(h?.disciplina || '').trim();
+        if (!profRaw || profRaw === '-') continue;
+        const slotTurmaKey = extrairChaveTurmaAee(turmaRaw);
+        if (!slotTurmaKey || isDisciplinaNaoRegenciaAee(discRaw)) continue;
+
+        const match = resolverUsuarioPorHorarioAee(profRaw);
+        const nomeFinal = match ? match.nome : profRaw;
+        const nomeKey = normalizarTextoComparacao(nomeFinal);
+
+        if (!discGeralPorProf.has(nomeKey)) discGeralPorProf.set(nomeKey, new Set());
+        discGeralPorProf.get(nomeKey)!.add(discRaw);
+
+        if (!seenUsers.has(nomeKey)) {
+          seenUsers.set(nomeKey, {
+            nome: nomeFinal,
+            cargo: 'PROFESSOR',
+            roleNorm: 'PROFESSOR',
+            disciplina: discRaw
+          });
+        }
+
+        if (!turmaProfMap.has(slotTurmaKey)) turmaProfMap.set(slotTurmaKey, new Map());
+        const profsDaTurma = turmaProfMap.get(slotTurmaKey)!;
+        if (!profsDaTurma.has(nomeKey)) {
+          profsDaTurma.set(nomeKey, {
+            nome: nomeFinal,
+            cargo: match?.cargo || 'PROFESSOR',
+            roleNorm: match?.roleNorm || 'PROFESSOR',
+            disciplinas: new Set<string>()
+          });
+        }
+        profsDaTurma.get(nomeKey)!.disciplinas.add(discRaw);
+      }
+
+      for (const [key, item] of seenUsers.entries()) {
+        if (!item.disciplina) {
+          const ds = discGeralPorProf.get(key);
+          if (ds && ds.size > 0) {
+            item.disciplina = Array.from(ds).slice(0, 3).join(', ');
+          }
+        }
+      }
+
+      const listaUsuarios = Array.from(seenUsers.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      const diretores = listaUsuarios.filter((u) => u.roleNorm === 'DIRETOR');
+      const vices = listaUsuarios.filter((u) => u.roleNorm === 'VICE_DIRETOR');
+      const cgpgs = listaUsuarios.filter((u) => u.roleNorm === 'CGPG');
+      const profsAee = listaUsuarios.filter((u) => u.roleNorm === 'PROF_AEE');
+      const todosProfessores = listaUsuarios.filter((u) =>
+        ['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'PAAC'].includes(u.roleNorm)
+      );
+
+      const professoresPorTurma: Record<string, Array<{ nome: string; disciplina: string; roleNorm: string }>> = {};
+      for (const [tKey, pMap] of turmaProfMap.entries()) {
+        professoresPorTurma[tKey] = Array.from(pMap.values())
+          .map((p) => ({
+            nome: p.nome,
+            disciplina: Array.from(p.disciplinas).join(', '),
+            roleNorm: p.roleNorm
+          }))
+          .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      }
+
+      const limparListaDocsAee = (docs: any[], incluirBimestre = true) =>
+        docs
+          .map((doc: any) => {
+            const { _id, id: _omitId, ...rest } = doc || {};
+            if (!rest || !rest.chaveDocumento) return null;
+            return incluirBimestre
+              ? {
+                  ...rest,
+                  bimestre: normalizarBimestreAeeGlobal(rest.bimestre)
+                }
+              : rest;
+          })
+          .filter(Boolean)
+          .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+      const documentosEstudoCaso = acessoCompletoAee ? limparListaDocsAee(estudoCasoDocs, false) : [];
+      const documentosPaee = acessoCompletoAee ? limparListaDocsAee(paeeDocs, true) : [];
+      const documentosAcolhimento = acessoCompletoAee ? limparListaDocsAee(acolhimentoDocs, true) : [];
+      const documentosRelatorioBimestral = acessoCompletoAee ? limparListaDocsAee(relatorioBimestralDocs, true) : [];
+      const documentosPei = limparListaDocsAee(peiDocs, true);
+
+      res.json({
+        sucesso: true,
+        acessoCompletoAee,
+        usuarioAtual: {
+          nome: user.nome || '',
+          email: user.email || '',
+          role: user.realRole
+        },
+        alunosAEE,
+        todosAlunosAtivos: acessoCompletoAee ? alunosAtivos : [],
+        participantes: {
+          diretores,
+          vices,
+          cgpgs,
+          profsAee,
+          todosProfessores,
+          professoresPorTurma
+        },
+        documentosEstudoCaso,
+        documentosPaee,
+        documentosAcolhimento,
+        documentosRelatorioBimestral,
+        documentosPei
+      });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao carregar contexto AEE:', err);
+      res.status(500).json({ error: 'Erro ao carregar dados do módulo AEE.', details: err.message });
+    }
+  });
+
+  // GET: Listar todos os documentos PAEE salvos
+  app.get('/api/aee/paee', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const paeeDocs = await getDocs<any>('aee_paee');
+      const documentos = paeeDocs
+        .map((doc: any) => {
+          const { _id, id: _omitId, ...rest } = doc || {};
+          if (!rest || !rest.chaveDocumento) return null;
+          return { ...rest, bimestre: normalizarBimestreAeeGlobal(rest.bimestre) };
+        })
+        .filter(Boolean)
+        .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+      res.json({ sucesso: true, documentos });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao listar PAEE:', err);
+      res.status(500).json({ error: 'Erro ao listar documentos PAEE.', details: err.message });
+    }
+  });
+
+  // POST: Salvar ou atualizar documento PAEE bimestral no banco (sem campos id/_id no payload)
+  app.post('/api/aee/paee', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const raLimpo = String(body.raAluno || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+      const nomeCompleto = String(body.nomeCompleto || '').trim().slice(0, 200);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+
+      if (!raLimpo || !nomeCompleto) {
+        return res.status(400).json({ error: 'Selecione um estudante cadastrado antes de salvar o PAEE.' });
+      }
+
+      const chaveDocumento = `PAEE_${bimestre}_${raLimpo}`;
+
+      const str = (v: unknown, maxLen = 8000): string =>
+        typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
+      const strArr = (v: unknown, maxItems = 40, maxLen = 200): string[] =>
+        Array.isArray(v)
+          ? v
+              .map((item) => (typeof item === 'string' ? item.trim().slice(0, maxLen) : ''))
+              .filter(Boolean)
+              .slice(0, maxItems)
+          : [];
+
+      const profsRegentesRaw = Array.isArray(body.assinaturas?.professoresRegentes)
+        ? body.assinaturas.professoresRegentes
+        : [];
+      const professoresRegentes = profsRegentesRaw
+        .map((p: any) => ({
+          nome: str(p?.nome, 160),
+          disciplina: str(p?.disciplina, 180)
+        }))
+        .filter((p: { nome: string }) => Boolean(p.nome))
+        .slice(0, 40);
+
+      const nowIso = new Date().toISOString();
+      const updatedBy = String(user.nome || user.email || 'Usuário AEE').trim();
+
+      const paeeDocPayload = {
+        chaveDocumento,
+        tipoDocumento: 'PAEE',
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: str(body.cabecalho?.unidadeRegional, 200) || 'UNIDADE REGIONAL DE ENSINO – SÃO BERNARDO DO CAMPO',
+          escola: str(body.cabecalho?.escola, 200) || 'E. E. Prof. Clóvis de Lucca',
+          endereco:
+            str(body.cabecalho?.endereco, 300) ||
+            'Rua dos Vianas, 1915 – Baeta Neves – São Bernardo do Campo – SP – CEP: 09760-510'
+        },
+        nomeCompleto,
+        dataNascimento: str(body.dataNascimento, 40),
+        sexo: ['Feminino', 'Masculino', ''].includes(str(body.sexo, 20)) ? str(body.sexo, 20) : '',
+        escola: str(body.escola, 200) || 'E. E. Prof. Clóvis de Lucca',
+        turno: str(body.turno, 80),
+        turma: str(body.turma, 80),
+        anoEscolaridade: str(body.anoEscolaridade, 120),
+        elegibilidade: strArr(body.elegibilidade, 15, 120),
+        nivelApoio: ['Nível 1', 'Nível 2', 'Nível 3', ''].includes(str(body.nivelApoio, 20))
+          ? str(body.nivelApoio, 20)
+          : '',
+        observacoesNivelApoio: str(body.observacoesNivelApoio, 4000),
+        estudoDeCasoRelato: str(body.estudoDeCasoRelato, 12000),
+        servicosApoio: strArr(body.servicosApoio, 10, 200),
+        atividadesProfissionalApoio: strArr(body.atividadesProfissionalApoio, 15, 250),
+        motivosIndicacaoApoio: str(body.motivosIndicacaoApoio, 8000),
+        habilidadesDesenvolvidasAee: str(body.habilidadesDesenvolvidasAee, 8000),
+        estrategiasAee: str(body.estrategiasAee, 8000),
+        planejamentoBimestral: {
+          b1: str(body.planejamentoBimestral?.b1, 6000),
+          b2: str(body.planejamentoBimestral?.b2, 6000),
+          b3: str(body.planejamentoBimestral?.b3, 6000),
+          b4: str(body.planejamentoBimestral?.b4, 6000)
+        },
+        orientacoesProfessorRegente: str(body.orientacoesProfessorRegente, 8000),
+        orientacoesEnsinoColaborativo: str(body.orientacoesEnsinoColaborativo, 8000),
+        orientacoesEquipeGestoraOutros: str(body.orientacoesEquipeGestoraOutros, 8000),
+        materiaisRecursosAcessibilidade: str(body.materiaisRecursosAcessibilidade, 8000),
+        materiaisPddePaulista: str(body.materiaisPddePaulista, 8000),
+        medidasSuperacaoBarreiras: str(body.medidasSuperacaoBarreiras, 8000),
+        assinaturas: {
+          diretor: str(body.assinaturas?.diretor, 180),
+          coordenadorGestaoPedagogica: str(body.assinaturas?.coordenadorGestaoPedagogica, 180),
+          professorEspecializado: str(body.assinaturas?.professorEspecializado, 180),
+          professorEnsinoColaborativo: str(body.assinaturas?.professorEnsinoColaborativo, 180),
+          professoresRegentes,
+          responsavelLegal: str(body.assinaturas?.responsavelLegal, 180),
+          dataDocumento: str(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy
+      };
+
+      const db = await getDatabase();
+      const col = db.collection('aee_paee');
+      const filtroExistente =
+        bimestre === '1B'
+          ? {
+              $or: [
+                { chaveDocumento },
+                { raAluno: raLimpo, bimestre: '1B' },
+                { raAluno: raLimpo, bimestre: { $exists: false } }
+              ]
+            }
+          : { $or: [{ chaveDocumento }, { raAluno: raLimpo, bimestre }] };
+
+      const existing = await col.findOne(filtroExistente);
+      const createdAt = existing?.createdAt || nowIso;
+
+      const docFinal = {
+        ...paeeDocPayload,
+        createdAt
+      };
+
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal, $unset: { anoLetivo: '' } });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem('aee_paee', existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+
+      patchCollectionCacheItem('aee_paee', chaveDocumento, docFinal, true);
+      emitRealtimeChange('aee_paee', chaveDocumento, 'set');
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao salvar PAEE:', err);
+      res.status(500).json({ error: 'Erro ao salvar o documento PAEE.', details: err.message });
+    }
+  });
+
+  // DELETE: Excluir documento PAEE salvo
+  app.delete('/api/aee/paee/:chave', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const chave = String(req.params.chave || '').trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: 'Chave do documento PAEE inválida.' });
+      }
+
+      const db = await getDatabase();
+      const existing = await db.collection('aee_paee').findOne({ chaveDocumento: chave });
+      await db.collection('aee_paee').deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem('aee_paee', chave);
+      emitRealtimeChange('aee_paee', chave, 'delete');
+
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao excluir PAEE:', err);
+      res.status(500).json({ error: 'Erro ao excluir documento PAEE.', details: err.message });
+    }
+  });
+
+  // GET: Listar todos os Relatórios de Acolhimento bimestrais salvos
+  app.get('/api/aee/acolhimento', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const docs = await getDocs<any>('aee_acolhimento');
+      const documentos = docs
+        .map((doc: any) => {
+          const { _id, id: _omitId, ...rest } = doc || {};
+          if (!rest || !rest.chaveDocumento) return null;
+          return { ...rest, bimestre: normalizarBimestreAeeGlobal(rest.bimestre) };
+        })
+        .filter(Boolean)
+        .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+      res.json({ sucesso: true, documentos });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao listar Acolhimento:', err);
+      res.status(500).json({ error: 'Erro ao listar Relatórios de Acolhimento.', details: err.message });
+    }
+  });
+
+  // POST: Salvar ou atualizar Relatório de Acolhimento bimestral (sem campos id/_id no payload)
+  app.post('/api/aee/acolhimento', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const raLimpo = String(body.raAluno || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+      const nomeAluno = String(body.nomeAluno || '').trim().slice(0, 200);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+
+      if (!raLimpo || !nomeAluno) {
+        return res.status(400).json({ error: 'Selecione um estudante cadastrado antes de salvar o Relatório de Acolhimento.' });
+      }
+
+      const chaveDocumento = `ACOLHIMENTO_${bimestre}_${raLimpo}`;
+      const str = (v: unknown, maxLen = 8000): string =>
+        typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
+
+      const profsRegentesRaw = Array.isArray(body.assinaturas?.professoresRegentes)
+        ? body.assinaturas.professoresRegentes
+        : [];
+      const professoresRegentes = profsRegentesRaw
+        .map((p: any) => ({
+          nome: str(p?.nome, 160),
+          disciplina: str(p?.disciplina, 180)
+        }))
+        .filter((p: { nome: string }) => Boolean(p.nome))
+        .slice(0, 40);
+
+      const nowIso = new Date().toISOString();
+      const updatedBy = String(user.nome || user.email || 'Usuário AEE').trim();
+
+      const acolhimentoPayload = {
+        chaveDocumento,
+        tipoDocumento: 'ACOLHIMENTO',
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: str(body.cabecalho?.unidadeRegional, 200) || 'UNIDADE REGIONAL DE ENSINO – SÃO BERNARDO DO CAMPO',
+          escola: str(body.cabecalho?.escola, 200) || 'E. E. Prof. Clóvis de Lucca',
+          endereco:
+            str(body.cabecalho?.endereco, 300) ||
+            'Rua dos Vianas, 1915 – Baeta Neves – São Bernardo do Campo – SP – CEP: 09760-510'
+        },
+        escola: str(body.escola, 200) || 'E. E. Prof. Clóvis de Lucca',
+        nomeAluno,
+        serieAno: str(body.serieAno, 120),
+        dataAcolhimentoInicial: str(body.dataAcolhimentoInicial, 40),
+        dataRetornoBimestral: str(body.dataRetornoBimestral, 40),
+        eixos: {
+          relatorioEstudoCasoApresentado: Boolean(body.eixos?.relatorioEstudoCasoApresentado),
+          relatorioEstudoCasoTexto: str(body.eixos?.relatorioEstudoCasoTexto, 8000),
+          apoiosRecursosApresentados: Boolean(body.eixos?.apoiosRecursosApresentados),
+          apoiosRecursosTexto: str(body.eixos?.apoiosRecursosTexto, 8000),
+          objetivosMetasPaeeApresentados: Boolean(body.eixos?.objetivosMetasPaeeApresentados),
+          objetivosMetasPaeeTexto: str(body.eixos?.objetivosMetasPaeeTexto, 8000),
+          frequenciaOrganizacaoExplicada: Boolean(body.eixos?.frequenciaOrganizacaoExplicada),
+          frequenciaOrganizacaoTexto: str(body.eixos?.frequenciaOrganizacaoTexto, 8000),
+          orientacoesFamiliaCasa: str(body.eixos?.orientacoesFamiliaCasa, 10000)
+        },
+        assinaturas: {
+          diretor: str(body.assinaturas?.diretor, 180),
+          coordenadorGestaoPedagogica: str(body.assinaturas?.coordenadorGestaoPedagogica, 180),
+          professorEspecializado: str(body.assinaturas?.professorEspecializado, 180),
+          professoresRegentes,
+          responsavelLegal: str(body.assinaturas?.responsavelLegal, 180),
+          dataDocumento: str(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy
+      };
+
+      const db = await getDatabase();
+      const col = db.collection('aee_acolhimento');
+      const existing = await col.findOne({ $or: [{ chaveDocumento }, { raAluno: raLimpo, bimestre }] });
+      const createdAt = existing?.createdAt || nowIso;
+
+      const docFinal = {
+        ...acolhimentoPayload,
+        createdAt
+      };
+
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal, $unset: { anoLetivo: '' } });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem('aee_acolhimento', existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+
+      patchCollectionCacheItem('aee_acolhimento', chaveDocumento, docFinal, true);
+      emitRealtimeChange('aee_acolhimento', chaveDocumento, 'set');
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao salvar Relatório de Acolhimento:', err);
+      res.status(500).json({ error: 'Erro ao salvar o Relatório de Acolhimento.', details: err.message });
+    }
+  });
+
+  // DELETE: Excluir Relatório de Acolhimento salvo
+  app.delete('/api/aee/acolhimento/:chave', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const chave = String(req.params.chave || '').trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: 'Chave do Relatório de Acolhimento inválida.' });
+      }
+
+      const db = await getDatabase();
+      const existing = await db.collection('aee_acolhimento').findOne({ chaveDocumento: chave });
+      await db.collection('aee_acolhimento').deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem('aee_acolhimento', chave);
+      emitRealtimeChange('aee_acolhimento', chave, 'delete');
+
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao excluir Acolhimento:', err);
+      res.status(500).json({ error: 'Erro ao excluir Relatório de Acolhimento.', details: err.message });
+    }
+  });
+
+  // GET: Listar todos os Relatórios Bimestrais AEE salvos
+  app.get('/api/aee/relatorio-bimestral', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const docs = await getDocs<any>('aee_relatorio_bimestral');
+      const documentos = docs
+        .map((doc: any) => {
+          const { _id, id: _omitId, ...rest } = doc || {};
+          if (!rest || !rest.chaveDocumento) return null;
+          return { ...rest, bimestre: normalizarBimestreAeeGlobal(rest.bimestre) };
+        })
+        .filter(Boolean)
+        .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+      res.json({ sucesso: true, documentos });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao listar Relatório Bimestral:', err);
+      res.status(500).json({ error: 'Erro ao listar Relatórios Bimestrais.', details: err.message });
+    }
+  });
+
+  // POST: Salvar ou atualizar Relatório de Orientação e Retorno Bimestral (sem campos id/_id no payload)
+  app.post('/api/aee/relatorio-bimestral', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const raLimpo = String(body.raAluno || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+      const nomeAluno = String(body.nomeAluno || '').trim().slice(0, 200);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+
+      if (!raLimpo || !nomeAluno) {
+        return res
+          .status(400)
+          .json({ error: 'Selecione um estudante cadastrado antes de salvar o Relatório Bimestral.' });
+      }
+
+      const chaveDocumento = `RELATORIO_BIMESTRAL_${bimestre}_${raLimpo}`;
+      const str = (v: unknown, maxLen = 10000): string =>
+        typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
+
+      const profsRegentesRaw = Array.isArray(body.assinaturas?.professoresRegentes)
+        ? body.assinaturas.professoresRegentes
+        : [];
+      const professoresRegentes = profsRegentesRaw
+        .map((p: any) => ({
+          nome: str(p?.nome, 160),
+          disciplina: str(p?.disciplina, 180)
+        }))
+        .filter((p: { nome: string }) => Boolean(p.nome))
+        .slice(0, 40);
+
+      const nowIso = new Date().toISOString();
+      const updatedBy = String(user.nome || user.email || 'Usuário AEE').trim();
+
+      const relatorioPayload = {
+        chaveDocumento,
+        tipoDocumento: 'RELATORIO_BIMESTRAL',
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional:
+            str(body.cabecalho?.unidadeRegional, 200) || 'UNIDADE REGIONAL DE ENSINO – SÃO BERNARDO DO CAMPO',
+          escola: str(body.cabecalho?.escola, 200) || 'E. E. Prof. Clóvis de Lucca',
+          endereco:
+            str(body.cabecalho?.endereco, 300) ||
+            'Rua dos Vianas, 1915 – Baeta Neves – São Bernardo do Campo – SP – CEP: 09760-510'
+        },
+        escola: str(body.escola, 200) || 'E. E. Prof. Clóvis de Lucca',
+        nomeAluno,
+        serieAno: str(body.serieAno, 120),
+        dataRelatorio: str(body.dataRelatorio, 40),
+        respostas: {
+          q1ObjetivosAprendizagem: str(body.respostas?.q1ObjetivosAprendizagem, 10000),
+          q2MetodologiasRecursos: str(body.respostas?.q2MetodologiasRecursos, 10000),
+          q3ProgressosIdentificados: str(body.respostas?.q3ProgressosIdentificados, 10000),
+          q4DesafiosEnfrentados: str(body.respostas?.q4DesafiosEnfrentados, 10000),
+          q5IntervencoesAdaptacoes: str(body.respostas?.q5IntervencoesAdaptacoes, 10000)
+        },
+        assinaturas: {
+          diretor: str(body.assinaturas?.diretor, 180),
+          coordenadorGestaoPedagogica: str(body.assinaturas?.coordenadorGestaoPedagogica, 180),
+          professorEspecializado: str(body.assinaturas?.professorEspecializado, 180),
+          professoresRegentes,
+          responsavelLegal: str(body.assinaturas?.responsavelLegal, 180),
+          dataDocumento: str(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy
+      };
+
+      const db = await getDatabase();
+      const col = db.collection('aee_relatorio_bimestral');
+      const existing = await col.findOne({ $or: [{ chaveDocumento }, { raAluno: raLimpo, bimestre }] });
+      const createdAt = existing?.createdAt || nowIso;
+
+      const docFinal = {
+        ...relatorioPayload,
+        createdAt
+      };
+
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem('aee_relatorio_bimestral', existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+
+      patchCollectionCacheItem('aee_relatorio_bimestral', chaveDocumento, docFinal, true);
+      emitRealtimeChange('aee_relatorio_bimestral', chaveDocumento, 'set');
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao salvar Relatório Bimestral:', err);
+      res.status(500).json({ error: 'Erro ao salvar o Relatório Bimestral.', details: err.message });
+    }
+  });
+
+  // DELETE: Excluir Relatório Bimestral AEE salvo
+  app.delete('/api/aee/relatorio-bimestral/:chave', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const chave = String(req.params.chave || '').trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: 'Chave do Relatório Bimestral inválida.' });
+      }
+
+      const db = await getDatabase();
+      const existing = await db.collection('aee_relatorio_bimestral').findOne({ chaveDocumento: chave });
+      await db.collection('aee_relatorio_bimestral').deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem('aee_relatorio_bimestral', chave);
+      emitRealtimeChange('aee_relatorio_bimestral', chave, 'delete');
+
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao excluir Relatório Bimestral:', err);
+      res.status(500).json({ error: 'Erro ao excluir Relatório Bimestral.', details: err.message });
+    }
+  });
+
+  // ==========================================
+  // ESTUDO DE CASO (ANUAL - 1 VEZ POR ANO · RESTRITO AEE)
+  // ==========================================
+  app.get('/api/aee/estudo-caso', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const docs = await getDocs<any>('aee_estudo_caso');
+      const limpos = docs
+        .map((doc: any) => {
+          const { _id, id: _omitId, ...rest } = doc || {};
+          return rest;
+        })
+        .filter((d: any) => d && d.chaveDocumento)
+        .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      res.json({ sucesso: true, documentos: limpos });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao listar Estudos de Caso:', err);
+      res.status(500).json({ error: 'Erro ao listar Estudos de Caso.' });
+    }
+  });
+
+  // POST: Salvar ou atualizar Estudo de Caso anual (REGRA CRÍTICA: nunca inclui id ou _id)
+  app.post('/api/aee/estudo-caso', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const body = req.body || {};
+      const raLimpo = String(body.raAluno || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+      const nomeEstudante = String(body.nomeEstudante || '').trim().slice(0, 180);
+      if (!raLimpo || !nomeEstudante) {
+        return res.status(400).json({ error: 'Selecione um estudante válido antes de salvar o Estudo de Caso.' });
+      }
+
+      const cleanText = (val: unknown, maxLen = 8000) => String(val ?? '').trim().slice(0, maxLen);
+      const cleanArr = (val: unknown, maxItems = 25, maxLen = 160): string[] => {
+        if (!Array.isArray(val)) return [];
+        return val
+          .map((item) => String(item ?? '').trim().slice(0, maxLen))
+          .filter(Boolean)
+          .slice(0, maxItems);
+      };
+
+      const acompanhamentosClinicos = Array.isArray(body.acompanhamentosClinicos)
+        ? body.acompanhamentosClinicos
+            .slice(0, 15)
+            .map((item: any) => ({
+              especialidade: cleanText(item?.especialidade, 120),
+              profissional: cleanText(item?.profissional, 140),
+              contato: cleanText(item?.contato, 120),
+              local: cleanText(item?.local, 160),
+              horario: cleanText(item?.horario, 80),
+              diasSemana: cleanText(item?.diasSemana, 120)
+            }))
+            .filter(
+              (a: any) =>
+                a.especialidade || a.profissional || a.contato || a.local || a.horario || a.diasSemana
+            )
+        : [];
+
+      const nivelApoioRaw = cleanText(body.nivelApoio, 40);
+      const nivelApoio = ['Nível de Apoio 1', 'Nível de Apoio 2', 'Nível de Apoio 3'].includes(nivelApoioRaw)
+        ? nivelApoioRaw
+        : '';
+
+      const autorizaRaw = cleanText(body.autorizaContatoProfissionais, 10).toUpperCase();
+      const autorizaContatoProfissionais =
+        autorizaRaw === 'SIM' ? 'SIM' : autorizaRaw === 'NÃO' || autorizaRaw === 'NAO' ? 'NÃO' : '';
+
+      const chaveDocumento = `ESTUDO_CASO_${raLimpo}`;
+      const nowIso = new Date().toISOString();
+
+      const estudoPayload = {
+        chaveDocumento,
+        tipoDocumento: 'ESTUDO_DE_CASO',
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: cleanText(
+            body.cabecalho?.unidadeRegional || 'UNIDADE REGIONAL DE ENSINO – SÃO BERNARDO DO CAMPO',
+            180
+          ),
+          escola: cleanText(body.cabecalho?.escola || 'E. E. Prof. Clóvis de Lucca', 180),
+          endereco: cleanText(
+            body.cabecalho?.endereco ||
+              'Rua dos Vianas, 1915 – Baeta Neves – São Bernardo do Campo – SP – CEP: 09760-510',
+            260
+          )
+        },
+        nomeEstudante,
+        dataNascimento: cleanText(body.dataNascimento, 40),
+        idade: cleanText(body.idade, 30),
+        escola: cleanText(body.escola || 'E. E. Prof. Clóvis de Lucca', 180),
+        anoSerie: cleanText(body.anoSerie, 100),
+        turno: cleanText(body.turno, 80),
+        enderecoResidencial: cleanText(body.enderecoResidencial, 260),
+        responsaveis: cleanText(body.responsaveis, 220),
+        telefone: cleanText(body.telefone, 120),
+        contatoEmergencia: cleanText(body.contatoEmergencia, 260),
+        elegibilidade: cleanArr(body.elegibilidade, 15, 120),
+        elegibilidadeOutros: cleanText(body.elegibilidadeOutros, 200),
+        nivelApoio,
+        informacoesSobreEstudante: cleanText(body.informacoesSobreEstudante, 10000),
+        informacoesSobreEscola: cleanText(body.informacoesSobreEscola, 10000),
+        informacoesSobreFamilia: cleanText(body.informacoesSobreFamilia, 10000),
+        acompanhamentosClinicos,
+        autorizaContatoProfissionais,
+        especificarAutorizacaoContato: cleanText(body.especificarAutorizacaoContato, 500),
+        justificativaNaoContato: cleanText(body.justificativaNaoContato, 1000),
+        emailContatoProfissionais: cleanText(body.emailContatoProfissionais, 180),
+        proficienciaLeituraEscritaNivel: cleanArr(body.proficienciaLeituraEscritaNivel, 12, 80),
+        proficienciaLeituraEscritaRelato: cleanText(body.proficienciaLeituraEscritaRelato, 6000),
+        operacoesMatematicasEComportamentos: cleanText(body.operacoesMatematicasEComportamentos, 6000),
+        hiperfocoEComunicacao: cleanText(body.hiperfocoEComunicacao, 6000),
+        desenvolvimentoMotor: cleanText(body.desenvolvimentoMotor, 4000),
+        recursosAcessibilidade: cleanText(body.recursosAcessibilidade, 4000),
+        assinaturas: {
+          diretor: cleanText(body.assinaturas?.diretor, 140),
+          coordenadorGestaoPedagogica: cleanText(body.assinaturas?.coordenadorGestaoPedagogica, 140),
+          professorEspecializado: cleanText(body.assinaturas?.professorEspecializado, 140),
+          dataDocumento: cleanText(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy: user.nome || user.email || user.realRole
+      };
+
+      const db = await getDatabase();
+      const col = db.collection('aee_estudo_caso');
+      const existing = await col.findOne({ $or: [{ chaveDocumento }, { raAluno: raLimpo }] });
+      const createdAt = existing?.createdAt || nowIso;
+
+      const docFinal = {
+        ...estudoPayload,
+        createdAt
+      };
+
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem('aee_estudo_caso', existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+
+      patchCollectionCacheItem('aee_estudo_caso', chaveDocumento, docFinal, true);
+      emitRealtimeChange('aee_estudo_caso', chaveDocumento, 'set');
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao salvar Estudo de Caso:', err);
+      res.status(500).json({ error: 'Erro ao salvar o Estudo de Caso.', details: err.message });
+    }
+  });
+
+  // DELETE: Excluir Estudo de Caso anual salvo
+  app.delete('/api/aee/estudo-caso/:chave', async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+
+      const chave = String(req.params.chave || '').trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: 'Chave do Estudo de Caso inválida.' });
+      }
+
+      const db = await getDatabase();
+      const existing = await db.collection('aee_estudo_caso').findOne({ chaveDocumento: chave });
+      await db.collection('aee_estudo_caso').deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem('aee_estudo_caso', chave);
+      emitRealtimeChange('aee_estudo_caso', chave, 'delete');
+
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao excluir Estudo de Caso:', err);
+      res.status(500).json({ error: 'Erro ao excluir Estudo de Caso.', details: err.message });
+    }
+  });
+
+  // ==========================================
+  // PEI — PLANO EDUCACIONAL INDIVIDUALIZADO (BIMESTRAL · PROFESSOR REGENTE + EQUIPE AEE)
+  // ==========================================
+  app.get('/api/aee/pei', async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+      const docs = await getDocs<any>('aee_pei');
+      const limpos = docs
+        .map((doc: any) => {
+          const { _id, id: _omitId, ...rest } = doc || {};
+          return rest
+            ? {
+                ...rest,
+                bimestre: normalizarBimestreAeeGlobal(rest.bimestre)
+              }
+            : null;
+        })
+        .filter((d: any) => d && d.chaveDocumento)
+        .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      res.json({ sucesso: true, documentos: limpos });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao listar PEIs:', err);
+      res.status(500).json({ error: 'Erro ao listar PEIs.' });
+    }
+  });
+
+  // POST: Salvar ou atualizar PEI bimestral (REGRA CRÍTICA: nunca inclui id ou _id)
+  app.post('/api/aee/pei', async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+
+      const body = req.body || {};
+      const raLimpo = String(body.raAluno || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+      const nomeEstudante = String(body.nomeEstudante || '').trim().slice(0, 180);
+      const professorRegente = String(body.professorRegente || user.nome || '').trim().slice(0, 140);
+      const componenteCurricular = String(body.componenteCurricular || '').trim().slice(0, 120);
+
+      if (!raLimpo || !nomeEstudante) {
+        return res.status(400).json({ error: 'Selecione um estudante válido antes de salvar o PEI.' });
+      }
+      if (!professorRegente || !componenteCurricular) {
+        return res.status(400).json({
+          error: 'Informe o Nome do Professor Regente e o Componente Curricular antes de salvar o PEI.'
+        });
+      }
+
+      const cleanText = (val: unknown, maxLen = 8000) => String(val ?? '').trim().slice(0, maxLen);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+
+      const slugCurto = (txt: string, maxLen: number) =>
+        normalizarTextoComparacao(txt)
+          .replace(/[^A-Z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, maxLen) || 'DOC';
+
+      const incomingChave = String(body.chaveDocumento || '').trim();
+      const chaveValidaExistente =
+        incomingChave && /^PEI_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,85}$/.test(incomingChave) ? incomingChave : '';
+      const chaveGerada = `PEI_${bimestre}_${raLimpo}_${slugCurto(professorRegente, 16)}_${slugCurto(
+        componenteCurricular,
+        16
+      )}`.slice(0, 80);
+      const chaveDocumento = chaveValidaExistente || chaveGerada;
+
+      const db = await getDatabase();
+      const col = db.collection('aee_pei');
+      const existing = await col.findOne({ chaveDocumento });
+
+      // Docentes regentes só podem alterar PEIs de própria autoria; equipe AEE/Gestão pode editar qualquer PEI
+      const isEquipeAee = ROLES_MODULO_AEE.has(user.realRole);
+      if (existing && !isEquipeAee) {
+        const sameEmail =
+          existing.createdByEmail &&
+          user.email &&
+          String(existing.createdByEmail).toLowerCase() === String(user.email).toLowerCase();
+        const sameProfName =
+          existing.professorRegente &&
+          user.nome &&
+          normalizarTextoComparacao(existing.professorRegente) === normalizarTextoComparacao(user.nome);
+        if (!sameEmail && !sameProfName) {
+          return res.status(403).json({
+            error: 'Você só pode editar PEIs criados por você. Para criar o seu PEI deste componente, clique em "+ Novo PEI".'
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+
+      const peiPayload = {
+        chaveDocumento,
+        tipoDocumento: 'PEI',
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: cleanText(
+            body.cabecalho?.unidadeRegional || 'UNIDADE REGIONAL DE ENSINO – SÃO BERNARDO DO CAMPO',
+            180
+          ),
+          escola: cleanText(body.cabecalho?.escola || 'E. E. Prof. Clóvis de Lucca', 180),
+          endereco: cleanText(
+            body.cabecalho?.endereco ||
+              'Rua dos Vianas, 1915 – Baeta Neves – São Bernardo do Campo – SP – CEP: 09760-510',
+            260
+          )
+        },
+        nomeEstudante,
+        turma: cleanText(body.turma, 80),
+        professorRegente,
+        professorEspecializado: cleanText(body.professorEspecializado, 140),
+        componenteCurricular,
+        respostas: {
+          q1ConteudosHabilidades: cleanText(body.respostas?.q1ConteudosHabilidades, 8000),
+          q2EstrategiasRecursos: cleanText(body.respostas?.q2EstrategiasRecursos, 8000),
+          q3InstrumentosAcompanhamento: cleanText(body.respostas?.q3InstrumentosAcompanhamento, 8000),
+          q4AtividadesComplementares: cleanText(body.respostas?.q4AtividadesComplementares, 8000)
+        },
+        assinaturas: {
+          diretor: cleanText(body.assinaturas?.diretor, 140),
+          coordenadorGestaoPedagogica: cleanText(body.assinaturas?.coordenadorGestaoPedagogica, 140),
+          professorEspecializado: cleanText(body.assinaturas?.professorEspecializado, 140),
+          professorEnsinoColaborativo: cleanText(body.assinaturas?.professorEnsinoColaborativo, 140),
+          professorRegente: cleanText(body.assinaturas?.professorRegente || professorRegente, 140),
+          dataDocumento: cleanText(body.assinaturas?.dataDocumento, 40)
+        },
+        createdByEmail: existing?.createdByEmail || user.email || '',
+        updatedAt: nowIso,
+        updatedBy: user.nome || user.email || user.realRole
+      };
+
+      const createdAt = existing?.createdAt || nowIso;
+      const docFinal = {
+        ...peiPayload,
+        createdAt
+      };
+
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal });
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+
+      patchCollectionCacheItem('aee_pei', chaveDocumento, docFinal, true);
+      emitRealtimeChange('aee_pei', chaveDocumento, 'set');
+      const documentosAeeResumoCompleto = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+      const documentosAeeResumo =
+        isEquipeAee || !documentosAeeResumoCompleto
+          ? documentosAeeResumoCompleto
+          : {
+              pei: documentosAeeResumoCompleto.pei || {},
+              totalRealizados: Object.values(documentosAeeResumoCompleto.pei || {}).reduce(
+                (acc: number, item: any) => acc + (item?.salvo ? Number(item.quantidade || 1) : 0),
+                0
+              ),
+              ultimaAtualizacao: documentosAeeResumoCompleto.ultimaAtualizacao
+            };
+
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao salvar PEI:', err);
+      res.status(500).json({ error: 'Erro ao salvar o PEI.', details: err.message });
+    }
+  });
+
+  // DELETE: Excluir PEI salvo (docentes só excluem o próprio PEI; equipe AEE pode gerenciar todos)
+  app.delete('/api/aee/pei/:chave', async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+
+      const chave = String(req.params.chave || '').trim();
+      if (!/^PEI_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,85}$/.test(chave)) {
+        return res.status(400).json({ error: 'Chave do PEI inválida.' });
+      }
+
+      const db = await getDatabase();
+      const existing = await db.collection('aee_pei').findOne({ chaveDocumento: chave });
+      if (!existing) {
+        return res.json({ sucesso: true, documentosAeeResumo: null });
+      }
+
+      const isEquipeAee = ROLES_MODULO_AEE.has(user.realRole);
+      if (!isEquipeAee) {
+        const sameEmail =
+          existing.createdByEmail &&
+          user.email &&
+          String(existing.createdByEmail).toLowerCase() === String(user.email).toLowerCase();
+        const sameProfName =
+          existing.professorRegente &&
+          user.nome &&
+          normalizarTextoComparacao(existing.professorRegente) === normalizarTextoComparacao(user.nome);
+        if (!sameEmail && !sameProfName) {
+          return res.status(403).json({
+            error: 'Acesso negado: você só pode excluir PEIs criados por você.'
+          });
+        }
+      }
+
+      await db.collection('aee_pei').deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem('aee_pei', chave);
+      emitRealtimeChange('aee_pei', chave, 'delete');
+
+      let documentosAeeResumo: any = null;
+      if (existing?.raAluno) {
+        const resumoCompleto = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+        documentosAeeResumo =
+          isEquipeAee || !resumoCompleto
+            ? resumoCompleto
+            : {
+                pei: resumoCompleto.pei || {},
+                totalRealizados: Object.values(resumoCompleto.pei || {}).reduce(
+                  (acc: number, item: any) => acc + (item?.salvo ? Number(item.quantidade || 1) : 0),
+                  0
+                ),
+                ultimaAtualizacao: resumoCompleto.ultimaAtualizacao
+              };
+      }
+
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err: any) {
+      console.error('[API AEE] Erro ao excluir PEI:', err);
+      res.status(500).json({ error: 'Erro ao excluir PEI.', details: err.message });
     }
   });
 

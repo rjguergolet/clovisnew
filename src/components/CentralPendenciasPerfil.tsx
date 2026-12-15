@@ -63,7 +63,7 @@ export default function CentralPendenciasPerfil({
   const [filtroAtivo, setFiltroAtivo] = useState<FiltroPendencias>('todas');
 
   const roleNorm = (activeRole || '').toUpperCase().replace(/-/g, '_');
-  const isProfessor = roleNorm === 'PROFESSOR';
+  const isProfessor = roleNorm === 'PROFESSOR' || roleNorm === 'PROF_AEE' || roleNorm === 'PROF_RECOMPOSICAO';
   const isPAAC = roleNorm === 'PAAC' || roleNorm === 'PROFESSOR_PAAC';
   const isCoord = roleNorm === 'CGPG' || roleNorm === 'CGPCG';
   const isDirecao = roleNorm === 'DIRETOR' || roleNorm === 'SENIOR_GOE' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');

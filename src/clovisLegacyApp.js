@@ -296,7 +296,7 @@
         const effectiveRole = typeof window.normalizarUserRole === "function"
           ? window.normalizarUserRole(effectiveRoleRaw)
           : String(effectiveRoleRaw || "").toUpperCase().replace(/-/g, "_").trim();
-        if (["PROFESSOR", "PAAC", "PROFESSOR_PAAC"].includes(effectiveRole)) {
+        if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(effectiveRole)) {
           return window.isRegistroPedagogicoOuTutoria(oc);
         }
         return false;
@@ -936,6 +936,26 @@
           };
         }
 
+        // 6.1. Prof AEE (Violeta Suave / Educação Especial)
+        if (roleNorm === "PROF_AEE" || /\bAEE\b/.test(cargoStr)) {
+          return {
+            role: "PROF_AEE",
+            label: "Prof AEE",
+            badgeClass: "bg-fuchsia-100 text-fuchsia-950 border-fuchsia-300 ring-1 ring-fuchsia-400/30",
+            icon: '<i class="fa-solid fa-hands-holding-child text-fuchsia-600 text-[10px]"></i>'
+          };
+        }
+
+        // 6.2. Prof Recomposição (Esmeralda / Recomposição das Aprendizagens)
+        if (roleNorm === "PROF_RECOMPOSICAO" || cargoStr.normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes("RECOMPOS")) {
+          return {
+            role: "PROF_RECOMPOSICAO",
+            label: "Prof Recomposição",
+            badgeClass: "bg-emerald-100 text-emerald-950 border-emerald-300 ring-1 ring-emerald-400/30",
+            icon: '<i class="fa-solid fa-book-open text-emerald-600 text-[10px]"></i>'
+          };
+        }
+
         // 7. Padrão: Professor / Docente (Azul Céu Acadêmico)
         return {
           role: "PROFESSOR",
@@ -1444,7 +1464,7 @@
             return true;
           }
           if (destStr.includes('professor') || destStr.includes('docente')) {
-            return myCargo.includes('PROFESSOR') || myCargo === 'DOCENTE' || myCargo === 'TUTOR';
+            return myCargo.includes('PROFESSOR') || myCargo === 'PROF_AEE' || myCargo === 'PROF_RECOMPOSICAO' || myCargo === 'DOCENTE' || myCargo === 'TUTOR';
           }
           if (destStr.includes('secretaria')) {
             return myCargo.includes('SECRETAR') || myCargo.includes('AOE');
@@ -1467,7 +1487,7 @@
           return cargosAlvo.some(cg => {
             const cgNorm = window.normalizarUserRole ? window.normalizarUserRole(cg) : String(cg || '').toUpperCase().trim();
             if (cgNorm === myCargo) return true;
-            if (cgNorm === 'PROFESSOR' && (myCargo.includes('PROFESSOR') || myCargo === 'DOCENTE' || myCargo === 'TUTOR')) return true;
+            if (cgNorm === 'PROFESSOR' && (myCargo.includes('PROFESSOR') || myCargo === 'PROF_AEE' || myCargo === 'PROF_RECOMPOSICAO' || myCargo === 'DOCENTE' || myCargo === 'TUTOR')) return true;
             if (cgNorm === 'DIRETOR' && (myCargo.includes('DIRETOR') || myCargo.includes('SENIOR') || myCargo.includes('SÊNIOR') || /\bGOE\b/.test(myCargo) || myCargo.includes('EXTENDIDO') || myCargo.includes('VICE'))) return true;
             if ((cgNorm === 'SENIOR_GOE' || cgNorm === 'EXTENDIDO') && (myCargo.includes('SENIOR') || myCargo.includes('SÊNIOR') || /\bGOE\b/.test(myCargo) || myCargo.includes('EXTENDIDO') || myCargo.includes('DIRETOR'))) return true;
             if (cgNorm === 'VICE_DIRETOR' && (myCargo.includes('VICE') || myCargo.includes('DIRETOR') || myCargo.includes('SENIOR') || myCargo.includes('SÊNIOR') || /\bGOE\b/.test(myCargo) || myCargo.includes('EXTENDIDO'))) return true;
@@ -1682,7 +1702,7 @@
               deuCiente = cientes.some(c => {
                 const cCargo = window.normalizarUserRole ? window.normalizarUserRole(c.cargo) : String(c.cargo || '').toUpperCase().trim();
                 if (cargoTarget === 'PROFESSOR') {
-                  return cCargo.includes('PROFESSOR') || cCargo === 'DOCENTE' || cCargo === 'TUTOR';
+                  return cCargo.includes('PROFESSOR') || cCargo === 'PROF_AEE' || cCargo === 'PROF_RECOMPOSICAO' || cCargo === 'DOCENTE' || cCargo === 'TUTOR';
                 }
                 if (cargoTarget === 'DIRETOR') {
                   return cCargo.includes('DIRETOR') || cCargo.includes('SENIOR') || cCargo.includes('SÊNIOR') || /\bGOE\b/.test(cCargo) || cCargo.includes('EXTENDIDO') || cCargo.includes('VICE');
@@ -1939,6 +1959,8 @@
             const mapCargos = {
               "PROFESSOR": "Professores",
               "PROFESSORES": "Professores",
+              "PROF_AEE": "Prof AEE",
+              "PROF_RECOMPOSICAO": "Prof Recomposição",
               "DIRETOR": "Direção",
               "SENIOR_GOE": "Sênior/GOE",
               "EXTENDIDO": "Sênior/GOE",
@@ -2275,6 +2297,8 @@
             const labelsMap = {
               "PROFESSOR": "Professores",
               "PROFESSORES": "Professores",
+              "PROF_AEE": "Prof AEE",
+              "PROF_RECOMPOSICAO": "Prof Recomposição",
               "DIRETOR": "Direção",
               "SENIOR_GOE": "Sênior/GOE",
               "EXTENDIDO": "Sênior/GOE",
@@ -3111,7 +3135,7 @@
               return cargosAlvo.some(cg => {
                 const cgNorm = String(cg || "").toUpperCase().trim();
                 if (cgNorm === myCargo) return true;
-                if (cgNorm === 'PROFESSORES' && (myCargo.includes('PROFESSOR') || myCargo === 'DOCENTE')) return true;
+                if (cgNorm === 'PROFESSORES' && (myCargo.includes('PROFESSOR') || myCargo === 'PROF_AEE' || myCargo === 'PROF_RECOMPOSICAO' || myCargo === 'DOCENTE')) return true;
                 if (cgNorm === 'DIRECAO' && (myCargo.includes('DIRETOR') || myCargo.includes('SENIOR') || myCargo.includes('SÊNIOR') || /\bGOE\b/.test(myCargo) || myCargo.includes('EXTENDIDO') || myCargo.includes('VICE'))) return true;
                 if (cgNorm === 'COORDENACAO' && (myCargo.includes('COORDENADOR') || myCargo.includes('CGPG') || myCargo.includes('CGPAC'))) return true;
                 if (cgNorm === 'SECRETARIA' && (myCargo.includes('SECRETAR') || myCargo.includes('AOE'))) return true;
@@ -3291,18 +3315,20 @@
 
       // Matrix de Permissão de Abas por Nível de Acesso (RBAC - Presença Diária & IA liberada para todos os perfis)
       window.PERMISSOES_ABAS = {
-        DIRETOR: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        DIRETOR: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
         SENIOR_GOE: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
         GOE: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
         EXTENDIDO: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
         ESTENDIDO: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        VICE_DIRETOR: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
-        "VICE-DIRETOR": ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
-        CGPG: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
-        CGPCG: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
-        PROFESSOR_PAAC: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
-        PAAC: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
-        PROFESSOR: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
+        VICE_DIRETOR: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        "VICE-DIRETOR": ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        CGPG: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        CGPCG: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        PROFESSOR_PAAC: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
+        PAAC: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
+        PROFESSOR: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
+        PROF_AEE: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
+        PROF_RECOMPOSICAO: ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
         SECRETARIA: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-docente", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "horarios", "substituicao-pei"]
       };
 
@@ -3310,12 +3336,15 @@
       window.normalizarUserRole = function(rawRole) {
         if (!rawRole) return "PROFESSOR";
         const str = String(rawRole).trim().toUpperCase();
+        const strSemAcento = str.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
         if (str === "SENIOR_GOE" || str === "SÊNIOR/GOE" || str === "SENIOR/GOE" || str === "GOE" || str === "SÊNIOR" || str === "SENIOR" || str.includes("SENIOR") || str.includes("SÊNIOR") || /\bGOE\b/.test(str) || str === "EXTENDIDO" || str === "ESTENDIDO" || str.includes("EXTENDIDO") || str.includes("ESTENDIDO")) return "SENIOR_GOE";
         if (str === "DIRETOR" || str === "DIREÇÃO" || str === "DIRECAO") return "DIRETOR";
         if (str.includes("VICE") || str === "VICE_DIRETOR" || str === "VICE-DIRETOR") return "VICE_DIRETOR";
         if (str.includes("CGPG") || str.includes("COORDENA") || str.includes("COORDENADOR") || str.includes("CGPCG")) return "CGPG";
         if (str.includes("SECRETARIA")) return "SECRETARIA";
         if (str === "PAAC" || str === "PROFESSOR_PAAC" || str.includes("PAAC")) return "PAAC";
+        if (strSemAcento === "PROF_AEE" || strSemAcento === "PROFESSOR_AEE" || /\bAEE\b/.test(strSemAcento) || strSemAcento.includes("PROF_AEE") || strSemAcento.includes("PROF AEE")) return "PROF_AEE";
+        if (strSemAcento === "PROF_RECOMPOSICAO" || strSemAcento === "PROFESSOR_RECOMPOSICAO" || strSemAcento.includes("RECOMPOS")) return "PROF_RECOMPOSICAO";
         if (str.includes("PROFESSOR") || str.includes("TUTOR") || str.includes("DOCENTE")) return "PROFESSOR";
         if (str.includes("DIRETOR")) return "DIRETOR";
         return "PROFESSOR";
@@ -3803,7 +3832,7 @@
       window.checarIsPerfilPedagogico = function() {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "";
         const cargoLogado = String(role || "").toUpperCase().trim();
-        return ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROFESSOR_PAAC'].includes(cargoLogado) ||
+        return ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'PROFESSOR_PAAC'].includes(cargoLogado) ||
                cargoLogado.includes('PROFESSOR') || cargoLogado.includes('CGPG') || cargoLogado.includes('PAAC') || cargoLogado.includes('CGPCG');
       };
 
@@ -4084,7 +4113,7 @@
         const currentVal = selectEl.value;
 
         let optionsList = [];
-        if (role === "PROFESSOR" || role === "PROFESSOR_PAAC" || role === "PAAC" || roleNorm === "PROFESSOR" || roleNorm === "PROFESSOR_PAAC") {
+        if (role === "PROFESSOR" || role === "PROF_AEE" || role === "PROF_RECOMPOSICAO" || role === "PROFESSOR_PAAC" || role === "PAAC" || roleNorm === "PROFESSOR" || roleNorm === "PROF_AEE" || roleNorm === "PROF_RECOMPOSICAO" || roleNorm === "PROFESSOR_PAAC") {
           // PROFESSOR: Apenas opções pedagógicas (sem Atraso, Saída Antecipada nem Dispensa)
           optionsList = [
             { val: "Tutoria e Acolhimento", label: "Tutoria e Acolhimento" },
@@ -4303,7 +4332,7 @@
         const role = String(roleRaw || "").toUpperCase().trim();
         const abasPermitidas = (window.PERMISSOES_ABAS && (window.PERMISSOES_ABAS[role] || window.PERMISSOES_ABAS[window.normalizarUserRole(role)])) || ["mural", "alunos", "registros"];
 
-        const todasAbas = ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "rotina-pdca", "agenda", "registros", "horarios", "substituicao-pei", "gerador-atas", "secretaria", "admin", "auditoria", "conselho-especial"];
+        const todasAbas = ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "rotina-pdca", "agenda", "registros", "horarios", "substituicao-pei", "gerador-atas", "secretaria", "admin", "auditoria", "conselho-especial", "gerador-horario-direcao"];
 
         todasAbas.forEach(tab => {
           const ehPermitida = abasPermitidas.includes(tab);
@@ -4328,6 +4357,24 @@
         const mobBuscaAtivaEl = document.getElementById("mob-grid-busca-ativa");
         if (mobBuscaAtivaEl) {
           mobBuscaAtivaEl.classList.toggle("hidden", !abasPermitidas.includes("alunos"));
+        }
+
+        // Ajusta rótulo do menu AEE: equipe AEE vê "AEE", professores regentes veem "PEI (AEE)"
+        const roleNormMenu = window.normalizarUserRole ? window.normalizarUserRole(role) : role;
+        const isEquipeAeeCompleta = ["DIRETOR", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(roleNormMenu);
+        const navAeeEl = document.getElementById("nav-aee");
+        if (navAeeEl) {
+          const spansAee = navAeeEl.querySelectorAll("span");
+          if (spansAee[0]) spansAee[0].textContent = isEquipeAeeCompleta ? "AEE" : "PEI (AEE)";
+          if (spansAee[1]) spansAee[1].textContent = isEquipeAeeCompleta ? "AEE" : "PEI";
+          navAeeEl.title = isEquipeAeeCompleta
+            ? "Módulo AEE · Estudo de Caso, PAEE, Acolhimento, Relatório Bimestral e PEI"
+            : "PEI · Plano Educacional Individualizado (Professor Regente)";
+        }
+        const mobAeeEl = document.getElementById("mob-grid-aee");
+        if (mobAeeEl) {
+          const mobSpan = mobAeeEl.querySelector("span");
+          if (mobSpan) mobSpan.textContent = isEquipeAeeCompleta ? "AEE" : "PEI (AEE)";
         }
 
         // Visibilidade do botão de novo recado no mural conforme o perfil (Direção, CGPG, Vice-Direção, PAAC)
@@ -4468,7 +4515,7 @@
         // 4. Visibilidade da aba Busca Ativa dentro do Dossiê (restrita para PROFESSOR e PAAC)
         const podeVerBaDossie = typeof window.podeAcessarBuscaAtivaDossie === "function"
           ? window.podeAcessarBuscaAtivaDossie()
-          : (role !== "PROFESSOR" && role !== "PAAC" && role !== "PROFESSOR_PAAC");
+          : (role !== "PROFESSOR" && role !== "PROF_AEE" && role !== "PROF_RECOMPOSICAO" && role !== "PAAC" && role !== "PROFESSOR_PAAC");
         const tabBtnBa = document.getElementById("tab-btn-busca-ativa");
         const contentBa = document.getElementById("modal-content-busca-ativa");
         if (tabBtnBa) {
@@ -4562,9 +4609,10 @@
           window.atualizarVisibilidadeAbasEPermissoes();
           const userRoleDisplay = document.getElementById("userRoleDisplay");
           if (userRoleDisplay) {
+            const labelRole = window.userRole === "PROF_AEE" ? "PROF AEE" : (window.userRole === "PROF_RECOMPOSICAO" ? "PROF RECOMPOSIÇÃO" : window.userRole);
             userRoleDisplay.textContent = (window.realUserRole === "DIRETOR" && window.userRole !== "DIRETOR")
-              ? `${window.userRole} (Simulado)`
-              : window.userRole;
+              ? `${labelRole} (Simulado)`
+              : labelRole;
           }
         });
       }
@@ -4578,9 +4626,10 @@
           window.atualizarVisibilidadeAbasEPermissoes();
           const userRoleDisplay = document.getElementById("userRoleDisplay");
           if (userRoleDisplay) {
+            const labelRole = window.userRole === "PROF_AEE" ? "PROF AEE" : (window.userRole === "PROF_RECOMPOSICAO" ? "PROF RECOMPOSIÇÃO" : window.userRole);
             userRoleDisplay.textContent = (window.realUserRole === "DIRETOR" && window.userRole !== "DIRETOR")
-              ? `${window.userRole} (Simulado)`
-              : window.userRole;
+              ? `${labelRole} (Simulado)`
+              : labelRole;
           }
         });
       }
@@ -14491,6 +14540,7 @@ Yasmin Seline`;
             const nome = u.nome || "Sem Nome";
             const email = u.email || "-";
             const nivel = u.nivel || u.cargo || "Professor";
+            const nivelLabel = nivel === "PROF_AEE" ? "Prof AEE" : (nivel === "PROF_RECOMPOSICAO" ? "Prof Recomposição" : nivel);
             const isTotal = u.acesso_total ? `<span class="ml-1 text-[9px] px-1.5 py-0.2 bg-emerald-100 text-emerald-800 rounded font-bold border border-emerald-200">TOTAL</span>` : "";
 
             const match = matchUsuarioProfessor(u, profsHorario);
@@ -14542,7 +14592,7 @@ Yasmin Seline`;
                 <td class="p-3 font-mono text-slate-600 text-[11px]">${email}</td>
                 <td class="p-3">
                   <span class="px-2 py-0.5 bg-blue-50 text-blue-800 font-bold rounded text-[10px] border border-blue-200">
-                    ${nivel}
+                    ${nivelLabel}
                   </span>
                   ${isTotal}
                 </td>
@@ -15079,9 +15129,10 @@ Yasmin Seline`;
           const senha = parts[3] || "";
 
           // Normalização de cargo para os níveis reconhecidos do sistema
-          let cargoFinal = "PROFESSOR_PAAC";
+          let cargoFinal = "PROFESSOR";
           const cRawUpper = cargoRaw.toUpperCase().trim();
-          const cUpper = cRawUpper.replace(/[^A_Z0-9_]/g, "_");
+          const cSemAcento = cRawUpper.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+          const cUpper = cSemAcento.replace(/[^A-Z0-9_]/g, "_");
           if (cRawUpper.includes("SENIOR") || cRawUpper.includes("SÊNIOR") || /\bGOE\b/.test(cRawUpper) || cUpper.includes("EXTENDIDO") || cUpper.includes("ESTENDIDO")) {
             cargoFinal = "SENIOR_GOE";
           } else if (cUpper.includes("DIRETOR") && !cUpper.includes("VICE")) {
@@ -15090,14 +15141,18 @@ Yasmin Seline`;
             cargoFinal = "VICE_DIRETOR";
           } else if (cUpper.includes("CGPG")) {
             cargoFinal = "CGPG";
-          } else if (cUpper.includes("SECRETARIA") || cUpper.includes("SECRETÁRIA")) {
+          } else if (cUpper.includes("SECRETARIA") || cRawUpper.includes("SECRETÁRIA")) {
             cargoFinal = "SECRETARIA";
-          } else if (cUpper === "PAAC" || (cUpper.includes("PAAC") && !cUpper.includes("PROFESSOR"))) {
+          } else if (cUpper === "PAAC" || cUpper.includes("PAAC")) {
             cargoFinal = "PAAC";
+          } else if (cUpper === "PROF_AEE" || /\bAEE\b/.test(cSemAcento) || cUpper.includes("PROF_AEE")) {
+            cargoFinal = "PROF_AEE";
+          } else if (cUpper === "PROF_RECOMPOSICAO" || cSemAcento.includes("RECOMPOS")) {
+            cargoFinal = "PROF_RECOMPOSICAO";
           } else if (cUpper.includes("PROFESSOR")) {
-            cargoFinal = "PROFESSOR_PAAC";
-          } else if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "PROFESSOR_PAAC", "SECRETARIA"].includes(cargoRaw.toUpperCase())) {
-            cargoFinal = cargoRaw.toUpperCase();
+            cargoFinal = "PROFESSOR";
+          } else if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PROFESSOR_PAAC", "SECRETARIA"].includes(cUpper)) {
+            cargoFinal = cUpper;
           }
 
           if (!nome || !email || !senha) {
@@ -16418,7 +16473,7 @@ Yasmin Seline`;
       window.podeAcessarBuscaAtivaDossie = function() {
         const roleRaw = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
         const roleNorm = window.normalizarUserRole ? window.normalizarUserRole(roleRaw) : String(roleRaw || "").toUpperCase().trim();
-        return roleNorm !== "PROFESSOR" && roleNorm !== "PAAC" && roleNorm !== "PROFESSOR_PAAC";
+        return roleNorm !== "PROFESSOR" && roleNorm !== "PROF_AEE" && roleNorm !== "PROF_RECOMPOSICAO" && roleNorm !== "PAAC" && roleNorm !== "PROFESSOR_PAAC";
       };
 
       function renderTableRows(students) {
@@ -18353,6 +18408,45 @@ Yasmin Seline`;
                               ${aeeVal === 'SIM' ? 'SIM (Atendimento Especializado)' : 'NÃO'}
                             </td>
                           </tr>
+                          ${(() => {
+                            const docsAee = aluno.documentosAee || null;
+                            const rolePrintRaw = window.obterRoleAtual ? window.obterRoleAtual() : '';
+                            const rolePrintNorm = window.normalizarUserRole ? window.normalizarUserRole(rolePrintRaw) : String(rolePrintRaw || '').toUpperCase().trim();
+                            const podeVerTodosDocsAee = ['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(rolePrintNorm);
+                            const totalAee = docsAee ? Number(docsAee.totalRealizados || 0) : 0;
+                            const totalPeiPrint = docsAee && docsAee.pei
+                              ? ['1B', '2B', '3B', '4B'].reduce((acc, b) => acc + (docsAee.pei[b] && docsAee.pei[b].salvo ? Number(docsAee.pei[b].quantidade || 1) : 0), 0)
+                              : 0;
+                            if (aeeVal !== 'SIM' && (podeVerTodosDocsAee ? totalAee : totalPeiPrint) === 0) return '';
+                            const listarBims = (mapa, mostrarQtd = false) => {
+                              if (!mapa || typeof mapa !== 'object') return 'Pendente';
+                              const bims = ['1B', '2B', '3B', '4B']
+                                .filter(b => mapa[b] && mapa[b].salvo)
+                                .map(b => (mostrarQtd && mapa[b].quantidade > 1 ? `${b} (${mapa[b].quantidade})` : b));
+                              return bims.length > 0 ? bims.join(', ') : 'Pendente';
+                            };
+                            if (!podeVerTodosDocsAee) {
+                              const resumoPei = docsAee && docsAee.pei
+                                ? `PEI (Prof. Regente): ${listarBims(docsAee.pei, true)}`
+                                : 'Nenhum PEI registrado ainda';
+                              return `
+                                <tr class="border-t border-slate-200">
+                                  <td class="bg-amber-50/70 p-2 font-bold border-r border-slate-300 text-amber-950">PEI (Educação Especial):</td>
+                                  <td colspan="3" class="p-2 text-[11px] font-semibold text-slate-800">${resumoPei}</td>
+                                </tr>
+                              `;
+                            }
+                            const estudoStatus = docsAee && docsAee.estudoCaso && docsAee.estudoCaso.salvo ? 'Realizado' : 'Pendente';
+                            const resumoTexto = docsAee
+                              ? `1. Estudo de Caso (Anual): ${estudoStatus} &nbsp;&bull;&nbsp; 2. PAEE: ${listarBims(docsAee.paee)} &nbsp;&bull;&nbsp; 3. Acolhimento: ${listarBims(docsAee.acolhimento)} &nbsp;&bull;&nbsp; 4. PEI: ${listarBims(docsAee.pei, true)} &nbsp;&bull;&nbsp; 5. Relatório Bimestral: ${listarBims(docsAee.relatorioBimestral)}`
+                              : 'Nenhum documento AEE registrado ainda';
+                            return `
+                              <tr class="border-t border-slate-200">
+                                <td class="bg-amber-50/70 p-2 font-bold border-r border-slate-300 text-amber-950">Documentação AEE:</td>
+                                <td colspan="3" class="p-2 text-[11px] font-semibold text-slate-800">${resumoTexto}</td>
+                              </tr>
+                            `;
+                          })()}
                         </tbody>
                       </table>
                     </div>
@@ -19675,6 +19769,12 @@ Yasmin Seline`;
           containerCfNew.innerHTML = "";
         }
 
+        const containerAeeNew = document.getElementById("container-dossie-documentos-aee");
+        if (containerAeeNew) {
+          containerAeeNew.classList.add("hidden");
+          containerAeeNew.innerHTML = "";
+        }
+
         const tabBtnBaNew = document.getElementById("tab-btn-busca-ativa");
         if (tabBtnBaNew) tabBtnBaNew.classList.add("hidden");
         switchModalTab("dossie");
@@ -19823,6 +19923,121 @@ Yasmin Seline`;
 
         if (document.getElementById("modal-edit-recomposicao")) document.getElementById("modal-edit-recomposicao").checked = isRecomposicao;
         if (document.getElementById("modal-edit-aee")) document.getElementById("modal-edit-aee").checked = isAEE;
+
+        const containerDocsAee = document.getElementById("container-dossie-documentos-aee");
+        if (containerDocsAee) {
+          const docsAee = aluno.documentosAee || null;
+          const roleAeeRaw = window.obterRoleAtual ? window.obterRoleAtual() : "";
+          const roleAeeDossie = window.normalizarUserRole ? window.normalizarUserRole(roleAeeRaw) : String(roleAeeRaw || "").toUpperCase().trim();
+          const podeAbrirModuloAee = ["DIRETOR", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(roleAeeDossie);
+          const podeAbrirPei = ["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC"].includes(roleAeeDossie);
+          const bimsLista = ["1B", "2B", "3B", "4B"];
+
+          const totalRealizados = docsAee ? Number(docsAee.totalRealizados || 0) : 0;
+          const totalPeiRealizados = docsAee && docsAee.pei
+            ? bimsLista.reduce((acc, b) => acc + (docsAee.pei[b] && docsAee.pei[b].salvo ? Number(docsAee.pei[b].quantidade || 1) : 0), 0)
+            : 0;
+
+          const exibirPainelAee = podeAbrirModuloAee
+            ? (isAEE || totalRealizados > 0)
+            : (podeAbrirPei && (isAEE || totalPeiRealizados > 0));
+
+          if (exibirPainelAee) {
+            const renderLinhaBimestral = (tipo) => {
+              const badgesHtml = bimsLista.map(b => {
+                const info = tipo.mapa && tipo.mapa[b];
+                const feito = !!(info && info.salvo);
+                const qtd = tipo.mostrarQtd && info && Number(info.quantidade || 0) > 1 ? ` (${info.quantidade})` : "";
+                const comps = tipo.mostrarQtd && info && Array.isArray(info.componentes) && info.componentes.length > 0
+                  ? ` · ${info.componentes.join(", ")}`
+                  : "";
+                const dataFmt = info && info.atualizadoEm
+                  ? new Date(info.atualizadoEm).toLocaleDateString("pt-BR")
+                  : "";
+                const tituloHover = feito
+                  ? `${tipo.label} (${b}) realizado${comps}${dataFmt ? ` em ${dataFmt}` : ""}${info.atualizadoPor ? ` por ${info.atualizadoPor}` : ""}`
+                  : `${tipo.label} (${b}) pendente`;
+                return feito
+                  ? `<span title="${escapeHtmlDossie(tituloHover)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10px] font-bold"><i class="fa-solid fa-check text-[9px]"></i>${b}${qtd}</span>`
+                  : `<span title="${escapeHtmlDossie(tituloHover)}" class="inline-flex items-center px-2 py-0.5 rounded bg-white text-slate-400 border border-slate-200 text-[10px] font-semibold">${b}</span>`;
+              }).join("");
+              return `
+                <div class="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-amber-100 last:border-b-0">
+                  <span class="text-[11px] font-bold text-slate-800">${escapeHtmlDossie(tipo.label)}</span>
+                  <div class="flex items-center gap-1">${badgesHtml}</div>
+                </div>
+              `;
+            };
+
+            let linhasHtml = "";
+            if (podeAbrirModuloAee) {
+              const estudoInfo = docsAee && docsAee.estudoCaso && docsAee.estudoCaso.salvo ? docsAee.estudoCaso : null;
+              const estudoDataFmt = estudoInfo && estudoInfo.atualizadoEm
+                ? new Date(estudoInfo.atualizadoEm).toLocaleDateString("pt-BR")
+                : "";
+              const estudoHover = estudoInfo
+                ? `Estudo de Caso realizado${estudoDataFmt ? ` em ${estudoDataFmt}` : ""}${estudoInfo.atualizadoPor ? ` por ${estudoInfo.atualizadoPor}` : ""}`
+                : "Estudo de Caso (Anual) pendente";
+              const linhaEstudoHtml = `
+                <div class="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-amber-100">
+                  <span class="text-[11px] font-bold text-slate-800">1. Estudo de Caso <span class="text-[10px] font-semibold text-slate-400">(Anual)</span></span>
+                  <div class="flex items-center gap-1">
+                    ${estudoInfo
+                      ? `<span title="${escapeHtmlDossie(estudoHover)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10px] font-bold"><i class="fa-solid fa-check text-[9px]"></i>Realizado</span>`
+                      : `<span title="${escapeHtmlDossie(estudoHover)}" class="inline-flex items-center px-2 py-0.5 rounded bg-white text-slate-400 border border-slate-200 text-[10px] font-semibold">Pendente</span>`
+                    }
+                  </div>
+                </div>
+              `;
+              const tiposDocAee = [
+                { label: "2. PAEE", mapa: (docsAee && docsAee.paee) || {}, mostrarQtd: false },
+                { label: "3. Relatório de Acolhimento", mapa: (docsAee && docsAee.acolhimento) || {}, mostrarQtd: false },
+                { label: "4. PEI (Prof. Regente)", mapa: (docsAee && docsAee.pei) || {}, mostrarQtd: true },
+                { label: "5. Relatório Bimestral", mapa: (docsAee && docsAee.relatorioBimestral) || {}, mostrarQtd: false }
+              ];
+              linhasHtml = linhaEstudoHtml + tiposDocAee.map(renderLinhaBimestral).join("");
+            } else {
+              linhasHtml = renderLinhaBimestral({
+                label: "PEI – Plano Educacional Individualizado",
+                mapa: (docsAee && docsAee.pei) || {},
+                mostrarQtd: true
+              });
+            }
+
+            const ultDataAee = docsAee && docsAee.ultimaAtualizacao
+              ? new Date(docsAee.ultimaAtualizacao).toLocaleDateString("pt-BR")
+              : "";
+            const qtdBadge = podeAbrirModuloAee ? totalRealizados : totalPeiRealizados;
+
+            containerDocsAee.innerHTML = `
+              <div class="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-950 uppercase tracking-wide">
+                    <i class="fa-solid fa-file-circle-check text-amber-700 text-xs"></i>
+                    <span>${podeAbrirModuloAee ? "Documentação AEE no Dossiê" : "PEI no Dossiê do Estudante"}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-[10px] font-bold text-amber-900">${qtdBadge} feito(s)</span>
+                  </div>
+                  ${podeAbrirModuloAee || podeAbrirPei ? `
+                    <button type="button" onclick="document.getElementById('modal-ficha-aluno')?.classList.add('hidden'); if(typeof window.switchTab==='function'){window.switchTab('aee');}" class="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[10px] font-bold uppercase tracking-wide cursor-pointer transition">
+                      ${podeAbrirModuloAee ? "Abrir Módulo AEE" : "Preencher PEI"}
+                    </button>
+                  ` : ""}
+                </div>
+                <div class="bg-white/90 rounded-lg border border-amber-200/80 px-3 py-1">
+                  ${linhasHtml}
+                </div>
+                ${podeAbrirModuloAee
+                  ? (ultDataAee ? `<p class="text-[10px] text-amber-900/80 font-medium">Último registro AEE atualizado em ${escapeHtmlDossie(ultDataAee)}.</p>` : `<p class="text-[10px] text-amber-900/75 font-medium">Nenhum documento AEE salvo ainda para este estudante.</p>`)
+                  : (totalPeiRealizados > 0 ? `<p class="text-[10px] text-amber-900/80 font-medium">${totalPeiRealizados} PEI(s) registrado(s) para este estudante.</p>` : `<p class="text-[10px] text-amber-900/75 font-medium">Nenhum PEI registrado ainda para este estudante.</p>`)
+                }
+              </div>
+            `;
+            containerDocsAee.classList.remove("hidden");
+          } else {
+            containerDocsAee.classList.add("hidden");
+            containerDocsAee.innerHTML = "";
+          }
+        }
 
         const containerCf = document.getElementById("container-dossie-conselho-final");
         if (containerCf) {
@@ -26254,10 +26469,11 @@ Yasmin Seline`;
         const realRole = window.realUserRole || roleCalculado;
 
         if (userRoleDisplay) {
+          const labelRole = roleCalculado === "PROF_AEE" ? "PROF AEE" : (roleCalculado === "PROF_RECOMPOSICAO" ? "PROF RECOMPOSIÇÃO" : roleCalculado);
           if (realRole === "DIRETOR" && roleCalculado !== "DIRETOR") {
-            userRoleDisplay.textContent = `${roleCalculado} (Simulado)`;
+            userRoleDisplay.textContent = `${labelRole} (Simulado)`;
           } else {
-            userRoleDisplay.textContent = roleCalculado;
+            userRoleDisplay.textContent = labelRole;
           }
         }
 
@@ -26482,7 +26698,8 @@ Yasmin Seline`;
         "dash-governanca",
         "dash-aprovacao",
         "conselho-especial",
-        "gerador-horario-direcao"
+        "gerador-horario-direcao",
+        "aee"
       ];
       const UNIFIED_DASHBOARD_TABS = [
         "dash-evasao",
@@ -26531,7 +26748,7 @@ Yasmin Seline`;
         contents.forEach(el => el.classList.add("hidden"));
 
         // Atualizar estilos dos botões e manter a ocultação visual estrita (RBAC)
-        const todasAbas = ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "auditoria", "conselho-especial", "gerador-horario-direcao"];
+        const todasAbas = ["inicio", "mural", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "auditoria", "conselho-especial", "gerador-horario-direcao"];
         const isDashboardUnificadoAtivo = UNIFIED_DASHBOARD_TABS.includes(tabName);
         todasAbas.forEach(tab => {
           const ehPermitida = abasPermitidas.includes(tab);
@@ -26614,11 +26831,13 @@ Yasmin Seline`;
           "rotina-pdca": "Gestão de Tarefas & Rotina PDCA",
           professores: "Gestão & Acompanhamento de Professores",
           "conselho-especial": "Especial · Conselho de Bimestre (Acesso Restrito)",
-          "gerador-horario-direcao": "Especial · Gerador de Horários (Exclusivo Direção)"
+          "gerador-horario-direcao": "Especial · Gerador de Horários (Exclusivo Direção)",
+          aee: "Módulo AEE · Educação Especial (PAEE)"
         };
         const mobileShortTitles = {
           inicio: "Página Inicial",
           mural: "Mural de Recados",
+          aee: "Módulo AEE",
           alunos: abrirComFiltroBuscaAtiva ? "Busca Ativa" : "Alunos & Busca Ativa",
           registros: "Registros & Ocorrências",
           horarios: "Horários PEI",

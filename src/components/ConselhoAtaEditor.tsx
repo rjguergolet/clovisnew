@@ -150,6 +150,7 @@ export default function ConselhoAtaEditor({
   const [gerandoPdf, setGerandoPdf] = useState(false);
   const [mostrarPreview, setMostrarPreview] = useState(false);
   const [sugerindoAtaIa, setSugerindoAtaIa] = useState(false);
+  const [erroSugestaoIa, setErroSugestaoIa] = useState<string | null>(null);
   const [ataAntesSugestao, setAtaAntesSugestao] = useState<{
     aberturaPanorama: string;
     oqueFoiFaladoDiscurso: string;
@@ -182,6 +183,7 @@ export default function ConselhoAtaEditor({
   useEffect(() => {
     setAta(criarAtaPadrao(metadata, ataInicial));
     setAtaAntesSugestao(null);
+    setErroSugestaoIa(null);
   }, [chaveTurmaBimestre, metadata.bimestreKey]);
 
   // Busca equipe gestora (usuarios) e professores da turma (horário de aula) e preenche automaticamente os assinantes
@@ -442,6 +444,9 @@ export default function ConselhoAtaEditor({
   const sugerirAtaComGemini = async () => {
     if (sugerindoAtaIa) return;
     setSugerindoAtaIa(true);
+    setErroSugestaoIa(null);
+    const controller = new AbortController();
+    const abortTimer = window.setTimeout(() => controller.abort(), 45000);
     try {
       const estudantesRelevantes = alunos
         .filter(a => {
@@ -494,6 +499,7 @@ export default function ConselhoAtaEditor({
 
       const res = await fetch('/api/conselho-especial/sugerir-ata', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...getAuthHeaders()
@@ -558,20 +564,23 @@ export default function ConselhoAtaEditor({
         );
       }
     } catch (err: any) {
+      const msg =
+        err?.name === 'AbortError'
+          ? 'Tempo esgotado ao aguardar resposta da IA. Tente novamente em instantes ou use "Gerar Ata (Sem IA)".'
+          : err?.message || 'Erro ao gerar sugestão da Ata com o Gemini.';
+      setErroSugestaoIa(msg);
       if (typeof window !== 'undefined' && typeof (window as any).showToast === 'function') {
-        (window as any).showToast(
-          err?.message || 'Erro ao gerar sugestão da Ata com o Gemini.',
-          'error',
-          6000
-        );
+        (window as any).showToast(msg, 'error', 6000);
       }
     } finally {
+      window.clearTimeout(abortTimer);
       setSugerindoAtaIa(false);
     }
   };
 
   // Monta a Ata Oficial instantaneamente SEM IA, usando todos os dados do Mapão, síntese geral da turma, pareceres individuais, deliberações, Busca Ativa e ocorrências
   const gerarAtaSemIa = () => {
+    setErroSugestaoIa(null);
     const ativos = alunos.filter(a => a.isAtivo);
     const isFinal = metadata.bimestreKey === 'FINAL';
     const reprovFaltas = ativos.filter(a => a.reprovandoPorFaltasGlobal);
@@ -860,6 +869,23 @@ export default function ConselhoAtaEditor({
           </button>
         </div>
       </div>
+
+      {/* ALERTA DE ERRO DA SUGESTÃO POR IA */}
+      {erroSugestaoIa && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-xs flex items-start justify-between gap-3"
+        >
+          <span>{erroSugestaoIa}</span>
+          <button
+            type="button"
+            onClick={() => setErroSugestaoIa(null)}
+            className="text-red-700 hover:text-red-900 font-semibold shrink-0 cursor-pointer"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
 
       {/* PRÉVIA COMPACTA DA ATA (OPCIONAL) */}
       {mostrarPreview && (

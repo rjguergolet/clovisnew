@@ -774,6 +774,19 @@
                 <span class="truncate font-black">Mural de Recados</span>
                 <span id="badge-nav-mural" class="ml-auto hidden px-2 py-0.5 text-[10px] font-black rounded-full bg-rose-500 text-white shadow-2xs">0</span>
               </button>
+
+              <button 
+                onclick="switchTab('aee')" 
+                id="nav-aee" 
+                class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer hidden"
+                title="Módulo AEE · PAEE e Documentação da Educação Especial (Prof AEE, CGPG, Vice e Direção)"
+              >
+                <div class="nav-icon-tile bg-fuchsia-400/20 border-fuchsia-400/30 text-fuchsia-300 group-hover:scale-110 transition-transform">
+                  <i class="fa-solid fa-universal-access text-xs"></i>
+                </div>
+                <span class="truncate font-black">AEE</span>
+                <span class="ml-auto px-1.5 py-0.5 text-[9px] font-black rounded bg-fuchsia-400/20 text-fuchsia-200 border border-fuchsia-400/30">PAEE</span>
+              </button>
             </div>
 
             <div class="my-2 border-t border-blue-900/80"></div>
@@ -905,6 +918,8 @@
               <option value="CGPG">CGPG</option>
               <option value="PAAC">PAAC (Apoio ao Currículo)</option>
               <option value="PROFESSOR">Professor</option>
+              <option value="PROF_AEE">Prof AEE</option>
+              <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
               <option value="SECRETARIA">SECRETARIA</option>
             </select>
           </div>
@@ -1292,7 +1307,8 @@
             auditoria: 'Auditoria',
             admin: 'Configurações & Banco',
             'conselho-especial': 'Conselho de Bimestre',
-            'gerador-horario-direcao': 'Gerador de Horários'
+            'gerador-horario-direcao': 'Gerador de Horários',
+            aee: 'AEE (PAEE)'
           };
 
           var GROUP_BADGE_IDS = {
@@ -3496,6 +3512,8 @@
                     <option value="CGPG">CGPG</option>
                     <option value="PAAC">PAAC (Apoio ao Currículo)</option>
                     <option value="PROFESSOR">Professor</option>
+                    <option value="PROF_AEE">Prof AEE</option>
+                    <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
                     <option value="SECRETARIA">SECRETARIA</option>
                   </select>
                 </div>
@@ -3949,6 +3967,8 @@
                     <option value="CGPG">CGPG</option>
                     <option value="PAAC">PAAC (Apoio ao Currículo)</option>
                     <option value="PROFESSOR">Professor</option>
+                    <option value="PROF_AEE">Prof AEE</option>
+                    <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
                     <option value="SECRETARIA">SECRETARIA</option>
                   </select>
                 </div>
@@ -4158,6 +4178,8 @@
             <option value="CGPG">CGPG</option>
             <option value="PAAC">PAAC (Apoio ao Currículo)</option>
             <option value="PROFESSOR">Professor</option>
+            <option value="PROF_AEE">Prof AEE</option>
+            <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
             <option value="SECRETARIA">SECRETARIA</option>
           </select>
         </div>
@@ -4313,6 +4335,14 @@
                 <i class="fa-solid fa-table-cells"></i>
               </div>
               <span class="text-[11px] font-bold text-slate-800 truncate w-full">Gerador Grade</span>
+            </button>
+
+            <!-- Módulo AEE (Prof AEE, CGPG, Vice e Direção) -->
+            <button type="button" onclick="window.switchTab('aee'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-fuchsia-50 transition cursor-pointer" id="mob-grid-aee">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-fuchsia-700 to-indigo-900 text-white flex items-center justify-center text-lg shadow-sm">
+                <i class="fa-solid fa-universal-access"></i>
+              </div>
+              <span class="text-[11px] font-bold text-fuchsia-900 truncate w-full">AEE</span>
             </button>
 
           </div>
@@ -4516,6 +4546,9 @@
                   </label>
                 </div>
               </div>
+
+              <!-- Resumo de Documentação AEE Realizada (sincronizado automaticamente com o Módulo AEE) -->
+              <div id="container-dossie-documentos-aee" class="hidden pt-1"></div>
             </div>
 
             <!-- Campos Complementares PEI / Tutoria -->
@@ -6538,7 +6571,7 @@
               Nome, Email, Cargo, Senha
             </div>
             <div class="text-[11px] text-slate-600 pt-1 space-y-0.5">
-              <p>• <strong>Cargos válidos:</strong> DIRETOR, SENIOR_GOE (ou Sênior/GOE), VICE_DIRETOR, CGPG, PAAC, PROFESSOR_PAAC, SECRETARIA.</p>
+              <p>• <strong>Cargos válidos:</strong> DIRETOR, SENIOR_GOE (ou Sênior/GOE), VICE_DIRETOR, CGPG, PAAC, PROFESSOR, PROF_AEE (Prof AEE), PROF_RECOMPOSICAO (Prof Recomposição), SECRETARIA.</p>
               <p>• <strong>Senha:</strong> Mínimo de 6 caracteres (ex: <code class="bg-emerald-100 text-emerald-900 px-1 rounded font-mono">Clovis@2026</code>).</p>
             </div>
           </div>
@@ -7443,6 +7476,14 @@
               <label class="flex items-center gap-2 p-2 bg-white rounded-lg border border-blue-100 hover:border-blue-300 cursor-pointer text-xs font-bold text-slate-800 transition select-none">
                 <input type="checkbox" name="cargo-dest" value="PROFESSOR" class="rounded text-blue-900 accent-blue-900 w-4 h-4 cursor-pointer" onchange="window.atualizarResumoDestinatariosRecado()" />
                 <span>Professores</span>
+              </label>
+              <label class="flex items-center gap-2 p-2 bg-white rounded-lg border border-blue-100 hover:border-blue-300 cursor-pointer text-xs font-bold text-slate-800 transition select-none">
+                <input type="checkbox" name="cargo-dest" value="PROF_AEE" class="rounded text-blue-900 accent-blue-900 w-4 h-4 cursor-pointer" onchange="window.atualizarResumoDestinatariosRecado()" />
+                <span>Prof AEE</span>
+              </label>
+              <label class="flex items-center gap-2 p-2 bg-white rounded-lg border border-blue-100 hover:border-blue-300 cursor-pointer text-xs font-bold text-slate-800 transition select-none">
+                <input type="checkbox" name="cargo-dest" value="PROF_RECOMPOSICAO" class="rounded text-blue-900 accent-blue-900 w-4 h-4 cursor-pointer" onchange="window.atualizarResumoDestinatariosRecado()" />
+                <span>Prof Recomposição</span>
               </label>
               <label class="flex items-center gap-2 p-2 bg-white rounded-lg border border-blue-100 hover:border-blue-300 cursor-pointer text-xs font-bold text-slate-800 transition select-none">
                 <input type="checkbox" name="cargo-dest" value="CGPG" class="rounded text-blue-900 accent-blue-900 w-4 h-4 cursor-pointer" onchange="window.atualizarResumoDestinatariosRecado()" />

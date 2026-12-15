@@ -8,12 +8,15 @@ import { auth } from '../lib/auth';
 export function normalizarCargo(cargoStr) {
   if (!cargoStr) return 'PROFESSOR';
   const str = String(cargoStr).toUpperCase().trim();
+  const strSemAcento = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   if (str === 'SENIOR_GOE' || str === 'SÊNIOR/GOE' || str === 'SENIOR/GOE' || str === 'GOE' || str === 'SÊNIOR' || str === 'SENIOR' || str.includes('SENIOR') || str.includes('SÊNIOR') || /\bGOE\b/.test(str) || str === 'EXTENDIDO' || str === 'ESTENDIDO' || str.includes('EXTENDIDO') || str.includes('ESTENDIDO')) return 'SENIOR_GOE';
   if (str.includes('VICE')) return 'VICE_DIRETOR';
   if (str.includes('DIRETOR')) return 'DIRETOR';
   if (str.includes('CGPG') || str.includes('COORDENADOR') || str.includes('CGPCG')) return 'CGPG';
   if (str.includes('SECRETARIA')) return 'SECRETARIA';
   if (str.includes('PAAC')) return 'PAAC';
+  if (strSemAcento === 'PROF_AEE' || strSemAcento === 'PROFESSOR_AEE' || /\bAEE\b/.test(strSemAcento) || strSemAcento.includes('PROF_AEE') || strSemAcento.includes('PROF AEE')) return 'PROF_AEE';
+  if (strSemAcento === 'PROF_RECOMPOSICAO' || strSemAcento === 'PROFESSOR_RECOMPOSICAO' || strSemAcento.includes('RECOMPOS')) return 'PROF_RECOMPOSICAO';
   if (str.includes('PROFESSOR') || str.includes('TUTOR')) return 'PROFESSOR';
   return str.replace(/[^A-Z0-9_]/g, '_') || 'PROFESSOR';
 }

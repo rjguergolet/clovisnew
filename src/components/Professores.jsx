@@ -160,6 +160,13 @@ export function getHierarchyInfo(cargoRaw) {
   if (c.includes('SECRETAR') || c.includes('SECRETÁRIA') || c === 'SECRETARIA' || c.includes('AOE')) {
     return { nivel: 5, cargo: 'SECRETARIA', rotulo: 'Secretaria' };
   }
+  const cSemAcento = c.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (cSemAcento === 'PROF_AEE' || /\bAEE\b/.test(cSemAcento) || cSemAcento.includes('PROF_AEE')) {
+    return { nivel: 999, cargo: 'PROF_AEE', rotulo: 'Prof AEE' };
+  }
+  if (cSemAcento === 'PROF_RECOMPOSICAO' || cSemAcento.includes('RECOMPOS')) {
+    return { nivel: 999, cargo: 'PROF_RECOMPOSICAO', rotulo: 'Prof Recomposição' };
+  }
   return { nivel: 999, cargo: 'PROFESSOR', rotulo: 'Professor' };
 }
 
@@ -2104,6 +2111,8 @@ export default function Professores({ userRole }) {
                     <option value="Professor PEI">Professor PEI</option>
                     <option value="Professor Titular">Professor Titular</option>
                     <option value="Professor Eventual">Professor Eventual / Substituto</option>
+                    <option value="PROF_AEE">Prof AEE</option>
+                    <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
                     <option value="PAAC">PAAC (Apoio ao Currículo)</option>
                     <option value="CGPG">CGPG (Coordenador Geral)</option>
                     <option value="VICE_DIRETOR">Vice-Diretor</option>
