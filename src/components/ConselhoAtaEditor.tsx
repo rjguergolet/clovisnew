@@ -13,13 +13,15 @@ import {
   RefreshCw,
   UserCheck,
   GraduationCap,
-  ShieldCheck
+  ShieldCheck,
+  Undo2
 } from 'lucide-react';
 import { getAuthHeaders } from '../lib/auth';
 import {
   AlunoConselhoClassificado,
   AtaConselhoTurmaData,
   DELIBERACAO_LABELS,
+  RESULTADO_FINAL_LABELS,
   MapaoConselhoMetadata,
   ParticipanteAssinaturaAta,
   resumirEstatisticasTurma
@@ -146,6 +148,13 @@ export default function ConselhoAtaEditor({
   const [salvando, setSalvando] = useState(false);
   const [gerandoPdf, setGerandoPdf] = useState(false);
   const [mostrarPreview, setMostrarPreview] = useState(false);
+  const [sugerindoAtaIa, setSugerindoAtaIa] = useState(false);
+  const [ataAntesSugestao, setAtaAntesSugestao] = useState<{
+    aberturaPanorama: string;
+    oqueFoiFaladoDiscurso: string;
+    oqueFoiPensadoEstrategias: string;
+    decisoesEncaminhamentos: string;
+  } | null>(null);
 
   // Participantes carregados do servidor (Gestão dos usuários + Professores do horário da turma)
   const [gestaoLista, setGestaoLista] = useState<ParticipanteServidor[]>([]);
@@ -171,6 +180,7 @@ export default function ConselhoAtaEditor({
   // Reinicializa rascunho quando muda a turma/bimestre
   useEffect(() => {
     setAta(criarAtaPadrao(metadata, ataInicial));
+    setAtaAntesSugestao(null);
   }, [chaveTurmaBimestre, metadata.bimestreKey]);
 
   // Busca equipe gestora (usuarios) e professores da turma (horário de aula) e preenche automaticamente os assinantes
@@ -427,73 +437,145 @@ export default function ConselhoAtaEditor({
     setNovoConvFunc('');
   };
 
-  // Preenche uma estrutura inicial fiel aos números reais da turma para acelerar a redação da ata
-  const preencherBaseAutomatica = () => {
-    const ativos = alunos.filter(a => a.isAtivo);
-    const isFinal = metadata.bimestreKey === 'FINAL';
-    const reprovFaltas = ativos.filter(a => a.reprovandoPorFaltasGlobal);
-    const crit4 = ativos.filter(a => a.criticoNotas4Mais);
-    const comVermelha = ativos.filter(a => a.comNotaVermelhaBimestre);
-    const pauta = ativos.filter(a => a.precisaConversaConselho);
-    const baLista = ativos.filter(a => a.possuiBuscaAtiva);
-    const faltandoBa = ativos.filter(a => a.faltandoBuscaAtivaCritica);
-    const deliberados = ativos.filter(a => a.deliberacao.status !== 'PENDENTE');
+  // Redige a Ata Oficial via Gemini (server-side com cache e proteção de cota) considerando tudo o que foi escrito sobre a turma no bimestre
+  const sugerirAtaComGemini = async () => {
+    if (sugerindoAtaIa) return;
+    setSugerindoAtaIa(true);
+    try {
+      const estudantesRelevantes = alunos
+        .filter(a => {
+          const temParecer = Boolean(a.deliberacao?.parecer?.trim());
+          const temDelib =
+            a.deliberacao?.status !== 'PENDENTE' ||
+            (a.deliberacao?.resultadoFinal && a.deliberacao.resultadoFinal !== 'PENDENTE') ||
+            Boolean(a.deliberacao?.turmaAnoSeguinte?.trim());
+          return (
+            temParecer ||
+            temDelib ||
+            a.precisaConversaConselho ||
+            a.reprovandoPorFaltasGlobal ||
+            a.comNotaVermelhaBimestre ||
+            a.isAEE ||
+            a.possuiBuscaAtiva ||
+            a.totalOcorrenciasDisciplinares > 0
+          );
+        })
+        .map(a => {
+          const disciplinasVermelhas = Object.values(a.disciplinas || {})
+            .filter(d => d?.notaVermelha)
+            .map(d => d.nome || d.codigo)
+            .filter(Boolean);
+          const statusKey = a.deliberacao?.status || 'PENDENTE';
+          const resKey = a.deliberacao?.resultadoFinal || 'PENDENTE';
+          return {
+            chaveAluno: a.chaveAluno,
+            nome: a.nome,
+            status: statusKey,
+            statusLabel: DELIBERACAO_LABELS[statusKey] || statusKey,
+            resultadoFinal: resKey,
+            resultadoFinalLabel: RESULTADO_FINAL_LABELS[resKey] || resKey,
+            turmaAnoSeguinte: a.deliberacao?.turmaAnoSeguinte || '',
+            parecer: a.deliberacao?.parecer || '',
+            isAEE: a.isAEE,
+            infoAEE: a.infoAEE || '',
+            freqAnualStr: a.freqAnualStr || '',
+            freqBimestreStr: a.freqBimestreStr || '',
+            qtdNotasVermelhas: a.qtdNotasVermelhas || 0,
+            disciplinasVermelhas,
+            motivosConselho: a.motivosConselho || [],
+            precisaConversaConselho: a.precisaConversaConselho,
+            reprovandoPorFaltasGlobal: a.reprovandoPorFaltasGlobal,
+            possuiBuscaAtiva: a.possuiBuscaAtiva,
+            statusBuscaAtivaLabel: a.statusBuscaAtivaLabel || '',
+            totalOcorrenciasDisciplinares: a.totalOcorrenciasDisciplinares || 0
+          };
+        });
 
-    const criterioPautaTexto = isFinal
-      ? `Critério de discussão do Conselho Final (Retenção ou Aprovação): estudantes com 4 ou mais notas vermelhas (${crit4.length}) ou menos de 75% de presença anual no mapão (${reprovFaltas.length}), totalizando ${pauta.length} caso(s) em pauta.`
-      : `Critério de discussão do Conselho Bimestral: estudantes com nota vermelha no bimestre (${comVermelha.length}) ou estourados em faltas no mapão global anual <75% (${reprovFaltas.length}), totalizando ${pauta.length} caso(s) em pauta.`;
+      const res = await fetch('/api/conselho-especial/sugerir-ata', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({
+          chaveTurmaBimestre,
+          metadata: {
+            anoLetivo: metadata.anoLetivo,
+            turmaNormalizada: metadata.turmaNormalizada,
+            turmaOriginal: metadata.turmaOriginal,
+            bimestreKey: metadata.bimestreKey,
+            tipoFechamento: metadata.tipoFechamento,
+            totalAulasDadas: metadata.totalAulasDadas
+          },
+          stats,
+          observacoesGeraisTurma: observacoesGeraisTurma || '',
+          estudantesRelevantes,
+          rascunhoAtual: {
+            aberturaPanorama: ata.aberturaPanorama,
+            oqueFoiFaladoDiscurso: ata.oqueFoiFaladoDiscurso,
+            oqueFoiPensadoEstrategias: ata.oqueFoiPensadoEstrategias,
+            decisoesEncaminhamentos: ata.decisoesEncaminhamentos
+          }
+        })
+      });
 
-    const abertura = `A sessão iniciou com a leitura dos indicadores oficiais do Mapão da turma ${metadata.turmaNormalizada} (${stats.totalAtivos} estudantes ativos e ${stats.totalTransferidos} transferidos/inativos), registrando frequência média global anual de ${stats.mediaFreqAnual ?? '—'}% e média geral de notas em ${stats.mediaNotasTurma !== null ? stats.mediaNotasTurma.toFixed(1) : '—'}. ${criterioPautaTexto}`;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.sucesso) {
+        throw new Error(data?.error || 'Não foi possível gerar a sugestão da Ata com a IA.');
+      }
 
-    const partesFalado: string[] = [];
-    if (reprovFaltas.length > 0) {
-      partesFalado.push(
-        `Foram analisados os ${reprovFaltas.length} estudante(s) estourado(s) em faltas no mapão global anual (< 75% de presença): ${reprovFaltas.map(a => `${a.nome} (${a.freqAnualStr})`).slice(0, 8).join(', ')}${reprovFaltas.length > 8 ? ' e outros' : ''}, verificando justificativas familiares, atestados e necessidade de compensação de ausências.${isFinal ? ' Casos avaliados para deliberação de retenção ou aprovação.' : ''}`
-      );
-    }
-    if (isFinal) {
-      if (crit4.length > 0) {
-        partesFalado.push(
-          `Em discussão de retenção ou aprovação, foram analisados os ${crit4.length} estudante(s) com 4 ou mais notas vermelhas (< 5,0): ${crit4.map(a => `${a.nome} (${a.qtdNotasVermelhas} verm.)`).slice(0, 8).join(', ')}${crit4.length > 8 ? ' e outros' : ''}. Estudantes com menos de 4 notas vermelhas e frequência anual igual ou superior a 75% seguem aprovados.`
+      setAtaAntesSugestao({
+        aberturaPanorama: ata.aberturaPanorama,
+        oqueFoiFaladoDiscurso: ata.oqueFoiFaladoDiscurso,
+        oqueFoiPensadoEstrategias: ata.oqueFoiPensadoEstrategias,
+        decisoesEncaminhamentos: ata.decisoesEncaminhamentos
+      });
+
+      setAta(prev => ({
+        ...prev,
+        aberturaPanorama: data.aberturaPanorama || prev.aberturaPanorama,
+        oqueFoiFaladoDiscurso: data.oqueFoiFaladoDiscurso || prev.oqueFoiFaladoDiscurso,
+        oqueFoiPensadoEstrategias: data.oqueFoiPensadoEstrategias || prev.oqueFoiPensadoEstrategias,
+        decisoesEncaminhamentos: data.decisoesEncaminhamentos || prev.decisoesEncaminhamentos
+      }));
+
+      if (typeof window !== 'undefined' && typeof (window as any).showToast === 'function') {
+        const f = data.fontes || {};
+        const partesFonte: string[] = [];
+        if (f.possuiObservacaoTurma) partesFonte.push('síntese da turma');
+        if (f.qtdPareceresIndividuais > 0) partesFonte.push(`${f.qtdPareceresIndividuais} parecer(es)`);
+        if (f.qtdDeliberacoes > 0) partesFonte.push(`${f.qtdDeliberacoes} deliberação(ões)`);
+        if (f.qtdBuscaAtiva > 0) partesFonte.push(`${f.qtdBuscaAtiva} Busca Ativa`);
+        if (f.qtdOcorrencias > 0) partesFonte.push(`${f.qtdOcorrencias} ocorrência(s)`);
+        const resumoFontes =
+          partesFonte.length > 0 ? ` Fontes usadas: ${partesFonte.join(', ')}.` : '';
+        const cacheNota = data.fromCache ? ' (reaproveitado do cache sem gastar cota)' : '';
+        (window as any).showToast(
+          `Ata sugerida pela IA com base nos registros da turma.${resumoFontes}${cacheNota}`,
+          'success',
+          5500
         );
       }
-    } else if (comVermelha.length > 0) {
-      const verm1a3Count = comVermelha.filter(a => a.alertaNotas1a3).length;
-      partesFalado.push(
-        `No rendimento bimestral, foram discutidos os ${comVermelha.length} estudante(s) com nota vermelha (< 5,0) no bimestre (${crit4.length} com 4+ vermelhas e ${verm1a3Count} com 1 a 3 vermelhas): ${comVermelha.map(a => `${a.nome} (${a.qtdNotasVermelhas} verm.)`).slice(0, 8).join(', ')}${comVermelha.length > 8 ? ' e outros' : ''}.`
-      );
+    } catch (err: any) {
+      if (typeof window !== 'undefined' && typeof (window as any).showToast === 'function') {
+        (window as any).showToast(
+          err?.message || 'Erro ao gerar sugestão da Ata com o Gemini.',
+          'error',
+          6000
+        );
+      }
+    } finally {
+      setSugerindoAtaIa(false);
     }
-    if (reprovFaltas.length > 0 && (baLista.length > 0 || faltandoBa.length > 0)) {
-      partesFalado.push(
-        `Como apoio informativo de Busca Ativa para os casos abaixo de 75% anual, constam ${baLista.length} estudante(s) com acompanhamento registrado e ${faltandoBa.length} abaixo de 75% ainda pendente(s) de registro formal.`
-      );
-    }
-    if (partesFalado.length === 0) {
-      partesFalado.push(
-        isFinal
-          ? 'Não houve estudantes enquadrados nos critérios de retenção no Conselho Final (4 ou mais notas vermelhas ou menos de 75% de presença anual), confirmando a aprovação regular da turma.'
-          : 'Não houve estudantes com nota vermelha no bimestre nem abaixo de 75% de presença anual no mapão global nesta turma.'
-      );
-    }
+  };
 
-    const pensado = isFinal
-      ? 'Deliberou-se a análise individual dos casos enquadrados em 4 ou mais notas vermelhas ou frequência anual inferior a 75%, definindo os encaminhamentos de aprovação pelo conselho ou retenção e a enturmação para o próximo ano letivo.'
-      : 'Como estratégias pedagógicas definidas pelo coletivo: (1) convocar responsáveis e intensificar Busca Ativa e compensação de ausências (AC) para estudantes abaixo de 75% no mapão global anual; (2) aplicar recuperação contínua/intensiva e acompanhamento pela Tutoria PEI para estudantes com notas vermelhas no bimestre.';
-
-    const decisoes =
-      deliberados.length > 0
-        ? `Foram registradas ${deliberados.length} deliberação(ões) individuais em pauta (${Array.from(new Set(deliberados.map(d => DELIBERACAO_LABELS[d.deliberacao.status]))).join('; ')}).${isFinal ? ` No Conselho Final, apurou-se até o momento: ${stats.aprovadosCount} aprovado(s), ${stats.aprovadosConselhoCount} aprovado(s) pelo Conselho e ${stats.reprovadosCount} retido(s), com respectiva definição de enturmação para ${metadata.anoLetivo + 1}.` : ''}`
-        : isFinal
-        ? 'Ficaram registradas as definições de aprovação regular, aprovação pelo conselho ou retenção dos casos avaliados em pauta e a respectiva enturmação para o ano seguinte.'
-        : 'Ficou deliberado o encaminhamento dos casos abaixo de 75% anual para Busca Ativa e compensação de ausências, bem como a convocação formal de responsáveis e acompanhamento de recuperação dos estudantes com notas vermelhas no bimestre.';
-
+  const desfazerSugestaoIa = () => {
+    if (!ataAntesSugestao) return;
     setAta(prev => ({
       ...prev,
-      aberturaPanorama: prev.aberturaPanorama.trim() ? prev.aberturaPanorama : abertura,
-      oqueFoiFaladoDiscurso: prev.oqueFoiFaladoDiscurso.trim() ? prev.oqueFoiFaladoDiscurso : partesFalado.join('\n\n'),
-      oqueFoiPensadoEstrategias: prev.oqueFoiPensadoEstrategias.trim() ? prev.oqueFoiPensadoEstrategias : pensado,
-      decisoesEncaminhamentos: prev.decisoesEncaminhamentos.trim() ? prev.decisoesEncaminhamentos : decisoes
+      ...ataAntesSugestao
     }));
+    setAtaAntesSugestao(null);
   };
 
   const handleSalvar = async () => {
@@ -544,12 +626,30 @@ export default function ConselhoAtaEditor({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={preencherBaseAutomatica}
-            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            disabled={sugerindoAtaIa}
+            onClick={sugerirAtaComGemini}
+            title="Lê a síntese geral da turma, pareceres individuais, deliberações, Busca Ativa e ocorrências do bimestre e redige a Ata com IA"
+            className="px-3 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Sugerir Texto pelos Dados da Turma</span>
+            {sugerindoAtaIa ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span>{sugerindoAtaIa ? 'Redigindo Ata...' : 'Sugerir Ata pelos Registros (IA)'}</span>
           </button>
+
+          {ataAntesSugestao && !sugerindoAtaIa && (
+            <button
+              type="button"
+              onClick={desfazerSugestaoIa}
+              title="Restaurar o texto que estava nos campos antes da sugestão da IA"
+              className="px-2.5 py-2 text-xs font-semibold text-slate-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Desfazer</span>
+            </button>
+          )}
 
           <button
             type="button"

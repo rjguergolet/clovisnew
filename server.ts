@@ -4159,6 +4159,699 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
   });
 
+  // Cache em RAM e deduplicação in-flight para sugestão de Ata via Gemini (evita consumo duplicado de cota)
+  interface ConselhoAtaIaResultado {
+    aberturaPanorama: string;
+    oqueFoiFaladoDiscurso: string;
+    oqueFoiPensadoEstrategias: string;
+    decisoesEncaminhamentos: string;
+    modeloUsado: string;
+    fontes: {
+      possuiObservacaoTurma: boolean;
+      qtdPareceresIndividuais: number;
+      qtdDeliberacoes: number;
+      qtdBuscaAtiva: number;
+      qtdOcorrencias: number;
+      qtdEstudantesContexto: number;
+    };
+  }
+  const conselhoAtaIaCache = new Map<string, { expiresAt: number; data: ConselhoAtaIaResultado }>();
+  const conselhoAtaIaInFlight = new Map<string, Promise<ConselhoAtaIaResultado>>();
+  const CONSELHO_ATA_IA_CACHE_TTL_MS = 20 * 60 * 1000;
+  const CONSELHO_ATA_IA_CACHE_MAX = 60;
+
+  // POST: Redigir sugestão oficial da Ata do Conselho usando Gemini com base em tudo que foi escrito sobre a turma no bimestre
+  app.post('/api/conselho-especial/sugerir-ata', async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+
+      const ai = getSharedGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'Chave da API do Gemini não configurada no servidor (GEMINI_API_KEY). Configure-a em Settings > Secrets.'
+        });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const chaveTurmaBimestre = String(body.chaveTurmaBimestre || '').trim();
+      const metadataIn = body.metadata && typeof body.metadata === 'object' ? body.metadata : {};
+      const statsIn = body.stats && typeof body.stats === 'object' ? body.stats : {};
+      const obsTurmaClient = typeof body.observacoesGeraisTurma === 'string' ? body.observacoesGeraisTurma.trim() : '';
+      const estudantesClient = Array.isArray(body.estudantesRelevantes) ? body.estudantesRelevantes : [];
+      const rascunhoAtual = body.rascunhoAtual && typeof body.rascunhoAtual === 'object' ? body.rascunhoAtual : {};
+
+      const [conselhosDocs, buscaAtivaDocs, ocorrenciasDocs] = await Promise.all([
+        getDocs<any>('conselhos_bimestre'),
+        getDocs<any>('busca_ativa'),
+        getDocs<any>('ocorrencias')
+      ]);
+
+      const conselhoDoc = chaveTurmaBimestre
+        ? conselhosDocs.find(
+            (d: any) =>
+              String(d?.chaveTurmaBimestre || d?.id || '').trim() === chaveTurmaBimestre
+          ) || null
+        : null;
+
+      const meta = {
+        anoLetivo: Number(metadataIn.anoLetivo || conselhoDoc?.metadata?.anoLetivo || new Date().getFullYear()),
+        turmaNormalizada: String(
+          metadataIn.turmaNormalizada ||
+            conselhoDoc?.metadata?.turmaNormalizada ||
+            metadataIn.turmaOriginal ||
+            conselhoDoc?.metadata?.turmaOriginal ||
+            'Turma'
+        ).trim(),
+        bimestreKey: String(
+          metadataIn.bimestreKey || conselhoDoc?.metadata?.bimestreKey || '1B'
+        )
+          .trim()
+          .toUpperCase(),
+        tipoFechamento: String(
+          metadataIn.tipoFechamento || conselhoDoc?.metadata?.tipoFechamento || 'Conselho de Bimestre'
+        ).trim(),
+        totalAulasDadas: Number(metadataIn.totalAulasDadas || conselhoDoc?.metadata?.totalAulasDadas || 0)
+      };
+
+      const isFinal = meta.bimestreKey === 'FINAL';
+      const turmaChaveAlvo = gerarChaveTurma(meta.turmaNormalizada);
+
+      const limparTrecho = (val: any, maxLen: number): string => {
+        const s = String(val ?? '')
+          .replace(/\r\n/g, '\n')
+          .replace(/[ \t]+/g, ' ')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+        if (!s) return '';
+        return s.length > maxLen ? `${s.slice(0, maxLen - 1).trimEnd()}…` : s;
+      };
+
+      // Janela de meses aproximada por bimestre para filtrar Busca Ativa e Ocorrências do período
+      const extrairDataAnoMes = (raw: any): { ano: number; mes: number; texto: string } | null => {
+        const str = String(raw ?? '').trim();
+        if (!str) return null;
+        // YYYY-MM-DD ou ISO
+        const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (isoMatch) {
+          return {
+            ano: Number(isoMatch[1]),
+            mes: Number(isoMatch[2]),
+            texto: `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`
+          };
+        }
+        // DD/MM/YYYY
+        const brMatch = str.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+        if (brMatch) {
+          return {
+            ano: Number(brMatch[3]),
+            mes: Number(brMatch[2]),
+            texto: `${brMatch[1]}/${brMatch[2]}/${brMatch[3]}`
+          };
+        }
+        return null;
+      };
+
+      const registroPertenceAoBimestre = (doc: any): { ok: boolean; dataTexto: string } => {
+        // Verifica menção explícita de bimestre no documento
+        const bimRaw = String(doc?.bimestre || doc?.bimestreKey || '').trim().toUpperCase();
+        if (!isFinal && bimRaw) {
+          const numAlvo = meta.bimestreKey.replace(/[^1-4]/g, '');
+          const numDoc = bimRaw.replace(/[^1-4]/g, '');
+          if (numAlvo && numDoc) {
+            const dInfo =
+              extrairDataAnoMes(doc?.data) ||
+              extrairDataAnoMes(doc?.dataRegistro) ||
+              extrairDataAnoMes(doc?.dataContato) ||
+              extrairDataAnoMes(doc?.criadoEm) ||
+              extrairDataAnoMes(doc?.createdAt);
+            if (dInfo && dInfo.ano !== meta.anoLetivo) {
+              return { ok: false, dataTexto: dInfo.texto };
+            }
+            return { ok: numAlvo === numDoc, dataTexto: dInfo?.texto || '' };
+          }
+        }
+
+        const dInfo =
+          extrairDataAnoMes(doc?.data) ||
+          extrairDataAnoMes(doc?.dataOcorrencia) ||
+          extrairDataAnoMes(doc?.dataRegistro) ||
+          extrairDataAnoMes(doc?.dataContato) ||
+          extrairDataAnoMes(doc?.criadoEm) ||
+          extrairDataAnoMes(doc?.createdAt) ||
+          extrairDataAnoMes(doc?.atualizadoEm);
+
+        if (!dInfo) {
+          return { ok: true, dataTexto: '' };
+        }
+        if (dInfo.ano !== meta.anoLetivo) {
+          return { ok: false, dataTexto: dInfo.texto };
+        }
+        if (isFinal) {
+          return { ok: true, dataTexto: dInfo.texto };
+        }
+        const m = dInfo.mes;
+        if (meta.bimestreKey === '1B') return { ok: m >= 1 && m <= 4, dataTexto: dInfo.texto };
+        if (meta.bimestreKey === '2B') return { ok: m >= 5 && m <= 7, dataTexto: dInfo.texto };
+        if (meta.bimestreKey === '3B') return { ok: m >= 8 && m <= 10, dataTexto: dInfo.texto };
+        if (meta.bimestreKey === '4B') return { ok: m >= 10 && m <= 12, dataTexto: dInfo.texto };
+        return { ok: true, dataTexto: dInfo.texto };
+      };
+
+      // 1. Síntese Geral da Turma (rascunho em tela tem prioridade; fallback para o banco)
+      const observacoesGerais = limparTrecho(
+        obsTurmaClient || conselhoDoc?.observacoesGeraisTurma || '',
+        2600
+      );
+
+      // 2. Mescla deliberações e pareceres individuais (payload em tela + banco)
+      const nomesTurmaSet = new Set<string>();
+      const alunosRawDb = Array.isArray(conselhoDoc?.alunosRaw) ? conselhoDoc.alunosRaw : [];
+      for (const ar of alunosRawDb) {
+        const n = normalizarTextoComparacao(String(ar?.nome || ''));
+        if (n) nomesTurmaSet.add(n);
+      }
+
+      interface EstudanteResumoIa {
+        chaveAluno: string;
+        nome: string;
+        status: string;
+        statusLabel: string;
+        resultadoFinal: string;
+        resultadoFinalLabel: string;
+        turmaAnoSeguinte: string;
+        parecer: string;
+        isAEE: boolean;
+        infoAEE: string;
+        freqAnualStr: string;
+        freqBimestreStr: string;
+        qtdNotasVermelhas: number;
+        disciplinasVermelhas: string[];
+        motivosConselho: string[];
+        precisaConversaConselho: boolean;
+        reprovandoPorFaltasGlobal: boolean;
+        possuiBuscaAtiva: boolean;
+        statusBuscaAtivaLabel: string;
+        totalOcorrenciasDisciplinares: number;
+      }
+
+      const estudantesMap = new Map<string, EstudanteResumoIa>();
+      for (const rawEst of estudantesClient) {
+        if (!rawEst || typeof rawEst !== 'object') continue;
+        const nome = limparTrecho(rawEst.nome, 100);
+        if (!nome) continue;
+        const nomeNorm = normalizarTextoComparacao(nome);
+        if (nomeNorm) nomesTurmaSet.add(nomeNorm);
+        const chave = String(rawEst.chaveAluno || nomeNorm);
+        const statusKey = String(rawEst.status || 'PENDENTE').trim();
+        const resKey = String(rawEst.resultadoFinal || 'PENDENTE').trim();
+        estudantesMap.set(chave, {
+          chaveAluno: chave,
+          nome,
+          status: statusKey,
+          statusLabel:
+            String(rawEst.statusLabel || '').trim() ||
+            (DELIBERACAO_LABELS as Record<string, string>)[statusKey] ||
+            statusKey,
+          resultadoFinal: resKey,
+          resultadoFinalLabel:
+            String(rawEst.resultadoFinalLabel || '').trim() ||
+            (RESULTADO_FINAL_LABELS as Record<string, string>)[resKey] ||
+            resKey,
+          turmaAnoSeguinte: limparTrecho(rawEst.turmaAnoSeguinte, 40),
+          parecer: limparTrecho(rawEst.parecer, 500),
+          isAEE: Boolean(rawEst.isAEE),
+          infoAEE: limparTrecho(rawEst.infoAEE, 80),
+          freqAnualStr: limparTrecho(rawEst.freqAnualStr, 20),
+          freqBimestreStr: limparTrecho(rawEst.freqBimestreStr, 20),
+          qtdNotasVermelhas: Number(rawEst.qtdNotasVermelhas || 0) || 0,
+          disciplinasVermelhas: Array.isArray(rawEst.disciplinasVermelhas)
+            ? rawEst.disciplinasVermelhas.map((d: any) => limparTrecho(d, 40)).filter(Boolean).slice(0, 10)
+            : [],
+          motivosConselho: Array.isArray(rawEst.motivosConselho)
+            ? rawEst.motivosConselho.map((m: any) => limparTrecho(m, 80)).filter(Boolean).slice(0, 5)
+            : [],
+          precisaConversaConselho: Boolean(rawEst.precisaConversaConselho),
+          reprovandoPorFaltasGlobal: Boolean(rawEst.reprovandoPorFaltasGlobal),
+          possuiBuscaAtiva: Boolean(rawEst.possuiBuscaAtiva),
+          statusBuscaAtivaLabel: limparTrecho(rawEst.statusBuscaAtivaLabel, 60),
+          totalOcorrenciasDisciplinares: Number(rawEst.totalOcorrenciasDisciplinares || 0) || 0
+        });
+      }
+
+      // Complementa com quaisquer deliberações/pareceres salvos no documento do banco que ainda não tenham vindo no payload
+      if (conselhoDoc?.deliberacoes && typeof conselhoDoc.deliberacoes === 'object') {
+        const rawByChave = new Map<string, any>();
+        for (const ar of alunosRawDb) {
+          if (ar?.nome) {
+            rawByChave.set(gerarChaveAlunoConselho(Number(ar.numChamada) || 0, String(ar.nome)), ar);
+          }
+        }
+        for (const [chaveAl, delibObj] of Object.entries<any>(conselhoDoc.deliberacoes)) {
+          if (!delibObj || typeof delibObj !== 'object') continue;
+          const parecerDb = limparTrecho(delibObj.parecer, 500);
+          const statusDb = String(delibObj.status || 'PENDENTE').trim();
+          const resDb = String(delibObj.resultadoFinal || 'PENDENTE').trim();
+          const turmaSegDb = limparTrecho(delibObj.turmaAnoSeguinte, 40);
+          const temInfoDb = Boolean(parecerDb || statusDb !== 'PENDENTE' || resDb !== 'PENDENTE' || turmaSegDb);
+          if (!temInfoDb) continue;
+
+          const existing = estudantesMap.get(chaveAl);
+          if (existing) {
+            if (!existing.parecer && parecerDb) existing.parecer = parecerDb;
+            if (existing.status === 'PENDENTE' && statusDb !== 'PENDENTE') {
+              existing.status = statusDb;
+              existing.statusLabel = (DELIBERACAO_LABELS as Record<string, string>)[statusDb] || statusDb;
+            }
+            if (existing.resultadoFinal === 'PENDENTE' && resDb !== 'PENDENTE') {
+              existing.resultadoFinal = resDb;
+              existing.resultadoFinalLabel =
+                (RESULTADO_FINAL_LABELS as Record<string, string>)[resDb] || resDb;
+            }
+            if (!existing.turmaAnoSeguinte && turmaSegDb) existing.turmaAnoSeguinte = turmaSegDb;
+          } else {
+            const alRaw = rawByChave.get(chaveAl);
+            const nomeFallback = chaveAl.replace(/^n\d+_/, '').replace(/_/g, ' ');
+            const nomeAl = limparTrecho(alRaw?.nome || nomeFallback, 100);
+            if (!nomeAl) continue;
+            estudantesMap.set(chaveAl, {
+              chaveAluno: chaveAl,
+              nome: nomeAl,
+              status: statusDb,
+              statusLabel: (DELIBERACAO_LABELS as Record<string, string>)[statusDb] || statusDb,
+              resultadoFinal: resDb,
+              resultadoFinalLabel: (RESULTADO_FINAL_LABELS as Record<string, string>)[resDb] || resDb,
+              turmaAnoSeguinte: turmaSegDb,
+              parecer: parecerDb,
+              isAEE: delibObj.aeeManual === true,
+              infoAEE: '',
+              freqAnualStr: limparTrecho(alRaw?.freqAnualStr, 20),
+              freqBimestreStr: limparTrecho(alRaw?.freqBimestreStr, 20),
+              qtdNotasVermelhas: Number(alRaw?.qtdNotasVermelhas || 0) || 0,
+              disciplinasVermelhas: [],
+              motivosConselho: [],
+              precisaConversaConselho: false,
+              reprovandoPorFaltasGlobal: false,
+              possuiBuscaAtiva: false,
+              statusBuscaAtivaLabel: '',
+              totalOcorrenciasDisciplinares: 0
+            });
+          }
+        }
+      }
+
+      // Prioriza estudantes com parecer escrito e deliberações, depois casos críticos em pauta
+      const estudantesOrdenados = Array.from(estudantesMap.values()).sort((a, b) => {
+        const score = (e: EstudanteResumoIa) =>
+          (e.parecer ? 100 : 0) +
+          (e.status !== 'PENDENTE' ? 40 : 0) +
+          (e.resultadoFinal !== 'PENDENTE' ? 30 : 0) +
+          (e.reprovandoPorFaltasGlobal ? 20 : 0) +
+          (e.qtdNotasVermelhas >= 4 ? 15 : e.qtdNotasVermelhas > 0 ? 8 : 0) +
+          (e.isAEE ? 5 : 0);
+        const diff = score(b) - score(a);
+        return diff !== 0 ? diff : a.nome.localeCompare(b.nome, 'pt-BR');
+      });
+
+      const pertenceATurma = (doc: any): boolean => {
+        const turmaDoc = String(doc?.turma || doc?.serie || doc?.turmaAluno || doc?.sala || '').trim();
+        if (turmaDoc && turmaChaveAlvo && gerarChaveTurma(turmaDoc) === turmaChaveAlvo) {
+          return true;
+        }
+        const nomeDoc = normalizarTextoComparacao(
+          String(doc?.alunoNome || doc?.nomeAluno || doc?.aluno || doc?.estudante || '')
+        );
+        if (nomeDoc && nomesTurmaSet.has(nomeDoc)) {
+          return true;
+        }
+        return false;
+      };
+
+      // 3. Registros de Busca Ativa da turma no período
+      const buscaAtivaLinhas: string[] = [];
+      for (const ba of buscaAtivaDocs) {
+        if (!ba || typeof ba !== 'object') continue;
+        if (!pertenceATurma(ba)) continue;
+        const per = registroPertenceAoBimestre(ba);
+        if (!per.ok) continue;
+
+        const nomeAl = limparTrecho(ba.alunoNome || ba.nomeAluno || ba.aluno || ba.estudante, 70);
+        const situacao = limparTrecho(ba.status || ba.situacao || ba.resultado || ba.desfecho, 50);
+        const texto = limparTrecho(
+          [ba.motivo, ba.observacao, ba.observacoes, ba.descricao, ba.acoes, ba.encaminhamento, ba.relato]
+            .filter(Boolean)
+            .join(' | '),
+          220
+        );
+        if (!nomeAl && !texto) continue;
+        buscaAtivaLinhas.push(
+          `- ${per.dataTexto ? `[${per.dataTexto}] ` : ''}${nomeAl || 'Estudante'}${situacao ? ` (${situacao})` : ''}${texto ? `: ${texto}` : ''}`
+        );
+        if (buscaAtivaLinhas.length >= 25) break;
+      }
+
+      // 4. Ocorrências disciplinares/pedagógicas da turma no período
+      const ocorrenciasLinhas: string[] = [];
+      for (const oc of ocorrenciasDocs) {
+        if (!oc || typeof oc !== 'object') continue;
+        if (oc.isAtraso === true) continue;
+        if (!pertenceATurma(oc)) continue;
+        const per = registroPertenceAoBimestre(oc);
+        if (!per.ok) continue;
+
+        const nomeAl = limparTrecho(oc.alunoNome || oc.nomeAluno || oc.aluno || oc.estudante, 70);
+        const cat = limparTrecho(oc.categoria || oc.tipo || oc.gravidade, 40);
+        const texto = limparTrecho(
+          [oc.titulo, oc.descricao, oc.relato, oc.observacao, oc.encaminhamento, oc.providencias]
+            .filter(Boolean)
+            .join(' | '),
+          220
+        );
+        if (!nomeAl && !texto) continue;
+        ocorrenciasLinhas.push(
+          `- ${per.dataTexto ? `[${per.dataTexto}] ` : ''}${nomeAl || 'Estudante'}${cat ? ` [${cat}]` : ''}${texto ? `: ${texto}` : ''}`
+        );
+        if (ocorrenciasLinhas.length >= 30) break;
+      }
+
+      // 5. Monta linhas individuais dos estudantes priorizando pareceres escritos e deliberações
+      const pareceresLinhas: string[] = [];
+      let qtdPareceresIndividuais = 0;
+      let qtdDeliberacoes = 0;
+
+      for (const e of estudantesOrdenados) {
+        const temParecer = Boolean(e.parecer);
+        const temDelib = e.status !== 'PENDENTE' || e.resultadoFinal !== 'PENDENTE' || Boolean(e.turmaAnoSeguinte);
+        if (temParecer) qtdPareceresIndividuais++;
+        if (temDelib) qtdDeliberacoes++;
+
+        const detalhes: string[] = [];
+        if (e.freqAnualStr) detalhes.push(`Freq.Anual:${e.freqAnualStr}`);
+        if (!isFinal && e.freqBimestreStr) detalhes.push(`Freq.Bim:${e.freqBimestreStr}`);
+        if (e.qtdNotasVermelhas > 0) {
+          const discTxt = e.disciplinasVermelhas.length > 0 ? ` (${e.disciplinasVermelhas.join(', ')})` : '';
+          detalhes.push(`${e.qtdNotasVermelhas} verm.${discTxt}`);
+        }
+        if (e.isAEE) detalhes.push(`AEE${e.infoAEE ? `: ${e.infoAEE}` : ''}`);
+        if (e.status !== 'PENDENTE') detalhes.push(`Encaminhamento: ${e.statusLabel}`);
+        if (isFinal && e.resultadoFinal !== 'PENDENTE') {
+          detalhes.push(`Resultado Final: ${e.resultadoFinalLabel}`);
+        }
+        if (isFinal && e.turmaAnoSeguinte) {
+          detalhes.push(`Turma ${meta.anoLetivo + 1}: ${e.turmaAnoSeguinte}`);
+        }
+        if (e.possuiBuscaAtiva && e.statusBuscaAtivaLabel) {
+          detalhes.push(`Busca Ativa: ${e.statusBuscaAtivaLabel}`);
+        }
+        if (e.totalOcorrenciasDisciplinares > 0) {
+          detalhes.push(`${e.totalOcorrenciasDisciplinares} ocorr.`);
+        }
+
+        const linha = `- ${e.nome}${detalhes.length > 0 ? ` [${detalhes.join(' | ')}]` : ''}${e.parecer ? ` — Parecer registrado: "${e.parecer}"` : ''}`;
+        pareceresLinhas.push(linha);
+      }
+
+      const rascunhoLimpo = {
+        aberturaPanorama: limparTrecho(rascunhoAtual.aberturaPanorama, 600),
+        oqueFoiFaladoDiscurso: limparTrecho(rascunhoAtual.oqueFoiFaladoDiscurso, 900),
+        oqueFoiPensadoEstrategias: limparTrecho(rascunhoAtual.oqueFoiPensadoEstrategias, 900),
+        decisoesEncaminhamentos: limparTrecho(rascunhoAtual.decisoesEncaminhamentos, 900)
+      };
+      const possuiRascunho = Object.values(rascunhoLimpo).some(Boolean);
+
+      // 6. Compõe dossiê compacto com limite rígido de 14.000 caracteres para proteger tokens e cota
+      const secoes: string[] = [];
+      secoes.push(
+        [
+          `ESCOLA: E.E. Prof. Clóvis de Lucca`,
+          `TURMA: ${meta.turmaNormalizada} | ANO LETIVO: ${meta.anoLetivo} | PERÍODO: ${meta.tipoFechamento} (${meta.bimestreKey})`,
+          `INDICADORES DO MAPÃO: Ativos=${statsIn.totalAtivos ?? '—'}, Transferidos/Inativos=${statsIn.totalTransferidos ?? '—'}, Freq.Anual Média=${statsIn.mediaFreqAnual ?? '—'}%, Média Notas=${statsIn.mediaNotasTurma != null ? Number(statsIn.mediaNotasTurma).toFixed(1) : '—'}, Em Pauta=${statsIn.pautaConselhoCount ?? '—'}, Estourados em Faltas (<75% anual)=${statsIn.reprovandoFaltasGlobalCount ?? '—'}, Notas Vermelhas no Bimestre=${statsIn.comNotaVermelhaCount ?? '—'}, Críticos (4+ vermelhas)=${statsIn.criticoNotas4MaisCount ?? '—'}${isFinal ? `, Aprovados=${statsIn.aprovadosCount ?? 0}, Aprovados pelo Conselho=${statsIn.aprovadosConselhoCount ?? 0}, Retidos=${statsIn.reprovadosCount ?? 0}, Pendentes=${statsIn.pendentesFinalCount ?? 0}` : ''}`
+        ].join('\n')
+      );
+
+      if (observacoesGerais) {
+        secoes.push(`SÍNTESE / OBSERVAÇÕES GERAIS ESCRITAS SOBRE A TURMA:\n${observacoesGerais}`);
+      }
+
+      if (pareceresLinhas.length > 0) {
+        let blocoEstudantes = 'REGISTROS INDIVIDUAIS, PARECERES E DELIBERAÇÕES DOS ESTUDANTES:\n';
+        for (const l of pareceresLinhas) {
+          if (blocoEstudantes.length + l.length + 2 > 6800) {
+            blocoEstudantes += `\n(... e mais estudantes da pauta já contabilizados nos indicadores acima)`;
+            break;
+          }
+          blocoEstudantes += `${l}\n`;
+        }
+        secoes.push(blocoEstudantes.trimEnd());
+      }
+
+      if (buscaAtivaLinhas.length > 0) {
+        let blocoBa = 'REGISTROS DE BUSCA ATIVA DA TURMA NO PERÍODO:\n';
+        for (const l of buscaAtivaLinhas) {
+          if (blocoBa.length + l.length + 2 > 2200) break;
+          blocoBa += `${l}\n`;
+        }
+        secoes.push(blocoBa.trimEnd());
+      }
+
+      if (ocorrenciasLinhas.length > 0) {
+        let blocoOc = 'OCORRÊNCIAS PEDAGÓGICAS/DISCIPLINARES DA TURMA NO PERÍODO:\n';
+        for (const l of ocorrenciasLinhas) {
+          if (blocoOc.length + l.length + 2 > 2200) break;
+          blocoOc += `${l}\n`;
+        }
+        secoes.push(blocoOc.trimEnd());
+      }
+
+      if (possuiRascunho) {
+        const blocoRasc = [
+          'ANOTAÇÕES PRÉVIAS JÁ INICIADAS NA ATA (preserve e incorpore estas informações relevantes):',
+          rascunhoLimpo.aberturaPanorama ? `I. Abertura: ${rascunhoLimpo.aberturaPanorama}` : '',
+          rascunhoLimpo.oqueFoiFaladoDiscurso ? `II. Falado/Discutido: ${rascunhoLimpo.oqueFoiFaladoDiscurso}` : '',
+          rascunhoLimpo.oqueFoiPensadoEstrategias ? `III. Pensado/Estratégias: ${rascunhoLimpo.oqueFoiPensadoEstrategias}` : '',
+          rascunhoLimpo.decisoesEncaminhamentos ? `IV. Decisões: ${rascunhoLimpo.decisoesEncaminhamentos}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n');
+        secoes.push(blocoRasc);
+      }
+
+      let dossieFinal = secoes.join('\n\n');
+      if (dossieFinal.length > 14000) {
+        dossieFinal = `${dossieFinal.slice(0, 13980)}\n[recorte por limite]`;
+      }
+
+      const fontesResumo = {
+        possuiObservacaoTurma: Boolean(observacoesGerais),
+        qtdPareceresIndividuais,
+        qtdDeliberacoes,
+        qtdBuscaAtiva: buscaAtivaLinhas.length,
+        qtdOcorrencias: ocorrenciasLinhas.length,
+        qtdEstudantesContexto: estudantesOrdenados.length
+      };
+
+      // 7. Hash SHA-256 do conteúdo real: se nada mudou, responde direto do cache (0 chamadas Gemini)
+      const contentHash = crypto
+        .createHash('sha256')
+        .update(`v1|${chaveTurmaBimestre}|${dossieFinal}`)
+        .digest('hex');
+
+      const now = Date.now();
+      const cached = conselhoAtaIaCache.get(contentHash);
+      if (cached && cached.expiresAt > now) {
+        return res.json({
+          sucesso: true,
+          fromCache: true,
+          ...cached.data
+        });
+      }
+
+      // Deduplicação in-flight para evitar 2 chamadas simultâneas para o mesmo conteúdo
+      let runningPromise = conselhoAtaIaInFlight.get(contentHash);
+      if (!runningPromise) {
+        runningPromise = (async (): Promise<ConselhoAtaIaResultado> => {
+          const systemInstruction = [
+            'Você é Coordenador(a) Pedagógico(a) / Secretário(a) de Conselho de Classe da E.E. Prof. Clóvis de Lucca (Rede Estadual Paulista - PEI).',
+            'Sua tarefa é redigir o texto oficial da Ata do Conselho de Classe em português formal, claro, objetivo e em terceira pessoa, pronto para constar no Livro Oficial de Atas.',
+            'REGRAS INVIOLÁVEIS:',
+            '1. Baseie-se EXCLUSIVAMENTE nos dados e registros reais fornecidos abaixo (síntese geral da turma, pareceres individuais, deliberações, indicadores do mapão, Busca Ativa, ocorrências e rascunho prévio).',
+            '2. NUNCA invente nomes de alunos, notas, frequências, fatos, datas ou decisões que não estejam nos registros enviados.',
+            '3. Considere e integre com fidelidade tudo o que foi escrito sobre a turma e sobre os estudantes no bimestre/conselho, organizando o conteúdo nos 4 campos solicitados:',
+            '   - aberturaPanorama (1 parágrafo objetivo, ~70-120 palavras): abertura da sessão e panorama geral quantitativo e qualitativo da turma (incluindo síntese geral escrita pela equipe).',
+            '   - oqueFoiFaladoDiscurso (2 a 3 parágrafos bem articulados, ~140-260 palavras): síntese do que foi debatido sobre rendimento, frequência global, casos em pauta, pareceres individuais registrados, ocorrências relevantes e situação de Busca Ativa.',
+            '   - oqueFoiPensadoEstrategias (1 a 2 parágrafos, ~90-180 palavras): estratégias pedagógicas propostas pelo coletivo (recuperação contínua/intensiva, compensação de ausências, tutoria PEI, AEE, acompanhamento familiar e encaminhamentos sugeridos nos pareceres).',
+            '   - decisoesEncaminhamentos (1 a 2 parágrafos, ~90-180 palavras): decisões coletivas oficiais, deliberações registradas, convocações, encaminhamentos de Busca Ativa/Conselho Tutelar e, no Conselho Final, consolidação de aprovações, aprovações pelo conselho, retenções e enturmação do ano seguinte.',
+            '4. Não use markdown (sem asteriscos, sem hashtags, sem listas com hífen cru); escreva em texto corrido de Ata oficial, usando quebras de parágrafo simples quando necessário.'
+          ].join('\n');
+
+          const responseSchema = {
+            type: Type.OBJECT,
+            properties: {
+              aberturaPanorama: {
+                type: Type.STRING,
+                description: 'Seção I da Ata: Abertura e Panorama Inicial da Turma.'
+              },
+              oqueFoiFaladoDiscurso: {
+                type: Type.STRING,
+                description: 'Seção II da Ata: O que foi Falado e Discutido no Conselho.'
+              },
+              oqueFoiPensadoEstrategias: {
+                type: Type.STRING,
+                description: 'Seção III da Ata: O que foi Pensado e Proposto (estratégias pedagógicas).'
+              },
+              decisoesEncaminhamentos: {
+                type: Type.STRING,
+                description: 'Seção IV da Ata: Decisões Coletivas, Encaminhamentos e Combinados Finais.'
+              }
+            },
+            required: [
+              'aberturaPanorama',
+              'oqueFoiFaladoDiscurso',
+              'oqueFoiPensadoEstrategias',
+              'decisoesEncaminhamentos'
+            ]
+          };
+
+          const candidatos = sortCandidatesByHealth([
+            {
+              model: 'gemini-4-hydrogen',
+              thinkingLevel: ThinkingLevel.LOW
+            },
+            {
+              model: 'gemini-3.5-flash-lite',
+              thinkingLevel: ThinkingLevel.MINIMAL
+            }
+          ]);
+
+          let ultimoErro: any = null;
+          let parsedJson: Record<string, any> | null = null;
+          let modeloUsado = '';
+
+          for (const cand of candidatos) {
+            try {
+              const response = await ai.models.generateContent({
+                model: cand.model,
+                contents: dossieFinal,
+                config: {
+                  systemInstruction,
+                  responseMimeType: 'application/json',
+                  responseSchema,
+                  thinkingConfig: {
+                    thinkingLevel: cand.thinkingLevel
+                  }
+                }
+              });
+
+              const rawText = String(response.text || '').trim();
+              if (!rawText) {
+                throw new Error('Resposta vazia retornada pelo modelo Gemini.');
+              }
+
+              const jsonClean = rawText
+                .replace(/^```json\s*/i, '')
+                .replace(/^```\s*/i, '')
+                .replace(/\s*```$/i, '')
+                .trim();
+
+              parsedJson = JSON.parse(jsonClean);
+              modeloUsado = cand.model;
+              clearGeminiModelHealth(cand.model);
+              break;
+            } catch (err: any) {
+              ultimoErro = err;
+              if (isGeminiQuotaError(err)) {
+                markGeminiModelQuotaExhausted(cand.model, err);
+                continue;
+              }
+              if (isTransientGeminiError(err)) {
+                markGeminiModelCooldown(cand.model, 30 * 1000);
+                continue;
+              }
+              // Erro não recuperável (ex: 403/400 API key inválida): interrompe imediatamente
+              throw err;
+            }
+          }
+
+          if (!parsedJson) {
+            throw ultimoErro || new Error('Não foi possível obter resposta do Gemini no momento.');
+          }
+
+          const resultado: ConselhoAtaIaResultado = {
+            aberturaPanorama: String(parsedJson.aberturaPanorama || '').trim(),
+            oqueFoiFaladoDiscurso: String(parsedJson.oqueFoiFaladoDiscurso || '').trim(),
+            oqueFoiPensadoEstrategias: String(parsedJson.oqueFoiPensadoEstrategias || '').trim(),
+            decisoesEncaminhamentos: String(parsedJson.decisoesEncaminhamentos || '').trim(),
+            modeloUsado,
+            fontes: fontesResumo
+          };
+
+          if (
+            !resultado.aberturaPanorama &&
+            !resultado.oqueFoiFaladoDiscurso &&
+            !resultado.oqueFoiPensadoEstrategias &&
+            !resultado.decisoesEncaminhamentos
+          ) {
+            throw new Error('O modelo retornou os campos da Ata vazios.');
+          }
+
+          // Salva no cache RAM com eviction simples FIFO/TTL
+          if (conselhoAtaIaCache.size >= CONSELHO_ATA_IA_CACHE_MAX) {
+            const firstKey = conselhoAtaIaCache.keys().next().value;
+            if (firstKey) conselhoAtaIaCache.delete(firstKey);
+          }
+          conselhoAtaIaCache.set(contentHash, {
+            expiresAt: Date.now() + CONSELHO_ATA_IA_CACHE_TTL_MS,
+            data: resultado
+          });
+
+          return resultado;
+        })();
+
+        conselhoAtaIaInFlight.set(contentHash, runningPromise);
+        runningPromise.finally(() => {
+          conselhoAtaIaInFlight.delete(contentHash);
+        });
+      }
+
+      const data = await runningPromise;
+      res.json({
+        sucesso: true,
+        fromCache: false,
+        ...data
+      });
+    } catch (err: any) {
+      console.error('[API Conselho Especial] Erro ao sugerir Ata com Gemini:', err);
+      const rawMsg = String(err?.message || err || '');
+      const statusNum = Number(err?.status || err?.code || 0);
+
+      if (isGeminiQuotaError(err)) {
+        return res.status(429).json({
+          error:
+            'Cota temporária da API do Gemini atingida no momento. Aguarde alguns instantes e tente novamente (ou verifique o plano da chave em Settings > Secrets).'
+        });
+      }
+      if (
+        statusNum === 403 ||
+        rawMsg.includes('PERMISSION_DENIED') ||
+        rawMsg.includes('API_KEY_INVALID')
+      ) {
+        return res.status(403).json({
+          error: 'Chave da API do Gemini inválida ou sem permissão. Verifique em Settings > Secrets.'
+        });
+      }
+      if (isTransientGeminiError(err)) {
+        return res.status(503).json({
+          error: 'Serviço do Gemini temporariamente instável. Tente novamente em alguns segundos.'
+        });
+      }
+
+      res.status(500).json({
+        error: 'Não foi possível redigir a sugestão de Ata via Gemini.',
+        details: rawMsg.slice(0, 300)
+      });
+    }
+  });
+
   // DELETE: Remover Mapão de uma turma do Conselho
   app.delete('/api/conselho-especial/turma/:chave', async (req, res) => {
     try {
