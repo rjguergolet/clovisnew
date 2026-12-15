@@ -167,6 +167,8 @@ function sortCandidatesByHealth<T extends { model: string }>(
 }
 
 function withGeminiTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  // Evita unhandledRejection caso a promise original rejeite depois que o timeout já venceu o race
+  promise.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`Timeout de ${Math.round(ms / 1000)}s no modelo ${label}`)), ms);
@@ -4670,147 +4672,151 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       let runningPromise = conselhoAtaIaInFlight.get(contentHash);
       if (!runningPromise) {
         runningPromise = (async (): Promise<ConselhoAtaIaResultado> => {
-          const systemInstruction = [
-            'Você é Coordenador(a) Pedagógico(a) / Secretário(a) de Conselho de Classe da E.E. Prof. Clóvis de Lucca (Rede Estadual Paulista - PEI).',
-            'Sua tarefa é redigir o texto oficial da Ata do Conselho de Classe em português formal, claro, objetivo e em terceira pessoa, pronto para constar no Livro Oficial de Atas.',
-            'REGRAS INVIOLÁVEIS:',
-            '1. Baseie-se EXCLUSIVAMENTE nos dados e registros reais fornecidos abaixo (síntese geral da turma, pareceres individuais, deliberações, indicadores do mapão, Busca Ativa, ocorrências e rascunho prévio).',
-            '2. NUNCA invente nomes de alunos, notas, frequências, fatos, datas ou decisões que não estejam nos registros enviados.',
-            '3. Considere e integre com fidelidade tudo o que foi escrito sobre a turma e sobre os estudantes no bimestre/conselho, organizando o conteúdo nos 4 campos solicitados:',
-            '   - aberturaPanorama (1 parágrafo objetivo, ~70-120 palavras): abertura da sessão e panorama geral quantitativo e qualitativo da turma (incluindo síntese geral escrita pela equipe).',
-            '   - oqueFoiFaladoDiscurso (2 a 3 parágrafos bem articulados, ~140-260 palavras): síntese do que foi debatido sobre rendimento, frequência global, casos em pauta, pareceres individuais registrados, ocorrências relevantes e situação de Busca Ativa.',
-            '   - oqueFoiPensadoEstrategias (1 a 2 parágrafos, ~90-180 palavras): estratégias pedagógicas propostas pelo coletivo (recuperação contínua/intensiva, compensação de ausências, tutoria PEI, AEE, acompanhamento familiar e encaminhamentos sugeridos nos pareceres).',
-            '   - decisoesEncaminhamentos (1 a 2 parágrafos, ~90-180 palavras): decisões coletivas oficiais, deliberações registradas, convocações, encaminhamentos de Busca Ativa/Conselho Tutelar e, no Conselho Final, consolidação de aprovações, aprovações pelo conselho, retenções e enturmação do ano seguinte.',
-            '4. Não use markdown (sem asteriscos, sem hashtags, sem listas com hífen cru); escreva em texto corrido de Ata oficial, usando quebras de parágrafo simples quando necessário.'
-          ].join('\n');
+          try {
+            const systemInstruction = [
+              'Você é Coordenador(a) Pedagógico(a) / Secretário(a) de Conselho de Classe da E.E. Prof. Clóvis de Lucca (Rede Estadual Paulista - PEI).',
+              'Sua tarefa é redigir o texto oficial da Ata do Conselho de Classe em português formal, claro, objetivo e em terceira pessoa, pronto para constar no Livro Oficial de Atas.',
+              'REGRAS INVIOLÁVEIS:',
+              '1. Baseie-se EXCLUSIVAMENTE nos dados e registros reais fornecidos abaixo (síntese geral da turma, pareceres individuais, deliberações, indicadores do mapão, Busca Ativa, ocorrências e rascunho prévio).',
+              '2. NUNCA invente nomes de alunos, notas, frequências, fatos, datas ou decisões que não estejam nos registros enviados.',
+              '3. Considere e integre com fidelidade tudo o que foi escrito sobre a turma e sobre os estudantes no bimestre/conselho, organizando o conteúdo nos 4 campos solicitados:',
+              '   - aberturaPanorama (1 parágrafo objetivo, ~70-120 palavras): abertura da sessão e panorama geral quantitativo e qualitativo da turma (incluindo síntese geral escrita pela equipe).',
+              '   - oqueFoiFaladoDiscurso (2 a 3 parágrafos bem articulados, ~140-260 palavras): síntese do que foi debatido sobre rendimento, frequência global, casos em pauta, pareceres individuais registrados, ocorrências relevantes e situação de Busca Ativa.',
+              '   - oqueFoiPensadoEstrategias (1 a 2 parágrafos, ~90-180 palavras): estratégias pedagógicas propostas pelo coletivo (recuperação contínua/intensiva, compensação de ausências, tutoria PEI, AEE, acompanhamento familiar e encaminhamentos sugeridos nos pareceres).',
+              '   - decisoesEncaminhamentos (1 a 2 parágrafos, ~90-180 palavras): decisões coletivas oficiais, deliberações registradas, convocações, encaminhamentos de Busca Ativa/Conselho Tutelar e, no Conselho Final, consolidação de aprovações, aprovações pelo conselho, retenções e enturmação do ano seguinte.',
+              '4. Não use markdown (sem asteriscos, sem hashtags, sem listas com hífen cru); escreva em texto corrido de Ata oficial, usando quebras de parágrafo simples quando necessário.'
+            ].join('\n');
 
-          const responseSchema = {
-            type: Type.OBJECT,
-            properties: {
-              aberturaPanorama: {
-                type: Type.STRING,
-                description: 'Seção I da Ata: Abertura e Panorama Inicial da Turma.'
-              },
-              oqueFoiFaladoDiscurso: {
-                type: Type.STRING,
-                description: 'Seção II da Ata: O que foi Falado e Discutido no Conselho.'
-              },
-              oqueFoiPensadoEstrategias: {
-                type: Type.STRING,
-                description: 'Seção III da Ata: O que foi Pensado e Proposto (estratégias pedagógicas).'
-              },
-              decisoesEncaminhamentos: {
-                type: Type.STRING,
-                description: 'Seção IV da Ata: Decisões Coletivas, Encaminhamentos e Combinados Finais.'
-              }
-            },
-            required: [
-              'aberturaPanorama',
-              'oqueFoiFaladoDiscurso',
-              'oqueFoiPensadoEstrategias',
-              'decisoesEncaminhamentos'
-            ]
-          };
-
-          const candidatos = sortCandidatesByHealth([
-            {
-              model: 'gemini-4-hydrogen',
-              thinkingLevel: ThinkingLevel.LOW
-            },
-            {
-              model: 'gemini-3.5-flash-lite',
-              thinkingLevel: ThinkingLevel.MINIMAL
-            }
-          ]);
-
-          let ultimoErro: any = null;
-          let parsedJson: Record<string, any> | null = null;
-          let modeloUsado = '';
-
-          for (const cand of candidatos) {
-            try {
-              const response = await ai.models.generateContent({
-                model: cand.model,
-                contents: dossieFinal,
-                config: {
-                  systemInstruction,
-                  responseMimeType: 'application/json',
-                  responseSchema,
-                  thinkingConfig: {
-                    thinkingLevel: cand.thinkingLevel
-                  }
+            const responseSchema = {
+              type: Type.OBJECT,
+              properties: {
+                aberturaPanorama: {
+                  type: Type.STRING,
+                  description: 'Seção I da Ata: Abertura e Panorama Inicial da Turma.'
+                },
+                oqueFoiFaladoDiscurso: {
+                  type: Type.STRING,
+                  description: 'Seção II da Ata: O que foi Falado e Discutido no Conselho.'
+                },
+                oqueFoiPensadoEstrategias: {
+                  type: Type.STRING,
+                  description: 'Seção III da Ata: O que foi Pensado e Proposto (estratégias pedagógicas).'
+                },
+                decisoesEncaminhamentos: {
+                  type: Type.STRING,
+                  description: 'Seção IV da Ata: Decisões Coletivas, Encaminhamentos e Combinados Finais.'
                 }
-              });
+              },
+              required: [
+                'aberturaPanorama',
+                'oqueFoiFaladoDiscurso',
+                'oqueFoiPensadoEstrategias',
+                'decisoesEncaminhamentos'
+              ]
+            };
 
-              const rawText = String(response.text || '').trim();
-              if (!rawText) {
-                throw new Error('Resposta vazia retornada pelo modelo Gemini.');
+            const candidatos: Array<{ model: string; thinkingLevel?: ThinkingLevel }> = sortCandidatesByHealth([
+              {
+                model: 'gemini-4-hydrogen',
+                thinkingLevel: ThinkingLevel.LOW
+              },
+              {
+                model: 'gemini-3.5-flash-lite'
               }
+            ]);
 
-              const jsonClean = rawText
-                .replace(/^```json\s*/i, '')
-                .replace(/^```\s*/i, '')
-                .replace(/\s*```$/i, '')
-                .trim();
+            let ultimoErro: any = null;
+            let parsedJson: Record<string, any> | null = null;
+            let modeloUsado = '';
 
-              parsedJson = JSON.parse(jsonClean);
-              modeloUsado = cand.model;
-              clearGeminiModelHealth(cand.model);
-              break;
-            } catch (err: any) {
-              ultimoErro = err;
-              if (isGeminiQuotaError(err)) {
-                markGeminiModelQuotaExhausted(cand.model, err);
-                continue;
+            for (const cand of candidatos) {
+              try {
+                const response = await withGeminiTimeout(
+                  ai.models.generateContent({
+                    model: cand.model,
+                    contents: dossieFinal,
+                    config: {
+                      systemInstruction,
+                      responseMimeType: 'application/json',
+                      responseSchema,
+                      ...(cand.thinkingLevel
+                        ? { thinkingConfig: { thinkingLevel: cand.thinkingLevel } }
+                        : {})
+                    }
+                  }),
+                  28000,
+                  cand.model
+                );
+
+                const rawText = String(response.text || '').trim();
+                if (!rawText) {
+                  throw new Error('Resposta vazia retornada pelo modelo Gemini.');
+                }
+
+                const jsonClean = rawText
+                  .replace(/^```json\s*/i, '')
+                  .replace(/^```\s*/i, '')
+                  .replace(/\s*```$/i, '')
+                  .trim();
+
+                parsedJson = JSON.parse(jsonClean);
+                modeloUsado = cand.model;
+                clearGeminiModelHealth(cand.model);
+                break;
+              } catch (err: any) {
+                ultimoErro = err;
+                if (isGeminiQuotaError(err)) {
+                  markGeminiModelQuotaExhausted(cand.model, err);
+                  continue;
+                }
+                if (isTransientGeminiError(err)) {
+                  markGeminiModelCooldown(cand.model, 30 * 1000);
+                  continue;
+                }
+                // Erro não recuperável (ex: 403/400 API key inválida): interrompe imediatamente
+                throw err;
               }
-              if (isTransientGeminiError(err)) {
-                markGeminiModelCooldown(cand.model, 30 * 1000);
-                continue;
-              }
-              // Erro não recuperável (ex: 403/400 API key inválida): interrompe imediatamente
-              throw err;
             }
+
+            if (!parsedJson) {
+              throw ultimoErro || new Error('Não foi possível obter resposta do Gemini no momento.');
+            }
+
+            const resultado: ConselhoAtaIaResultado = {
+              aberturaPanorama: String(parsedJson.aberturaPanorama || '').trim(),
+              oqueFoiFaladoDiscurso: String(parsedJson.oqueFoiFaladoDiscurso || '').trim(),
+              oqueFoiPensadoEstrategias: String(parsedJson.oqueFoiPensadoEstrategias || '').trim(),
+              decisoesEncaminhamentos: String(parsedJson.decisoesEncaminhamentos || '').trim(),
+              modeloUsado,
+              fontes: fontesResumo
+            };
+
+            if (
+              !resultado.aberturaPanorama &&
+              !resultado.oqueFoiFaladoDiscurso &&
+              !resultado.oqueFoiPensadoEstrategias &&
+              !resultado.decisoesEncaminhamentos
+            ) {
+              throw new Error('O modelo retornou os campos da Ata vazios.');
+            }
+
+            // Salva no cache RAM com eviction simples FIFO/TTL
+            if (conselhoAtaIaCache.size >= CONSELHO_ATA_IA_CACHE_MAX) {
+              const firstKey = conselhoAtaIaCache.keys().next().value;
+              if (firstKey) conselhoAtaIaCache.delete(firstKey);
+            }
+            conselhoAtaIaCache.set(contentHash, {
+              expiresAt: Date.now() + CONSELHO_ATA_IA_CACHE_TTL_MS,
+              data: resultado
+            });
+
+            return resultado;
+          } finally {
+            conselhoAtaIaInFlight.delete(contentHash);
           }
-
-          if (!parsedJson) {
-            throw ultimoErro || new Error('Não foi possível obter resposta do Gemini no momento.');
-          }
-
-          const resultado: ConselhoAtaIaResultado = {
-            aberturaPanorama: String(parsedJson.aberturaPanorama || '').trim(),
-            oqueFoiFaladoDiscurso: String(parsedJson.oqueFoiFaladoDiscurso || '').trim(),
-            oqueFoiPensadoEstrategias: String(parsedJson.oqueFoiPensadoEstrategias || '').trim(),
-            decisoesEncaminhamentos: String(parsedJson.decisoesEncaminhamentos || '').trim(),
-            modeloUsado,
-            fontes: fontesResumo
-          };
-
-          if (
-            !resultado.aberturaPanorama &&
-            !resultado.oqueFoiFaladoDiscurso &&
-            !resultado.oqueFoiPensadoEstrategias &&
-            !resultado.decisoesEncaminhamentos
-          ) {
-            throw new Error('O modelo retornou os campos da Ata vazios.');
-          }
-
-          // Salva no cache RAM com eviction simples FIFO/TTL
-          if (conselhoAtaIaCache.size >= CONSELHO_ATA_IA_CACHE_MAX) {
-            const firstKey = conselhoAtaIaCache.keys().next().value;
-            if (firstKey) conselhoAtaIaCache.delete(firstKey);
-          }
-          conselhoAtaIaCache.set(contentHash, {
-            expiresAt: Date.now() + CONSELHO_ATA_IA_CACHE_TTL_MS,
-            data: resultado
-          });
-
-          return resultado;
         })();
 
         conselhoAtaIaInFlight.set(contentHash, runningPromise);
-        runningPromise.finally(() => {
-          conselhoAtaIaInFlight.delete(contentHash);
-        });
       }
 
       const data = await runningPromise;
@@ -10339,4 +10345,11 @@ Direção e Equipe Gestora`;
   });
 }
 
-startServer();
+process.on('unhandledRejection', (reason) => {
+  console.error('[Servidor Clóvis] Rejeição de Promise capturada com segurança:', reason);
+});
+
+startServer().catch((err) => {
+  console.error('[Servidor Clóvis] Falha ao iniciar o servidor:', err);
+  process.exit(1);
+});

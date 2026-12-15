@@ -14,7 +14,8 @@ import {
   UserCheck,
   GraduationCap,
   ShieldCheck,
-  Undo2
+  Undo2,
+  Zap
 } from 'lucide-react';
 import { getAuthHeaders } from '../lib/auth';
 import {
@@ -569,6 +570,173 @@ export default function ConselhoAtaEditor({
     }
   };
 
+  // Monta a Ata Oficial instantaneamente SEM IA, usando todos os dados do Mapão, síntese geral da turma, pareceres individuais, deliberações, Busca Ativa e ocorrências
+  const gerarAtaSemIa = () => {
+    const ativos = alunos.filter(a => a.isAtivo);
+    const isFinal = metadata.bimestreKey === 'FINAL';
+    const reprovFaltas = ativos.filter(a => a.reprovandoPorFaltasGlobal);
+    const crit4 = ativos.filter(a => a.criticoNotas4Mais);
+    const comVermelha = ativos.filter(a => a.comNotaVermelhaBimestre);
+    const pauta = ativos.filter(a => a.precisaConversaConselho);
+    const baLista = ativos.filter(a => a.possuiBuscaAtiva);
+    const faltandoBa = ativos.filter(a => a.faltandoBuscaAtivaCritica);
+    const aeeLista = ativos.filter(a => a.isAEE);
+    const comOcorrencias = ativos.filter(a => a.totalOcorrenciasDisciplinares > 0);
+    const comParecer = alunos.filter(a => Boolean(a.deliberacao?.parecer?.trim()));
+    const deliberados = ativos.filter(
+      a =>
+        a.deliberacao.status !== 'PENDENTE' ||
+        (isFinal && a.deliberacao.resultadoFinal && a.deliberacao.resultadoFinal !== 'PENDENTE')
+    );
+
+    const obsTurmaLimpa = String(observacoesGeraisTurma || '').trim();
+
+    const criterioPautaTexto = isFinal
+      ? `Critério de análise do Conselho Final (Retenção ou Aprovação): estudantes com 4 ou mais notas vermelhas (${crit4.length}) ou frequência anual inferior a 75% (${reprovFaltas.length}), totalizando ${pauta.length} caso(s) em pauta.`
+      : `Critério de análise do Conselho Bimestral: estudantes com nota vermelha no bimestre (${comVermelha.length}) ou abaixo de 75% de presença anual no mapão global (${reprovFaltas.length}), totalizando ${pauta.length} caso(s) em pauta.`;
+
+    const aberturaPartes: string[] = [
+      `A sessão do ${metadata.tipoFechamento} (${metadata.anoLetivo}) da turma ${metadata.turmaNormalizada} iniciou-se com a leitura dos indicadores oficiais do Mapão, contemplando ${stats.totalAtivos} estudante(s) ativo(s) e ${stats.totalTransferidos} transferido(s)/inativo(s), frequência média global anual de ${stats.mediaFreqAnual ?? '—'}% e média geral de rendimento em ${stats.mediaNotasTurma !== null ? stats.mediaNotasTurma.toFixed(1) : '—'}. ${criterioPautaTexto}`
+    ];
+    if (obsTurmaLimpa) {
+      aberturaPartes.push(`Síntese geral registrada pela equipe sobre a turma: ${obsTurmaLimpa}`);
+    }
+    const abertura = aberturaPartes.join('\n\n');
+
+    const partesFalado: string[] = [];
+    if (reprovFaltas.length > 0) {
+      partesFalado.push(
+        `Quanto à frequência, foram analisados os ${reprovFaltas.length} estudante(s) abaixo de 75% no mapão global anual: ${reprovFaltas
+          .map(a => `${a.nome} (${a.freqAnualStr})`)
+          .join(', ')}, verificando justificativas, atestados e necessidade de compensação de ausências.${isFinal ? ' Casos avaliados individualmente para deliberação final.' : ''}`
+      );
+    }
+    if (isFinal) {
+      if (crit4.length > 0) {
+        partesFalado.push(
+          `No rendimento final, foram debatidos os ${crit4.length} estudante(s) com 4 ou mais notas vermelhas (< 5,0): ${crit4
+            .map(a => `${a.nome} (${a.qtdNotasVermelhas} verm.)`)
+            .join(', ')}. Os demais estudantes com menos de 4 notas vermelhas e frequência anual igual ou superior a 75% seguem aprovados.`
+        );
+      }
+    } else if (comVermelha.length > 0) {
+      const verm1a3Count = comVermelha.filter(a => a.alertaNotas1a3).length;
+      partesFalado.push(
+        `No rendimento bimestral, foram analisados os ${comVermelha.length} estudante(s) com nota vermelha (< 5,0) no período (${crit4.length} com 4 ou mais vermelhas e ${verm1a3Count} com 1 a 3 vermelhas): ${comVermelha
+          .map(a => `${a.nome} (${a.qtdNotasVermelhas} verm.)`)
+          .join(', ')}.`
+      );
+    }
+    if (comParecer.length > 0) {
+      const linhasParecer = comParecer.map(a => {
+        const parecerTxt = a.deliberacao.parecer.trim().replace(/\s+/g, ' ');
+        const tags: string[] = [];
+        if (a.deliberacao.status !== 'PENDENTE') {
+          tags.push(DELIBERACAO_LABELS[a.deliberacao.status] || a.deliberacao.status);
+        }
+        if (isFinal && a.deliberacao.resultadoFinal && a.deliberacao.resultadoFinal !== 'PENDENTE') {
+          tags.push(RESULTADO_FINAL_LABELS[a.deliberacao.resultadoFinal] || a.deliberacao.resultadoFinal);
+        }
+        return `${a.nome}${tags.length > 0 ? ` (${tags.join(' · ')})` : ''}: ${parecerTxt}`;
+      });
+      partesFalado.push(`Pareceres individuais registrados durante o conselho:\n${linhasParecer.join('\n')}`);
+    }
+    if (baLista.length > 0 || faltandoBa.length > 0) {
+      partesFalado.push(
+        `No acompanhamento de Busca Ativa, constam ${baLista.length} estudante(s) com registro ativo (${baLista
+          .slice(0, 10)
+          .map(a => `${a.nome}${a.statusBuscaAtivaLabel ? ` - ${a.statusBuscaAtivaLabel}` : ''}`)
+          .join(', ')}${baLista.length > 10 ? ' e outros' : ''})${faltandoBa.length > 0 ? ` e ${faltandoBa.length} estudante(s) abaixo de 75% anual pendente(s) de abertura formal de Busca Ativa` : ''}.`
+      );
+    }
+    if (comOcorrencias.length > 0) {
+      partesFalado.push(
+        `Foram consideradas ainda as ocorrências pedagógicas/disciplinares registradas no período envolvendo ${comOcorrencias.length} estudante(s): ${comOcorrencias
+          .slice(0, 10)
+          .map(a => `${a.nome} (${a.totalOcorrenciasDisciplinares})`)
+          .join(', ')}${comOcorrencias.length > 10 ? ' e outros' : ''}.`
+      );
+    }
+    if (partesFalado.length === 0) {
+      partesFalado.push(
+        isFinal
+          ? 'Não houve estudantes enquadrados nos critérios de retenção no Conselho Final (4 ou mais notas vermelhas ou menos de 75% de presença anual), confirmando o aproveitamento regular da turma.'
+          : 'Não houve estudantes com nota vermelha no bimestre nem abaixo de 75% de presença anual no mapão global nesta turma.'
+      );
+    }
+
+    const estrategiasPartes: string[] = [];
+    if (isFinal) {
+      estrategiasPartes.push(
+        'O colegiado realizou análise individualizada dos estudantes em situação de risco por rendimento ou frequência anual, ponderando o percurso formativo, os registros pedagógicos, a participação nas atividades de recuperação e compensação de ausências, definindo os casos de aprovação pelo conselho ou retenção e a enturmação pedagógica para o próximo ano letivo.'
+      );
+    } else {
+      estrategiasPartes.push(
+        'Como estratégias pedagógicas definidas pelo coletivo: (1) convocar responsáveis, intensificar a Busca Ativa e aplicar atividades de compensação de ausências (AC) para estudantes abaixo de 75% de frequência global anual; (2) desenvolver recuperação contínua e intensiva em sala de aula, com acompanhamento próximo pela Tutoria PEI e pela Coordenação Pedagógica para estudantes com notas abaixo do esperado.'
+      );
+    }
+    if (aeeLista.length > 0) {
+      estrategiasPartes.push(
+        `Garantir continuidade das adaptações curriculares, flexibilizações avaliativas e acompanhamento especializado para os ${aeeLista.length} estudante(s) público-alvo da Educação Especial (AEE) da turma (${aeeLista.map(a => a.nome).join(', ')}).`
+      );
+    }
+    const pensado = estrategiasPartes.join('\n\n');
+
+    const decisoesPartes: string[] = [];
+    if (deliberados.length > 0) {
+      const porStatus = new Map<string, string[]>();
+      deliberados.forEach(a => {
+        if (a.deliberacao.status !== 'PENDENTE') {
+          const label = DELIBERACAO_LABELS[a.deliberacao.status] || a.deliberacao.status;
+          const lista = porStatus.get(label) || [];
+          lista.push(a.nome);
+          porStatus.set(label, lista);
+        }
+      });
+      if (porStatus.size > 0) {
+        const resumoGrupos = Array.from(porStatus.entries())
+          .map(([label, nomes]) => `${label}: ${nomes.join(', ')}`)
+          .join('; ');
+        decisoesPartes.push(
+          `Ficaram oficialmente deliberados ${deliberados.length} encaminhamento(s) individual(is): ${resumoGrupos}.`
+        );
+      }
+    }
+    if (isFinal) {
+      decisoesPartes.push(
+        `Na consolidação do Conselho Final da turma ${metadata.turmaNormalizada}, registraram-se ${stats.aprovadosCount} aprovado(s), ${stats.aprovadosConselhoCount} aprovado(s) pelo Conselho, ${stats.reprovadosCount} retido(s)${stats.pendentesFinalCount > 0 ? ` e ${stats.pendentesFinalCount} pendente(s) de definição` : ''}, com respectivo planejamento de enturmação para ${metadata.anoLetivo + 1}.`
+      );
+    } else if (decisoesPartes.length === 0) {
+      decisoesPartes.push(
+        'Ficou deliberado o encaminhamento dos casos abaixo de 75% anual para Busca Ativa e compensação de ausências, bem como a convocação de responsáveis e o acompanhamento de recuperação contínua dos estudantes com notas vermelhas no bimestre.'
+      );
+    }
+    const decisoes = decisoesPartes.join('\n\n');
+
+    setAtaAntesSugestao({
+      aberturaPanorama: ata.aberturaPanorama,
+      oqueFoiFaladoDiscurso: ata.oqueFoiFaladoDiscurso,
+      oqueFoiPensadoEstrategias: ata.oqueFoiPensadoEstrategias,
+      decisoesEncaminhamentos: ata.decisoesEncaminhamentos
+    });
+
+    setAta(prev => ({
+      ...prev,
+      aberturaPanorama: abertura,
+      oqueFoiFaladoDiscurso: partesFalado.join('\n\n'),
+      oqueFoiPensadoEstrategias: pensado,
+      decisoesEncaminhamentos: decisoes
+    }));
+
+    if (typeof window !== 'undefined' && typeof (window as any).showToast === 'function') {
+      (window as any).showToast(
+        `Ata montada instantaneamente sem IA (${comParecer.length} parecer(es) e ${deliberados.length} deliberação(ões) incluídos).`,
+        'success',
+        4500
+      );
+    }
+  };
+
   const desfazerSugestaoIa = () => {
     if (!ataAntesSugestao) return;
     setAta(prev => ({
@@ -627,6 +795,17 @@ export default function ConselhoAtaEditor({
           <button
             type="button"
             disabled={sugerindoAtaIa}
+            onClick={gerarAtaSemIa}
+            title="Monta os 4 blocos da Ata na hora, sem usar IA nem internet externa, usando todos os indicadores, síntese da turma, pareceres individuais, deliberações, Busca Ativa e ocorrências"
+            className="px-3 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>Gerar Ata (Sem IA)</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={sugerindoAtaIa}
             onClick={sugerirAtaComGemini}
             title="Lê a síntese geral da turma, pareceres individuais, deliberações, Busca Ativa e ocorrências do bimestre e redige a Ata com IA"
             className="px-3 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
@@ -636,7 +815,7 @@ export default function ConselhoAtaEditor({
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>{sugerindoAtaIa ? 'Redigindo Ata...' : 'Sugerir Ata pelos Registros (IA)'}</span>
+            <span>{sugerindoAtaIa ? 'Redigindo Ata...' : 'Sugerir com IA'}</span>
           </button>
 
           {ataAntesSugestao && !sugerindoAtaIa && (
