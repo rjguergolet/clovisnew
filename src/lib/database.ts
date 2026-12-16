@@ -3,13 +3,13 @@
  * Gerencia persistência, consultas e coleções com o cluster Atlas.
  */
 
-export * from './mongoFirestoreBridge';
-import { initializeFirestore, getFirestore, Firestore } from './mongoFirestoreBridge';
+export * from './mongoDatabaseBridge';
+import { initializeDatabase, getDatabaseClient, MongoDatabaseClient } from './mongoDatabaseBridge';
 
-export const db: Firestore = initializeFirestore();
+export const db: MongoDatabaseClient = initializeDatabase();
 
-export function getDb(): Firestore {
-  return db;
+export function getDb(): MongoDatabaseClient {
+  return getDatabaseClient();
 }
 
 if (typeof window !== 'undefined') {

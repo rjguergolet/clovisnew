@@ -577,7 +577,7 @@ export async function aplicarBimestresFaltantesAoAluno(
     updatePayload.escola_origem_transferencia = parsedBoletim.aluno.escola;
   }
 
-  // 1. Atualizar no banco de dados MongoDB / Firestore
+  // 1. Atualizar no banco de dados MongoDB Atlas
   const { doc, updateDoc, setDoc, db } = await import('../lib/database.ts');
   const studentDocRef = doc(db, 'alunos', raLimpo);
   try {

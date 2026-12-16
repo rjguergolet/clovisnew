@@ -1,10 +1,9 @@
 /**
- * Adaptador de Compatibilidade MongoDB Atlas para Firebase Auth
- * Elimina qualquer bloqueio por ausência de token do Firebase Auth,
- * autenticando diretamente na coleção 'usuarios' do MongoDB Atlas.
+ * Gerenciador de Sessão e Autenticação MongoDB Atlas (EE Clóvis de Lucca)
+ * Autentica usuários diretamente na coleção 'usuarios' do MongoDB Atlas.
  */
 
-import { getRealtimeClientId } from './mongoFirestoreBridge';
+import { getRealtimeClientId } from './mongoDatabaseBridge';
 
 export interface MongoUser {
   uid: string;

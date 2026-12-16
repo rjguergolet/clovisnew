@@ -774,31 +774,6 @@
                 <span class="truncate font-black">Mural de Recados</span>
                 <span id="badge-nav-mural" class="ml-auto hidden px-2 py-0.5 text-[10px] font-black rounded-full bg-rose-500 text-white shadow-2xs">0</span>
               </button>
-
-              <button 
-                onclick="switchTab('documentos')" 
-                id="nav-documentos" 
-                class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer"
-                title="Documentos Pedagógicos · Guia de Aprendizagem e PEI"
-              >
-                <div class="nav-icon-tile bg-sky-400/20 border-sky-400/30 text-sky-300 group-hover:scale-110 transition-transform">
-                  <i class="fa-solid fa-file-lines text-xs"></i>
-                </div>
-                <span class="truncate font-black">Documentos</span>
-              </button>
-
-              <button 
-                onclick="switchTab('aee')" 
-                id="nav-aee" 
-                class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer hidden"
-                title="Módulo AEE · Estudo de Caso, PAEE, Acolhimento e Relatório Bimestral (Prof AEE, CGPG, Vice, Direção e GOE)"
-              >
-                <div class="nav-icon-tile bg-fuchsia-400/20 border-fuchsia-400/30 text-fuchsia-300 group-hover:scale-110 transition-transform">
-                  <i class="fa-solid fa-universal-access text-xs"></i>
-                </div>
-                <span class="truncate font-black">AEE</span>
-                <span class="ml-auto px-1.5 py-0.5 text-[9px] font-black rounded bg-fuchsia-400/20 text-fuchsia-200 border border-fuchsia-400/30">AEE</span>
-              </button>
             </div>
 
             <div class="my-2 border-t border-blue-900/80"></div>
@@ -1113,6 +1088,19 @@
               <span class="truncate font-bold">Presença Diária &amp; IA</span>
               <span class="ml-auto px-1.5 py-0.5 text-[9px] font-black rounded-full bg-cyan-400 text-blue-950 shadow-2xs">2027</span>
             </button>
+
+            <button 
+              onclick="switchTab('aee')" 
+              id="nav-aee" 
+              class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer hidden"
+              title="Módulo AEE · Estudo de Caso, PAEE, Acolhimento e Relatório Bimestral (Prof AEE, CGPG, Vice, Direção e GOE)"
+            >
+              <div class="nav-icon-tile bg-fuchsia-400/20 border-fuchsia-400/30 text-fuchsia-300 group-hover:scale-110 transition-transform">
+                <i class="fa-solid fa-universal-access text-xs"></i>
+              </div>
+              <span class="truncate font-bold">Atendimento AEE</span>
+              <span class="ml-auto px-1.5 py-0.5 text-[9px] font-black rounded bg-fuchsia-400/20 text-fuchsia-200 border border-fuchsia-400/30">AEE</span>
+            </button>
           </div>
         </div>
 
@@ -1181,6 +1169,18 @@
                 <i class="fa-solid fa-file-signature text-xs"></i>
               </div>
               <span class="truncate">Gerador de Atas</span>
+            </button>
+
+            <button 
+              onclick="switchTab('documentos')" 
+              id="nav-documentos" 
+              class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer"
+              title="Documentos Pedagógicos · Guia de Aprendizagem e PEI"
+            >
+              <div class="nav-icon-tile bg-sky-400/20 border-sky-400/30 text-sky-300 group-hover:scale-110 transition-transform">
+                <i class="fa-solid fa-file-lines text-xs"></i>
+              </div>
+              <span class="truncate font-bold">Documentos (Guia &amp; PEI)</span>
             </button>
           </div>
         </div>
@@ -1283,17 +1283,17 @@
       <script>
         (function() {
           var GROUP_TABS = {
-            pedagogica: ['dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca'],
-            'vida-escolar': ['alunos', 'registros', 'presenca-diaria'],
-            rotina: ['rotina-pdca', 'agenda', 'horarios', 'substituicao-pei', 'gerador-atas'],
+            pedagogica: ['dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao'],
+            'vida-escolar': ['alunos', 'registros', 'presenca-diaria', 'aee'],
+            rotina: ['rotina-pdca', 'agenda', 'horarios', 'substituicao-pei', 'gerador-atas', 'documentos'],
             institucional: ['professores', 'secretaria', 'auditoria', 'admin'],
             especial: ['conselho-especial', 'gerador-horario-direcao']
           };
 
           var GROUP_DEFAULT_SUBTITLE = {
-            pedagogica: 'Central BI · 7 painéis',
-            'vida-escolar': 'Alunos, dossiê, busca ativa e presença',
-            rotina: 'PDCA, agenda, horários e atas',
+            pedagogica: 'Central BI · painéis',
+            'vida-escolar': 'Alunos, presença, registros e AEE',
+            rotina: 'PDCA, agenda, horários e documentos',
             institucional: 'Docentes, secretaria e banco',
             especial: 'Conselho & Gerador Direção'
           };
@@ -1306,21 +1306,23 @@
             'dash-pei': '5. Gestão PEI',
             'dash-docente': '6. Operacional Docente',
             'dash-governanca': '7. Governança & Auditoria',
+            'dash-aprovacao': '8. Critérios de Aprovação',
             alunos: 'Alunos & Busca Ativa',
             registros: 'Registros & Ocorrências',
             'presenca-diaria': 'Presença Diária & IA',
+            aee: 'Atendimento AEE',
             'rotina-pdca': 'Tarefas PDCA',
             agenda: 'Agenda PEI',
             horarios: 'Horários PEI',
             'substituicao-pei': 'Substituição PEI',
             'gerador-atas': 'Gerador de Atas',
+            documentos: 'Documentos (Guia & PEI)',
             professores: 'Professores',
             secretaria: 'Secretaria Escolar',
             auditoria: 'Auditoria',
             admin: 'Configurações & Banco',
             'conselho-especial': 'Conselho de Bimestre',
-            'gerador-horario-direcao': 'Gerador de Horários',
-            aee: 'AEE (PAEE)'
+            'gerador-horario-direcao': 'Gerador de Horários'
           };
 
           var GROUP_BADGE_IDS = {
@@ -3364,7 +3366,7 @@
                   </span>
                 </div>
                 <p class="text-[11px] text-slate-500 font-medium leading-relaxed">
-                  Configure os módulos integrados ao arquivo mestre de exportação e restauração. O arquivo unificado reúne todas as 25 coleções do Firestore, metadados escolares, parâmetros pedagógicos e preferências locais.
+                  Configure os módulos integrados ao arquivo mestre de exportação e restauração. O arquivo unificado reúne integralmente todas as coleções do MongoDB Atlas (incluindo Documentos/Guias de Aprendizagem, AEE completo, Conselhos, Notas e Calendário 2026), metadados escolares e preferências locais.
                 </p>
                 <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 pt-1">
                   <label class="flex items-center gap-2 text-xs font-bold text-slate-700 bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs cursor-pointer hover:bg-slate-50">
@@ -3436,6 +3438,16 @@
                     >
                       <i class="fa-solid fa-users text-xs"></i>
                       <span>CSV Alunos</span>
+                    </button>
+                    <button
+                      id="btn-saude-limpeza-banco"
+                      type="button"
+                      onclick="if(window.abrirModalManutencaoBanco) window.abrirModalManutencaoBanco()"
+                      class="px-3.5 py-2 bg-blue-900 hover:bg-blue-950 text-white font-bold rounded-lg text-xs uppercase tracking-wider transition cursor-pointer flex items-center gap-1.5 border border-blue-800 shadow-sm"
+                      title="Analisar espaço usado no MongoDB Atlas e remover apenas resíduos seguros sem perder dados escolares"
+                    >
+                      <i class="fa-solid fa-broom text-xs text-cyan-300"></i>
+                      <span>Saúde &amp; Limpeza Segura do Banco</span>
                     </button>
                   </div>
                 </div>
@@ -5025,7 +5037,7 @@
           <div>
             <h4 class="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3 flex items-center justify-between">
               <span>Histórico Cronológico Registrado (2026)</span>
-              <span class="text-[11px] font-normal text-slate-400">Consultado em tempo real no Firestore</span>
+              <span class="text-[11px] font-normal text-slate-400">Consultado em tempo real no MongoDB Atlas</span>
             </h4>
             <div id="modal-lista-acoes-timeline" class="space-y-3">
               <p class="text-xs text-slate-400 italic">Carregando histórico de ações...</p>

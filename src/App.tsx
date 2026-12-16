@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import PaginaInicial from './components/PaginaInicial';
 import GestaoRotinaPDCA from './components/GestaoRotinaPDCA';
 import AgendaPEI from './components/AgendaPEI';
@@ -15,6 +16,8 @@ import ConselhoBimestreEspecial from './components/ConselhoBimestreEspecial';
 import GeradorHorarioDirecao from './components/GeradorHorarioDirecao';
 import ModuloAEE from './components/ModuloAEE';
 import ModuloDocumentos from './components/ModuloDocumentos';
+import BarraSimulacaoGlobal from './components/BarraSimulacaoGlobal';
+import ManutencaoBancoModal from './components/ManutencaoBancoModal';
 import ErrorBoundary from './components/ErrorBoundary';
 
 // Inicializa módulos globais (window.*)
@@ -32,6 +35,7 @@ export default function App() {
   );
   const [userRole, setUserRole] = useState('PROFESSOR');
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
+  const [isDbHealthModalOpen, setIsDbHealthModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [alunoBoletimGlobal, setAlunoBoletimGlobal] = useState<any | null>(null);
   const [modalBoletimGlobalAberto, setModalBoletimGlobalAberto] = useState(false);
@@ -52,6 +56,9 @@ export default function App() {
     (window as any).abrirRelatorioAuditoria = () => {
       setIsAuditModalOpen(true);
     };
+    (window as any).abrirModalManutencaoBanco = () => {
+      setIsDbHealthModalOpen(true);
+    };
 
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
@@ -59,6 +66,8 @@ export default function App() {
     window.addEventListener('offline', handleOffline);
 
     window.addEventListener('taborrolechange', syncState);
+    window.addEventListener('clovis_simulated_user_changed', syncState);
+    window.addEventListener('clovis_role_changed', syncState);
     window.addEventListener('popstate', syncState);
     window.addEventListener('storage', syncState);
 
@@ -88,10 +97,15 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('taborrolechange', syncState);
+      window.removeEventListener('clovis_simulated_user_changed', syncState);
+      window.removeEventListener('clovis_role_changed', syncState);
       window.removeEventListener('popstate', syncState);
       window.removeEventListener('storage', syncState);
       if ((window as any).abrirRelatorioAuditoria) {
         delete (window as any).abrirRelatorioAuditoria;
+      }
+      if ((window as any).abrirModalManutencaoBanco) {
+        delete (window as any).abrirModalManutencaoBanco;
       }
       if ((window as any).abrirModalImportarBoletimPDFGlobal) {
         delete (window as any).abrirModalImportarBoletimPDFGlobal;
@@ -336,6 +350,17 @@ export default function App() {
           }}
         />
       </main>
+
+      <BarraSimulacaoGlobal />
+
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <ManutencaoBancoModal
+            isOpen={isDbHealthModalOpen}
+            onClose={() => setIsDbHealthModalOpen(false)}
+          />,
+          document.body
+        )}
     </div>
   );
 }

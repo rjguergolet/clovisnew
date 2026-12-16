@@ -105,7 +105,7 @@ const DISCIPLINAS_CORES = {
   'Almoço Diversificado': { bg: 'bg-slate-200 border-slate-300 text-slate-700 italic font-semibold', badge: 'bg-slate-600 text-white' }
 };
 
-// Dados padrão iniciais para caso o Firestore esteja vazio
+// Dados padrão iniciais para caso o banco esteja vazio
 const GERAR_HORARIOS_INICIAIS = () => {
   const lista = [];
   const profs = [
@@ -231,7 +231,7 @@ export default function Horarios() {
   const [suprimirTurnosOutros, setSuprimirTurnosOutros] = useState(true);
   const [apenasHorariosNaEscola, setApenasHorariosNaEscola] = useState(true);
 
-  // Escutar Firestore doc 'config_escola/periodos_aula' para sincronizar Slots de Horários
+  // Escutar doc 'config_escola/periodos_aula' para sincronizar Slots de Horários
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'periodos_aula');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -245,7 +245,7 @@ export default function Horarios() {
         }
       }
     }, (err) => {
-      console.warn('Erro ao carregar config periodos_aula do Firestore:', err);
+      console.warn('Erro ao carregar config periodos_aula do banco:', err);
       const cached = localStorage.getItem('clovis_periodos_aula');
       if (cached) {
         try { setPeriodosAula(JSON.parse(cached)); } catch(e) {}
@@ -255,7 +255,7 @@ export default function Horarios() {
     return () => unsubscribe();
   }, []);
 
-  // Escutar Firestore doc 'config_escola/indisponibilidade_professores' para matriz de presença
+  // Escutar doc 'config_escola/indisponibilidade_professores' para matriz de presença
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'indisponibilidade_professores');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -269,7 +269,7 @@ export default function Horarios() {
         }
       }
     }, (err) => {
-      console.warn('Erro ao carregar indisponibilidade_professores do Firestore:', err);
+      console.warn('Erro ao carregar indisponibilidade_professores do banco:', err);
       const cached = localStorage.getItem('clovis_indisponibilidade_professores');
       if (cached) {
         try { setIndisponibilidadeProfs(JSON.parse(cached)); } catch(e) {}
@@ -496,7 +496,7 @@ export default function Horarios() {
     };
   }, []);
 
-  // Escutar Firestore doc 'config_escola/cadastro_professores'
+  // Escutar doc 'config_escola/cadastro_professores'
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'cadastro_professores');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -512,7 +512,7 @@ export default function Horarios() {
     return () => unsubscribe();
   }, []);
 
-  // Escutar Firestore doc 'config_escola/cadastros_base'
+  // Escutar doc 'config_escola/cadastros_base'
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'cadastros_base');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -1036,7 +1036,7 @@ export default function Horarios() {
     window.carregarGradeHorarios = carregarGradeHorarios;
   }, [carregarGradeHorarios]);
 
-  // Função Global de Filtragem 100% Offline (Sem novas queries ao Firestore)
+  // Função Global de Filtragem 100% Offline (Sem novas queries ao banco)
   window.filtrarGradeHorarios = function(filtros = {}) {
     const base = (Array.isArray(window.gradeCache) && window.gradeCache.length > 0) ? window.gradeCache : (horarios || []);
     return base.filter(item => {
@@ -2345,7 +2345,7 @@ export default function Horarios() {
     setDraggedAula(null);
   };
 
-  // Restaurar Grade Padrão Completa (Sincronizar Lote no Firestore)
+  // Restaurar Grade Padrão Completa (Sincronizar Lote no MongoDB Atlas)
   const handleRestaurarPadrao = () => {
     if (!podeEditar) {
       notificar('Acesso negado: Apenas a Direção possui autorização para alterar a grade horária.', 'warning');

@@ -22,6 +22,7 @@ import {
   UserCheck,
   X
 } from 'lucide-react';
+import { isDiretorReal, obterUsuarioSimulado } from '../modules/authHelper';
 import {
   AulasPorDiaSemana,
   BIMESTRES_OFICIAIS_2026,
@@ -268,7 +269,15 @@ export default function GuiaAprendizagemEditor() {
     setCarregando(true);
     setErro(null);
     try {
-      const resp = await fetch('/api/documentos/contexto', {
+      const sim = isDiretorReal() ? obterUsuarioSimulado() : null;
+      const params = new URLSearchParams();
+      if (sim) {
+        if (sim.email) params.set('simularEmail', sim.email);
+        if (sim.nome) params.set('simularNome', sim.nome);
+        if (sim.roleNorm) params.set('simularCargo', sim.roleNorm);
+      }
+      const querySuffix = params.toString() ? `?${params.toString()}` : '';
+      const resp = await fetch(`/api/documentos/contexto${querySuffix}`, {
         method: 'GET',
         headers: getAuthHeaders()
       });
@@ -355,6 +364,13 @@ export default function GuiaAprendizagemEditor() {
 
   useEffect(() => {
     carregarContexto();
+    const onSimChanged = () => {
+      carregarContexto();
+    };
+    window.addEventListener('clovis_simulated_user_changed', onSimChanged);
+    return () => {
+      window.removeEventListener('clovis_simulated_user_changed', onSimChanged);
+    };
   }, [carregarContexto]);
 
   // Seleciona combinação Turma + Disciplina da grade do professor (suporta multi-turma da mesma disciplina!)

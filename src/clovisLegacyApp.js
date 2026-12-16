@@ -45,7 +45,7 @@
 
       import { initializeApp, deleteApp, getApps, getApp } from "./lib/appBridge";
       import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "./lib/auth";
-      import { initializeFirestore, memoryLocalCache, doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, getCountFromServer, query, where, limit, orderBy, startAfter, writeBatch, onSnapshot, arrayUnion, getFirestore } from "./lib/database";
+      import { initializeDatabase, memoryLocalCache, doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, getCountFromServer, query, where, limit, orderBy, startAfter, writeBatch, onSnapshot, arrayUnion, getDatabaseClient } from "./lib/database";
       import { matchUsuarioProfessor, isRealProfessorName, isSameProfessor, extrairEMigrarDocentesDoHorario, isRegularTeachingClass } from "./utils";
       import { gerarESalvarDossieAlunoPdf } from "./utils/dossiePdfExport";
       import { gerarRelatorioAnaliseSegmentosPdf } from "./utils/analiseSegmentosPdfExport";
@@ -72,21 +72,21 @@
       
       let db;
       try {
-        db = initializeFirestore(app, {
+        db = initializeDatabase(app, {
           localCache: memoryLocalCache(),
           experimentalAutoDetectLongPolling: true
         });
       } catch (_cacheErr) {
         try {
-          db = getFirestore(app);
+          db = getDatabaseClient(app);
         } catch (_fallbackErr) {
-          db = initializeFirestore(app, {
+          db = initializeDatabase(app, {
             experimentalAutoDetectLongPolling: true
           });
         }
       }
       window.db = db;
-      window.firestoreUtils = {
+      window.dbUtils = {
         doc,
         setDoc,
         getDoc,
@@ -3375,10 +3375,22 @@
         if (realRole === "DIRETOR") {
           if (containerSimulador) containerSimulador.classList.remove("hidden");
           if (mobileSimuladorContainer) mobileSimuladorContainer.classList.remove("hidden");
-          const valSimulador = simuladorCargo ? simuladorCargo.value : "DIRETOR";
-          effectiveRole = window.normalizarUserRole(valSimulador);
-          if (mobileSimuladorCargo && mobileSimuladorCargo.value !== valSimulador) {
-            mobileSimuladorCargo.value = valSimulador;
+
+          const simuladoGlobal = typeof window.obterUsuarioSimulado === "function" ? window.obterUsuarioSimulado() : null;
+          if (simuladoGlobal && simuladoGlobal.roleNorm) {
+            effectiveRole = window.normalizarUserRole(simuladoGlobal.roleNorm);
+            if (simuladorCargo && simuladorCargo.value !== effectiveRole) {
+              simuladorCargo.value = effectiveRole;
+            }
+            if (mobileSimuladorCargo && mobileSimuladorCargo.value !== effectiveRole) {
+              mobileSimuladorCargo.value = effectiveRole;
+            }
+          } else {
+            const valSimulador = simuladorCargo ? simuladorCargo.value : "DIRETOR";
+            effectiveRole = window.normalizarUserRole(valSimulador);
+            if (mobileSimuladorCargo && mobileSimuladorCargo.value !== valSimulador) {
+              mobileSimuladorCargo.value = valSimulador;
+            }
           }
         } else {
           if (containerSimulador) containerSimulador.classList.add("hidden");
@@ -4601,15 +4613,17 @@
 
       if (simuladorCargo) {
         simuladorCargo.addEventListener("change", () => {
+          const novoCargo = simuladorCargo.value || "DIRETOR";
+          if (typeof window.definirUsuarioSimulado === "function") {
+            if (novoCargo === "DIRETOR") {
+              window.definirUsuarioSimulado(null);
+            } else {
+              window.definirUsuarioSimulado({ cargo: novoCargo, roleNorm: novoCargo, isGenericRole: true });
+            }
+            return;
+          }
           window.obterRoleAtual();
           window.atualizarVisibilidadeAbasEPermissoes();
-          const userRoleDisplay = document.getElementById("userRoleDisplay");
-          if (userRoleDisplay) {
-            const labelRole = window.userRole === "PROF_AEE" ? "PROF AEE" : (window.userRole === "PROF_RECOMPOSICAO" ? "PROF RECOMPOSIÇÃO" : window.userRole);
-            userRoleDisplay.textContent = (window.realUserRole === "DIRETOR" && window.userRole !== "DIRETOR")
-              ? `${labelRole} (Simulado)`
-              : labelRole;
-          }
         });
       }
 
@@ -4617,16 +4631,18 @@
       if (mobileSimuladorCargoEl) {
         mobileSimuladorCargoEl.addEventListener("change", () => {
           if (window.realUserRole !== "DIRETOR") return;
-          if (simuladorCargo) simuladorCargo.value = mobileSimuladorCargoEl.value;
+          const novoCargo = mobileSimuladorCargoEl.value || "DIRETOR";
+          if (simuladorCargo) simuladorCargo.value = novoCargo;
+          if (typeof window.definirUsuarioSimulado === "function") {
+            if (novoCargo === "DIRETOR") {
+              window.definirUsuarioSimulado(null);
+            } else {
+              window.definirUsuarioSimulado({ cargo: novoCargo, roleNorm: novoCargo, isGenericRole: true });
+            }
+            return;
+          }
           window.obterRoleAtual();
           window.atualizarVisibilidadeAbasEPermissoes();
-          const userRoleDisplay = document.getElementById("userRoleDisplay");
-          if (userRoleDisplay) {
-            const labelRole = window.userRole === "PROF_AEE" ? "PROF AEE" : (window.userRole === "PROF_RECOMPOSICAO" ? "PROF RECOMPOSIÇÃO" : window.userRole);
-            userRoleDisplay.textContent = (window.realUserRole === "DIRETOR" && window.userRole !== "DIRETOR")
-              ? `${labelRole} (Simulado)`
-              : labelRole;
-          }
         });
       }
 
@@ -8195,7 +8211,7 @@ Yasmin Seline`;
         });
       };
 
-      // 10. Salvar Boletim no Histórico Escolar (Firestore / MongoDB)
+      // 10. Salvar Boletim no Histórico Escolar (MongoDB Atlas)
       window.salvarBoletimNoHistorico = async function() {
         if (!window.ultimoBoletimGeradoCache || !window.ultimoBoletimGeradoCache.resultado) {
           if (typeof window.showToast === "function") {
@@ -14266,7 +14282,7 @@ Yasmin Seline`;
       }
 
       // =========================================================
-      // MÓDULO ADMIN: GESTÃO DE EQUIPE E USUÁRIOS (FIRESTORE & E-MAIL)
+      // MÓDULO ADMIN: GESTÃO DE EQUIPE E USUÁRIOS (MONGODB ATLAS & E-MAIL)
       // =========================================================
       let usuarioEmEdicaoId = null;
       let usuariosCacheMap = {};
@@ -14568,7 +14584,7 @@ Yasmin Seline`;
             const btnExcluirHtml = isDiretor ? `
               <button 
                 type="button"
-                onclick="window.excluirUsuarioFirestore('${u.id}')"
+                onclick="window.excluirUsuarioBanco('${u.id}')"
                 class="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded text-xs transition cursor-pointer shadow-xs inline-flex items-center gap-1"
                 title="Revogar acesso do usuário"
               >
@@ -14861,7 +14877,7 @@ Yasmin Seline`;
       };
 
       // Exclusão com confirmação e Toast de sucesso
-      window.excluirUsuarioFirestore = async function(docId) {
+      window.excluirUsuarioBanco = async function(docId) {
         if (!docId) return;
         if (typeof window.obterRoleAtual === "function") window.obterRoleAtual();
         if (window.realUserRole !== "DIRETOR" || (window.podeExcluir && !window.podeExcluir())) {
@@ -15440,14 +15456,14 @@ Yasmin Seline`;
         try {
           aplicarLogoEscolaGlobal(dataUrl, true);
 
-          // Salvar no Firestore se disponível
+          // Salvar no MongoDB Atlas se disponível
           try {
             await setDoc(doc(db, "configuracoes", "identidade_visual"), {
               logoUrl: dataUrl,
               atualizadoEm: new Date().toISOString()
             }, { merge: true });
           } catch (e) {
-            console.warn("Salvando em Firestore identidade_visual resiliente:", e);
+            console.warn("Salvando em identidade_visual resiliente:", e);
           }
 
           if (typeof window.showToast === "function") {
@@ -15486,7 +15502,7 @@ Yasmin Seline`;
               atualizadoEm: new Date().toISOString()
             }, { merge: true });
           } catch (e) {
-            console.warn("Removendo identidade_visual do Firestore:", e);
+            console.warn("Removendo identidade_visual do banco:", e);
           }
 
           const btnSalvar = document.getElementById("btn-salvar-logo-escola");
@@ -15534,7 +15550,7 @@ Yasmin Seline`;
           aplicarLogoEscolaGlobal(savedLogo, false);
         }
 
-        // Tentar obter do Firestore para sincronização entre dispositivos
+        // Tentar obter do MongoDB Atlas para sincronização entre dispositivos
         try {
           const docSnap = await getDoc(doc(db, "configuracoes", "identidade_visual"));
           if (docSnap && docSnap.exists()) {
@@ -22661,7 +22677,7 @@ Yasmin Seline`;
       let instChartBuscaAtiva = null;
       let instChartOcorrencias = null;
 
-      // Função para atualizar os gráficos e cards do Dashboard BI em memória (ZERO LEITURAS FIRESTORE)
+      // Função para atualizar os gráficos e cards do Dashboard BI em memória (ZERO LEITURAS AO BANCO)
       function atualizarDashboardGraficos() {
         try {
           const elDash = document.getElementById("content-dashboard");
@@ -23880,7 +23896,7 @@ Yasmin Seline`;
       };
 
       // =========================================================
-      // MÓDULO ALTERAR SENHA (FIREBASE AUTH REAL + REAUTENTICAÇÃO)
+      // MÓDULO ALTERAR SENHA (MONGODB ATLAS + REAUTENTICAÇÃO)
       // =========================================================
       window.processarAlteracaoSenha = async function(event) {
         if (event) event.preventDefault();
@@ -26836,12 +26852,14 @@ Yasmin Seline`;
           professores: "Gestão & Acompanhamento de Professores",
           "conselho-especial": "Especial · Conselho de Bimestre (Acesso Restrito)",
           "gerador-horario-direcao": "Especial · Gerador de Horários (Exclusivo Direção)",
-          aee: "Módulo AEE · Educação Especial (PAEE)"
+          aee: "Módulo AEE · Educação Especial (PAEE)",
+          documentos: "Documentos Pedagógicos · Guia de Aprendizagem & PEI"
         };
         const mobileShortTitles = {
           inicio: "Página Inicial",
           mural: "Mural de Recados",
-          aee: "Módulo AEE",
+          documentos: "Documentos",
+          aee: "Atendimento AEE",
           alunos: abrirComFiltroBuscaAtiva ? "Busca Ativa" : "Alunos & Busca Ativa",
           registros: "Registros & Ocorrências",
           horarios: "Horários PEI",
@@ -28766,7 +28784,7 @@ Yasmin Seline`;
               throw new Error("Biblioteca SheetJS (XLSX) não foi encontrada.");
             }
 
-            // Mapeamento em memória por RA limpo a partir de window.allStudentsData (ZERO LEITURAS FIRESTORE)
+            // Mapeamento em memória por RA limpo a partir de window.allStudentsData (ZERO LEITURAS AO BANCO)
             const studentsSource = Array.isArray(window.allStudentsData) ? window.allStudentsData : [];
             const studentsMapByRA = new Map();
             studentsSource.forEach(s => {
@@ -29593,7 +29611,7 @@ Yasmin Seline`;
                   const pCount = document.getElementById("fechamento-progress-count");
 
                   try {
-                    const saveResult = await manager.salvarFechamentoNoFirestore(prontosParaGravar, meta, (pct, salvos, total) => {
+                    const saveResult = await manager.salvarFechamentoNoBanco(prontosParaGravar, meta, (pct, salvos, total) => {
                       if (pBar) pBar.style.width = `${pct}%`;
                       if (pText) pText.textContent = `${pct}%`;
                       if (pCount && salvos !== undefined && total !== undefined) {
@@ -29909,7 +29927,7 @@ Yasmin Seline`;
           return;
         }
 
-        const campoFirestore = tipo.toLowerCase() === "clube" ? "clube" : "eletivas";
+        const campoAtualizar = tipo.toLowerCase() === "clube" ? "clube" : "eletivas";
         const btnSalvar = document.getElementById("btn-gravar-atribuicao-massa");
 
         try {
@@ -29925,7 +29943,7 @@ Yasmin Seline`;
             const batch = writeBatch(db);
             chunk.forEach(ra => {
               const alunoDocRef = doc(db, "alunos", ra);
-              batch.update(alunoDocRef, { [campoFirestore]: valor });
+              batch.update(alunoDocRef, { [campoAtualizar]: valor });
             });
             await batch.commit();
           }
@@ -29935,7 +29953,7 @@ Yasmin Seline`;
           if (Array.isArray(window.allStudentsData)) {
             window.allStudentsData.forEach(aluno => {
               if (aluno && rasSet.has(aluno.ra)) {
-                aluno[campoFirestore] = valor;
+                aluno[campoAtualizar] = valor;
               }
             });
           }

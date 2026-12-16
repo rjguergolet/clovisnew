@@ -1,8 +1,8 @@
 /**
- * SmartCache - Gerenciador Inteligente de Cache para Proteção de Quotas do Firestore
+ * SmartCache - Gerenciador Inteligente de Cache Local e Memória
  * EE Clóvis de Lucca - Sistema de Gestão Escolar PEI
  * 
- * Reduz em mais de 90% as leituras redundantes do Firebase mantendo
+ * Reduz em mais de 90% as leituras redundantes ao MongoDB Atlas mantendo
  * dados em memória RAM e localStorage com TTL inteligente e invalidação automática sob mutações.
  */
 

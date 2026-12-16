@@ -219,7 +219,7 @@ export default function SubstituicaoPEI() {
   const [termoBusca, setTermoBusca] = useState('');
   const [tipoOrdenacao, setTipoOrdenacao] = useState('dia-aula'); // 'dia-aula' | 'docente'
 
-  // Escutar Firestore doc 'config_escola/periodos_aula'
+  // Escutar doc 'config_escola/periodos_aula'
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'periodos_aula');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -237,7 +237,7 @@ export default function SubstituicaoPEI() {
     return () => unsubscribe();
   }, []);
 
-  // Escutar Firestore doc 'config_escola/cadastros_base'
+  // Escutar doc 'config_escola/cadastros_base'
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'cadastros_base');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -255,7 +255,7 @@ export default function SubstituicaoPEI() {
     return () => unsubscribe();
   }, []);
 
-  // Escutar Firestore doc 'config_escola/indisponibilidade_professores'
+  // Escutar doc 'config_escola/indisponibilidade_professores'
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'indisponibilidade_professores');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -475,7 +475,7 @@ export default function SubstituicaoPEI() {
         localStorage.removeItem('clovis_substituicoes_cache');
       }
     } catch (err) {
-      console.warn('Erro ao conectar Firestore substituicoes_diarias, utilizando dados locais:', err);
+      console.warn('Erro ao conectar substituicoes_diarias no banco, utilizando dados locais:', err);
       setErro('Modo offline/cache local ativado.');
       const cache = localStorage.getItem('clovis_substituicoes_cache');
       if (cache) {
@@ -519,7 +519,7 @@ export default function SubstituicaoPEI() {
     const diaSemana = mapDays[dateObj.getDay()] || 'segunda';
     const diaAlvo = normalizarDia(diaSemana);
 
-    // Cruzar grade fixa com substituições em memória sem queries ao Firestore
+    // Cruzar grade fixa com substituições em memória sem queries ao banco
     const gradeMesclada = gradeFixa
       .filter(h => normalizarDia(h.dia) === diaAlvo)
       .map(aulaFixa => {
@@ -652,7 +652,7 @@ export default function SubstituicaoPEI() {
     }
   }, [substituicoes, filtroData]);
 
-  // State do Cadastro de Professores e Áreas do Conhecimento (Sincronizado via Firestore & Cache Local)
+  // State do Cadastro de Professores e Áreas do Conhecimento (Sincronizado via MongoDB Atlas & Cache Local)
   const [cadastroProfessores, setCadastroProfessores] = useState(() => {
     const cached = localStorage.getItem('clovis_cadastro_professores');
     if (cached) {
@@ -670,7 +670,7 @@ export default function SubstituicaoPEI() {
     saldoAulas: 0
   });
 
-  // Escutar Firestore doc 'config_escola/cadastro_professores'
+  // Escutar doc 'config_escola/cadastro_professores'
   useEffect(() => {
     const docRef = doc(db, 'config_escola', 'cadastro_professores');
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
@@ -686,7 +686,7 @@ export default function SubstituicaoPEI() {
         localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea));
       }
     }, (err) => {
-      console.warn('Erro ao carregar cadastro_professores do Firestore:', err);
+      console.warn('Erro ao carregar cadastro_professores do banco:', err);
     });
     return () => unsubscribe();
   }, []);
@@ -750,7 +750,7 @@ export default function SubstituicaoPEI() {
         atualizadoEm: new Date().toISOString()
       }, { merge: true });
     } catch (err) {
-      console.error('Erro ao salvar cadastro_professores no Firestore:', err);
+      console.error('Erro ao salvar cadastro_professores no banco:', err);
     }
   };
 
@@ -1533,7 +1533,7 @@ export default function SubstituicaoPEI() {
       setSubAba('painel');
       setIsModalOpen(false);
     } catch (err) {
-      console.error('Erro ao salvar em lote no Firestore:', err);
+      console.error('Erro ao salvar em lote no banco:', err);
       const fallbackDocs = itensParaSalvar.map((item, idx) => ({
         id: `local-sub-${Date.now()}-${idx}`,
         ...item
@@ -1625,7 +1625,7 @@ export default function SubstituicaoPEI() {
 
       showFeedback(`Substituição da ${rotuloAula} (${aula.turma}) salva com sucesso!`, 'success');
     } catch (err) {
-      console.error('Erro ao salvar no Firestore:', err);
+      console.error('Erro ao salvar no banco:', err);
       const localItem = { id: `local-sub-${Date.now()}`, ...payload };
       const novas = [...substituicoes, localItem];
       setSubstituicoes(novas);
@@ -2084,7 +2084,7 @@ export default function SubstituicaoPEI() {
         window.renderizarGradeDiaria();
       }
 
-      // 3. Limpar substituições do Firestore
+      // 3. Limpar substituições do MongoDB Atlas
       for (const colName of ['substituicoes_diarias', 'substituicoes_pei']) {
         try {
           const snap = await getDocs(collection(db, colName));
@@ -2096,7 +2096,7 @@ export default function SubstituicaoPEI() {
             await Promise.all(batchArr);
           }
         } catch (fErr) {
-          console.warn(`Aviso ao zerar Firestore ${colName}:`, fErr);
+          console.warn(`Aviso ao zerar coleção ${colName}:`, fErr);
         }
       }
 

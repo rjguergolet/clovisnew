@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { db, collection, getDocs, setDoc, doc, onSnapshot } from '../lib/database';
-import { notifyCollectionChanged } from '../lib/mongoFirestoreBridge';
+import { notifyCollectionChanged } from '../lib/mongoDatabaseBridge';
 import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
 import { isAlunoAtivo } from '../utils';
 import { checkDayStatus, DayStatusResult } from './agendaConstants';

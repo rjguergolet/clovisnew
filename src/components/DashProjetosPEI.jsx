@@ -3,7 +3,7 @@ import { collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
 
 /**
  * Componente Módulo Analítico: Dash Projetos PEI
- * 100% Otimizado para Zero Reads no Firestore
+ * 100% Otimizado para Zero Reads extras no MongoDB Atlas
  * Mapeamento e gestão de lotação dos 5 eixos do Protagonismo Juvenil (PEI):
  * 1) Tutoria
  * 2) Clubes Juvenis
@@ -435,7 +435,7 @@ export default function DashProjetosPEI() {
           return copy;
         });
       } catch (e) {
-        console.error("Erro ao salvar capacidade no Firestore:", e);
+        console.error("Erro ao salvar capacidade no banco:", e);
       }
     }, 600);
   };
@@ -743,7 +743,7 @@ export default function DashProjetosPEI() {
 
       setIsModalProjetoOpen(false);
     } catch (err) {
-      console.error('Erro ao salvar projeto no Firestore:', err);
+      console.error('Erro ao salvar projeto no banco:', err);
       // Fallback Otimista Local
       const localId = projetoEdicao?.id || `local-proj-${Date.now()}`;
       const localItem = { id: localId, ...payload };

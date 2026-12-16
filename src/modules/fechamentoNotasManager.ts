@@ -1026,9 +1026,9 @@ export function vincularAlunosComBase(
 }
 
 // ----------------------------------------------------
-// Gravação Otimizada no Firestore (Batches Paralelos Ultrarrápidos)
+// Gravação Otimizada no MongoDB Atlas (Batches Paralelos Ultrarrápidos)
 // ----------------------------------------------------
-export async function salvarFechamentoNoFirestore(
+export async function salvarFechamentoNoBanco(
   vinculos: VinculoAlunoResult[],
   metadata: MetadataFechamento,
   onProgress?: (porcentagem: number, salvos?: number, total?: number) => void
@@ -1149,12 +1149,12 @@ export async function salvarFechamentoNoFirestore(
     (window as any).__salvandoEmLote = true;
   }
 
-  // Obter instâncias e utilitários consistentes do Firestore
+  // Obter instâncias e utilitários consistentes do banco de dados
   const activeDb = db;
   const activeDoc = doc;
   const activeWriteBatch = writeBatch;
 
-  // Dividir em lotes otimizados (150 itens por lote para máxima velocidade no Firestore)
+  // Dividir em lotes otimizados (150 itens por lote para máxima velocidade no MongoDB Atlas)
   const BATCH_SIZE = 150;
   const chunks: VinculoAlunoResult[][] = [];
   for (let i = 0; i < itensParaSalvar.length; i += BATCH_SIZE) {
@@ -1757,7 +1757,7 @@ if (typeof window !== 'undefined') {
     parseFechamentoPDF,
     parseFechamentoTexto,
     vincularAlunosComBase,
-    salvarFechamentoNoFirestore,
+    salvarFechamentoNoBanco,
     renderizarBoletimAlunoHtml
   };
 }

@@ -300,7 +300,7 @@ export default function Professores({ userRole }) {
     setProfessores(localList);
   }, []);
 
-  // 2. Ouvinte de Anotações de Professores do Firestore com Fallback Resiliente
+  // 2. Ouvinte de Anotações de Professores do MongoDB Atlas com Fallback Resiliente
   useEffect(() => {
     if (!isAuthorized) {
       setLoading(false);

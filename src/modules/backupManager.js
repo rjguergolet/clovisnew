@@ -41,8 +41,8 @@ export const COLECOES_SISTEMA = [
   'aee_relatorio_bimestral',
   'aee_estudo_caso',
   'aee_pei',
+  'guias_aprendizagem',
   'atas_escolares',
-  'atas_reunioes_direcao',
   'auditoria_frequencia',
   'boletins_frequencia',
   'notificacoes_tutor',
@@ -51,7 +51,7 @@ export const COLECOES_SISTEMA = [
 ];
 
 /**
- * Função utilitária para converter Timestamps e objetos do Firestore em valores serializáveis JSON
+ * Função utilitária para converter Timestamps e objetos de data do banco em valores serializáveis JSON
  */
 function normalizarDadosParaJSON(val) {
   if (val === null || val === undefined) return val;
@@ -86,7 +86,7 @@ function normalizarDadosParaJSON(val) {
 }
 
 /**
- * Remove recursivamente campos com valores undefined para evitar erros no Firestore writeBatch
+ * Remove recursivamente campos com valores undefined para gravação segura em lote no MongoDB Atlas
  */
 function limparValoresUndefined(obj) {
   if (obj === null || obj === undefined) return null;
@@ -132,9 +132,7 @@ const LOCAL_STORAGE_SENSITIVE_OR_CACHE_KEYS = new Set([
 
 const LOCAL_STORAGE_EXCLUDED_PREFIXES = [
   'smartCache_',
-  'clovis_cache_',
-  'firebase:',
-  'firestore_'
+  'clovis_cache_'
 ];
 
 function isSafeLocalStorageConfigKey(key) {
@@ -187,14 +185,14 @@ export function capturarConfiguracaoCompletaSistema() {
       toleranciaEntradaMinutos: 15
     },
     regras_acesso_rbac: (typeof window !== 'undefined' && window.PERMISSOES_ABAS) || {
-      DIRETOR: ['inicio', 'mural', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'auditoria'],
-      SENIOR_GOE: ['inicio', 'mural', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'auditoria'],
-      VICE_DIRETOR: ['inicio', 'mural', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'auditoria'],
-      CGPG: ['inicio', 'mural', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas'],
-      PAAC: ['inicio', 'mural', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas'],
-      PROFESSOR: ['inicio', 'mural', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
-      PROF_AEE: ['inicio', 'mural', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
-      PROF_RECOMPOSICAO: ['inicio', 'mural', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
+      DIRETOR: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'conselho-especial', 'gerador-horario-direcao', 'auditoria'],
+      SENIOR_GOE: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'auditoria'],
+      VICE_DIRETOR: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'conselho-especial', 'gerador-horario-direcao', 'auditoria'],
+      CGPG: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'conselho-especial'],
+      PAAC: ['inicio', 'mural', 'documentos', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas'],
+      PROFESSOR: ['inicio', 'mural', 'documentos', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
+      PROF_AEE: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
+      PROF_RECOMPOSICAO: ['inicio', 'mural', 'documentos', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
       SECRETARIA: ['inicio', 'mural', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-docente', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'busca-ativa', 'agenda', 'admin', 'horarios', 'substituicao-pei']
     },
     configuracoes_locais_chaves: Object.keys(locais),
@@ -245,7 +243,7 @@ export function obterOpcoesConfiguracaoBackupUI() {
 }
 
 /**
- * Obtém os documentos de uma coleção consultando o Firestore com fallback e mesclagem
+ * Obtém os documentos de uma coleção consultando o MongoDB Atlas com fallback e mesclagem
  * inteligente com caches em memória e localStorage para garantir 0% de perda de dados.
  */
 export async function obterDocumentosColecao(colName) {
@@ -1391,7 +1389,6 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress, opcoesRe
     // Recarregamento limpo de todos os módulos ativos na interface
     if (typeof window !== 'undefined') {
       const recarregadores = [
-        window.carregarAlunosDoFirestore,
         window.carregarDadosReais,
         window.carregarMuralRecados,
         window.carregarListaUsuarios,

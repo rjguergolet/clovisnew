@@ -1632,6 +1632,56 @@ async function startServer() {
     return val;
   };
 
+  const CANONICAL_BACKUP_COLLECTIONS = [
+    'alunos',
+    'ocorrencias',
+    'clovis_horarios_cache',
+    'clovis_periodos_aula',
+    'clovis_cadastro_professores',
+    'substituicoes_diarias',
+    'substituicoes_pei',
+    'mural_recados_memoria',
+    'usuarios',
+    'rotina_pdca',
+    'tarefas_equipe',
+    'projetos_pei',
+    'agenda_eventos',
+    'busca_ativa',
+    'config_escola',
+    'configuracoes',
+    'configuracoes_locais',
+    'modelos',
+    'audit_logs',
+    'logs_auditoria',
+    'professores_anotacoes',
+    'turmas',
+    'grades',
+    'fechamento_notas',
+    'avisos',
+    'historico_atrasos',
+    'conselhos_bimestre',
+    'aee_paee',
+    'aee_acolhimento',
+    'aee_relatorio_bimestral',
+    'aee_estudo_caso',
+    'aee_pei',
+    'guias_aprendizagem',
+    'atas_escolares',
+    'auditoria_frequencia',
+    'boletins_frequencia',
+    'notificacoes_tutor',
+    'frequencia_diaria',
+    'sistema_meta'
+  ];
+
+  const ORPHAN_EMPTY_CACHE_COLLECTIONS = new Set([
+    'atas_reunioes_direcao',
+    'usuarioLogado',
+    'professores_anotacoes_cache',
+    'clovis_capacidades_pei_cache',
+    'colecoes'
+  ]);
+
   app.get('/api/admin/backup-completo', async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
@@ -1647,10 +1697,18 @@ async function startServer() {
       const isDiretor = realUser.realRole === 'DIRETOR';
       const db = await getDatabase();
       const rawCollections = await db.listCollections().toArray();
-      const collectionNames = rawCollections
-        .map((c) => String(c.name || '').trim())
-        .filter((name) => Boolean(name) && !name.startsWith('system.'))
-        .sort((a, b) => a.localeCompare(b));
+      const dbCollectionSet = new Set(
+        rawCollections
+          .map((c) => String(c.name || '').trim())
+          .filter((name) => Boolean(name) && !name.startsWith('system.'))
+      );
+
+      // Mescla todas as coleções reais no MongoDB Atlas + coleções canônicas do sistema (incluindo Documentos/Guias e AEE completo)
+      const mergedNames = new Set<string>(dbCollectionSet);
+      for (const c of CANONICAL_BACKUP_COLLECTIONS) {
+        mergedNames.add(c);
+      }
+      const collectionNames = Array.from(mergedNames).sort((a, b) => a.localeCompare(b));
 
       const colecoes: Record<string, any[]> = {};
       const resumoColecoes: Record<string, number> = {};
@@ -1669,7 +1727,7 @@ async function startServer() {
             colName === 'aee_relatorio_bimestral' ||
             colName === 'aee_estudo_caso' ||
             colName === 'aee_pei') &&
-          !['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(realUser.realRole)
+          !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(realUser.realRole)
         ) {
           colecoesOmitidasPorPermissao.push(colName);
           continue;
@@ -1679,7 +1737,14 @@ async function startServer() {
           continue;
         }
 
-        const rawDocs = await db.collection(colName).find({}, { batchSize: 5000 }).toArray();
+        const existsInDb = dbCollectionSet.has(colName);
+        const rawDocs = existsInDb ? await db.collection(colName).find({}, { batchSize: 5000 }).toArray() : [];
+
+        // Ignora coleções legadas/órfãs quando estão realmente vazias
+        if (ORPHAN_EMPTY_CACHE_COLLECTIONS.has(colName) && rawDocs.length === 0) {
+          continue;
+        }
+
         let formattedDocs = rawDocs
           .map((doc) => formatDocForLosslessBackup(doc, colName, isDiretor))
           .filter(Boolean) as Record<string, any>[];
@@ -1704,14 +1769,24 @@ async function startServer() {
         sucesso: true,
         metadados: {
           dbName: db.databaseName || 'escola_clovis',
-          formatoBackup: 'LOSSLESS_V22',
+          formatoBackup: 'LOSSLESS_V23',
           geradoEm: new Date().toISOString(),
           geradoPor: realUser.nome || realUser.email,
           cargo: realUser.realRole,
           restauravel100Porcento: isDiretor && colecoesOmitidasPorPermissao.length === 0,
           usuariosIncluiCredenciais: isDiretor,
+          modulosCobertos: [
+            'Alunos, Dossiê, Notas e Busca Ativa',
+            'Ocorrências, Atrasos e Presença Diária',
+            'Mural de Recados, Agenda 2026 e Bimestres Oficiais',
+            'Horários PEI, Docentes e Substituições',
+            'Documentos (Guias de Aprendizagem e PEI)',
+            'AEE (Estudo de Caso, PAEE, Acolhimento, Relatório Bimestral e PEI)',
+            'Conselhos de Bimestre, Atas Escolares, PDCA e Auditoria',
+            'Configurações Institucionais, Usuários e Permissões'
+          ],
           totalColecoes: Object.keys(colecoes).length,
-          totalColecoesNoBanco: collectionNames.length,
+          totalColecoesNoBanco: dbCollectionSet.size,
           totalDocumentos,
           colecoesOmitidasPorPermissao,
           colecoesVazias,
@@ -1839,7 +1914,8 @@ async function startServer() {
             realCol === 'aee_acolhimento' ||
             realCol === 'aee_relatorio_bimestral' ||
             realCol === 'aee_estudo_caso' ||
-            realCol === 'aee_pei') &&
+            realCol === 'aee_pei' ||
+            realCol === 'guias_aprendizagem') &&
           item.chaveDocumento
         ) {
           return { field: 'chaveDocumento', value: String(item.chaveDocumento).trim() };
@@ -2022,6 +2098,424 @@ async function startServer() {
     } catch (err: any) {
       console.error('[API Admin Finalizar Restauração] Erro:', err);
       res.status(500).json({ error: 'Erro ao finalizar sincronização pós-restauração.' });
+    }
+  });
+
+  // ==========================================
+  // SAÚDE & LIMPEZA SEGURA DO MONGODB ATLAS (ZERO PERDA DE DADOS RELEVANTES)
+  // ==========================================
+  const PROTECTED_CORE_COLLECTIONS = new Set([
+    'alunos',
+    'ocorrencias',
+    'clovis_horarios_cache',
+    'clovis_periodos_aula',
+    'clovis_cadastro_professores',
+    'substituicoes_diarias',
+    'substituicoes_pei',
+    'usuarios',
+    'rotina_pdca',
+    'tarefas_equipe',
+    'projetos_pei',
+    'agenda_eventos',
+    'busca_ativa',
+    'config_escola',
+    'configuracoes',
+    'professores_anotacoes',
+    'conselhos_bimestre',
+    'aee_paee',
+    'aee_acolhimento',
+    'aee_relatorio_bimestral',
+    'aee_estudo_caso',
+    'aee_pei',
+    'guias_aprendizagem',
+    'atas_escolares',
+    'fechamento_notas',
+    'frequencia_diaria',
+    'boletins_frequencia',
+    'auditoria_frequencia',
+    'sistema_meta'
+  ]);
+
+  const SAFE_CLEANUP_ACTION_IDS = new Set([
+    'colecoes_orfas_vazias',
+    'backup_temporario_horario',
+    'logs_auditoria_legado',
+    'audit_logs_antigos',
+    'notificacoes_tutor_lidas',
+    'mural_arquivados_antigos'
+  ]);
+
+  async function diagnosticarSaudeBanco(diasRetencaoInput: number) {
+    const diasRetencao = Math.min(365, Math.max(30, Math.round(Number(diasRetencaoInput) || 60)));
+    const db = await getDatabase();
+    const dbStats = await db.stats({ scale: 1024 });
+    const colsRaw = await db.listCollections().toArray();
+    const colNames = colsRaw
+      .map((c) => String(c.name || '').trim())
+      .filter((n) => Boolean(n) && !n.startsWith('system.'))
+      .sort((a, b) => a.localeCompare(b));
+
+    const colecoesDetalhes: Array<{
+      nome: string;
+      documentos: number;
+      dataKB: number;
+      storageKB: number;
+      indexKB: number;
+      protegida: boolean;
+    }> = [];
+
+    for (const nome of colNames) {
+      try {
+        const st: any = await db.command({ collStats: nome, scale: 1024 });
+        const count = Number(st?.count ?? 0);
+        colecoesDetalhes.push({
+          nome,
+          documentos: count,
+          dataKB: Math.round(Number(st?.size || 0)),
+          storageKB: Math.round(Number(st?.storageSize || 0)),
+          indexKB: Math.round(Number(st?.totalIndexSize || 0)),
+          protegida: PROTECTED_CORE_COLLECTIONS.has(nome)
+        });
+      } catch {
+        const count = await db.collection(nome).countDocuments();
+        colecoesDetalhes.push({
+          nome,
+          documentos: count,
+          dataKB: 0,
+          storageKB: 0,
+          indexKB: 0,
+          protegida: PROTECTED_CORE_COLLECTIONS.has(nome)
+        });
+      }
+    }
+
+    colecoesDetalhes.sort((a, b) => b.storageKB + b.indexKB - (a.storageKB + a.indexKB));
+
+    const cutoffDate = new Date(Date.now() - diasRetencao * 24 * 60 * 60 * 1000);
+    const cutoffIso = cutoffDate.toISOString();
+
+    // 1. Coleções órfãs realmente vazias (0 documentos)
+    const colecoesOrfasVazias = colecoesDetalhes.filter(
+      (c) => ORPHAN_EMPTY_CACHE_COLLECTIONS.has(c.nome) && c.documentos === 0
+    );
+    const orfasStorageKB = colecoesOrfasVazias.reduce((acc, c) => acc + c.storageKB + c.indexKB, 0);
+
+    // 2. Snapshot temporário pré-migração de horário (config_escola/backup_antes_integracao_horario)
+    let backupHorarioDoc: any = null;
+    if (colNames.includes('config_escola')) {
+      backupHorarioDoc = await db.collection('config_escola').findOne({ _id: 'backup_antes_integracao_horario' as any });
+    }
+    const backupHorarioKB = backupHorarioDoc
+      ? Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(backupHorarioDoc), 'utf8') / 1024))
+      : 0;
+
+    // 3. Coleção legada logs_auditoria (substituída por audit_logs)
+    const logsLegadoCount = colNames.includes('logs_auditoria')
+      ? await db.collection('logs_auditoria').countDocuments()
+      : 0;
+    const logsLegadoStat = colecoesDetalhes.find((c) => c.nome === 'logs_auditoria');
+    const logsLegadoKB = logsLegadoStat ? Math.max(1, logsLegadoStat.dataKB) : 0;
+
+    // 4. Trilha antiga em audit_logs (> diasRetencao)
+    const auditLogsAntigosCount = colNames.includes('audit_logs')
+      ? await db.collection('audit_logs').countDocuments({
+          $or: [{ data: { $lt: cutoffIso } }, { timestamp: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+        })
+      : 0;
+    const auditStat = colecoesDetalhes.find((c) => c.nome === 'audit_logs');
+    const auditAvgKB =
+      auditStat && auditStat.documentos > 0 ? Math.max(0.5, auditStat.dataKB / auditStat.documentos) : 0.8;
+
+    // 5. Notificações de tutor já lidas/resolvidas mais antigas que diasRetencao
+    const notifLidasAntigasCount = colNames.includes('notificacoes_tutor')
+      ? await db.collection('notificacoes_tutor').countDocuments({
+          $and: [
+            { $or: [{ lida: true }, { ciente: true }, { resolvida: true }] },
+            { $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }] }
+          ]
+        })
+      : 0;
+
+    // 6. Comunicados arquivados do mural com mais de diasRetencao
+    const muralArquivadosAntigosCount = colNames.includes('mural_recados_memoria')
+      ? await db.collection('mural_recados_memoria').countDocuments({
+          arquivado: true,
+          $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+        })
+      : 0;
+
+    const acoesDisponiveis = [
+      {
+        id: 'colecoes_orfas_vazias',
+        titulo: 'Remover coleções vazias obsoletas de cache',
+        descricao:
+          colecoesOrfasVazias.length > 0
+            ? `Remove ${colecoesOrfasVazias.length} coleção(ões) sem nenhum documento (${colecoesOrfasVazias.map((c) => c.nome).join(', ')}). Libera blocos alocados em disco.`
+            : 'Nenhuma coleção órfã vazia encontrada no momento.',
+        itensAfetados: colecoesOrfasVazias.length,
+        economiaEstimadaKB: orfasStorageKB,
+        risco: 'NENHUM' as const,
+        recomendado: true
+      },
+      {
+        id: 'backup_temporario_horario',
+        titulo: 'Limpar rascunho antigo de pré-integração de horário',
+        descricao:
+          'Remove apenas o snapshot temporário "backup_antes_integracao_horario" em config_escola. Não afeta o horário vigente nem o Calendário 2026.',
+        itensAfetados: backupHorarioDoc ? 1 : 0,
+        economiaEstimadaKB: backupHorarioKB,
+        risco: 'NENHUM' as const,
+        recomendado: true
+      },
+      {
+        id: 'logs_auditoria_legado',
+        titulo: 'Limpar coleção legada "logs_auditoria"',
+        descricao:
+          'Remove registros antigos do formato legado (o sistema já grava trilha oficial unificada em "audit_logs").',
+        itensAfetados: logsLegadoCount,
+        economiaEstimadaKB: logsLegadoCount > 0 ? logsLegadoKB : 0,
+        risco: 'BAIXO' as const,
+        recomendado: true
+      },
+      {
+        id: 'audit_logs_antigos',
+        titulo: `Purgar logs de auditoria com mais de ${diasRetencao} dias`,
+        descricao: `Mantém integralmente os últimos ${diasRetencao} dias em "audit_logs" e remove apenas eventos antigos de sistema.`,
+        itensAfetados: auditLogsAntigosCount,
+        economiaEstimadaKB: Math.round(auditLogsAntigosCount * auditAvgKB),
+        risco: 'BAIXO' as const,
+        recomendado: true
+      },
+      {
+        id: 'notificacoes_tutor_lidas',
+        titulo: `Limpar alertas de tutoria já lidos (> ${diasRetencao} dias)`,
+        descricao: `Remove apenas notificações já marcadas como lidas/resolvidas há mais de ${diasRetencao} dias. Alertas pendentes permanecem intactos.`,
+        itensAfetados: notifLidasAntigasCount,
+        economiaEstimadaKB: Math.round(notifLidasAntigasCount * 0.8),
+        risco: 'NENHUM' as const,
+        recomendado: true
+      },
+      {
+        id: 'mural_arquivados_antigos',
+        titulo: `Excluir comunicados arquivados do Mural (> ${diasRetencao} dias)`,
+        descricao: `Remove apenas recados já arquivados há mais de ${diasRetencao} dias. Comunicados ativos e fixados não são tocados.`,
+        itensAfetados: muralArquivadosAntigosCount,
+        economiaEstimadaKB: Math.round(muralArquivadosAntigosCount * 12),
+        risco: 'BAIXO' as const,
+        recomendado: false
+      }
+    ];
+
+    const dataSizeMB = Number((Number(dbStats?.dataSize || 0) / 1024).toFixed(2));
+    const storageSizeMB = Number((Number(dbStats?.storageSize || 0) / 1024).toFixed(2));
+    const indexSizeMB = Number((Number(dbStats?.indexSize || 0) / 1024).toFixed(2));
+    const totalDiskMB = Number((storageSizeMB + indexSizeMB).toFixed(2));
+    const quotaMB = 512;
+
+    return {
+      dbName: db.databaseName || 'escola_clovis',
+      diasRetencao,
+      resumo: {
+        totalColecoes: colNames.length,
+        totalDocumentos: Number(dbStats?.objects || 0),
+        dataSizeMB,
+        storageSizeMB,
+        indexSizeMB,
+        totalDiskMB,
+        quotaMB,
+        percentualUsoQuota: Number(((totalDiskMB / quotaMB) * 100).toFixed(1))
+      },
+      acoesDisponiveis,
+      colecoesDetalhes,
+      dadosProtegidos: [
+        'Estudantes, Notas, Frequência e Dossiês',
+        'Ocorrências, Atrasos e Busca Ativa',
+        'Módulo AEE (Estudo de Caso, PAEE, Acolhimento, Relatório e PEI)',
+        'Documentos (Guias de Aprendizagem e Calendário 2026)',
+        'Conselhos de Bimestre, Atas, PDCA, Horários e Usuários'
+      ]
+    };
+  }
+
+  app.get('/api/admin/db-health', async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para diagnosticar o banco de dados.' });
+      }
+      if (!['DIRETOR', 'SENIOR_GOE'].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: 'Acesso negado: apenas Direção ou Sênior/GOE podem consultar a saúde do banco.'
+        });
+      }
+
+      const diasRetencao = Number(req.query?.diasRetencao || 60);
+      const diagnostico = await diagnosticarSaudeBanco(diasRetencao);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(diagnostico);
+    } catch (err: any) {
+      console.error('[API Admin DB Health] Erro:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao diagnosticar o espaço do MongoDB Atlas.' });
+    }
+  });
+
+  app.post('/api/admin/db-cleanup', async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+
+      const acoesRaw = Array.isArray(req.body?.acoes) ? req.body.acoes : [];
+      const acoes = Array.from(
+        new Set(
+          acoesRaw
+            .map((a: any) => String(a || '').trim())
+            .filter((a: string) => SAFE_CLEANUP_ACTION_IDS.has(a))
+        )
+      ) as string[];
+
+      if (acoes.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos uma ação segura de limpeza válida.' });
+      }
+
+      const diasRetencao = Math.min(365, Math.max(30, Math.round(Number(req.body?.diasRetencao || 60))));
+      const cutoffIso = new Date(Date.now() - diasRetencao * 24 * 60 * 60 * 1000).toISOString();
+
+      const db = await getDatabase();
+      const colsRaw = await db.listCollections().toArray();
+      const existingCols = new Set(colsRaw.map((c) => String(c.name || '').trim()));
+
+      const resultados: Array<{ acao: string; removidos: number; detalhe: string }> = [];
+      let totalRemovidos = 0;
+
+      for (const acao of acoes) {
+        if (acao === 'colecoes_orfas_vazias') {
+          let removidasCols = 0;
+          const nomesRemovidos: string[] = [];
+          for (const orfa of Array.from(ORPHAN_EMPTY_CACHE_COLLECTIONS)) {
+            if (!existingCols.has(orfa)) continue;
+            const qtd = await db.collection(orfa).countDocuments();
+            if (qtd === 0) {
+              await db.collection(orfa).drop();
+              removidasCols++;
+              nomesRemovidos.push(orfa);
+            }
+          }
+          totalRemovidos += removidasCols;
+          resultados.push({
+            acao,
+            removidos: removidasCols,
+            detalhe:
+              removidasCols > 0
+                ? `Coleções vazias removidas: ${nomesRemovidos.join(', ')}.`
+                : 'Nenhuma coleção vazia elegível encontrada.'
+          });
+        } else if (acao === 'backup_temporario_horario') {
+          let delCount = 0;
+          if (existingCols.has('config_escola')) {
+            const r = await db.collection('config_escola').deleteOne({ _id: 'backup_antes_integracao_horario' as any });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache('config_escola');
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe:
+              delCount > 0
+                ? 'Snapshot temporário pré-integração removido de config_escola.'
+                : 'Nenhum snapshot temporário encontrado.'
+          });
+        } else if (acao === 'logs_auditoria_legado') {
+          let delCount = 0;
+          if (existingCols.has('logs_auditoria')) {
+            delCount = await db.collection('logs_auditoria').countDocuments();
+            await db.collection('logs_auditoria').drop();
+            invalidateCollectionCache('logs_auditoria');
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe:
+              delCount > 0
+                ? `Coleção legada logs_auditoria removida (${delCount} registro(s)).`
+                : 'Coleção legada já estava limpa.'
+          });
+        } else if (acao === 'audit_logs_antigos') {
+          let delCount = 0;
+          if (existingCols.has('audit_logs')) {
+            const r = await db.collection('audit_logs').deleteMany({
+              $or: [{ data: { $lt: cutoffIso } }, { timestamp: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+            });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache('audit_logs');
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: `${delCount} log(s) com mais de ${diasRetencao} dias removido(s).`
+          });
+        } else if (acao === 'notificacoes_tutor_lidas') {
+          let delCount = 0;
+          if (existingCols.has('notificacoes_tutor')) {
+            const r = await db.collection('notificacoes_tutor').deleteMany({
+              $and: [
+                { $or: [{ lida: true }, { ciente: true }, { resolvida: true }] },
+                { $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }] }
+              ]
+            });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache('notificacoes_tutor');
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: `${delCount} alerta(s) já lido(s) (> ${diasRetencao} dias) removido(s).`
+          });
+        } else if (acao === 'mural_arquivados_antigos') {
+          let delCount = 0;
+          if (existingCols.has('mural_recados_memoria')) {
+            const r = await db.collection('mural_recados_memoria').deleteMany({
+              arquivado: true,
+              $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+            });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache('mural_recados_memoria');
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: `${delCount} comunicado(s) arquivado(s) (> ${diasRetencao} dias) removido(s).`
+          });
+        }
+      }
+
+      const userNome = user.nome || user.email || 'DIRETOR';
+      await db.collection('audit_logs').insertOne({
+        modulo: 'Manutenção do Banco de Dados',
+        acao: 'LIMPEZA_SEGURA_MONGODB',
+        descricao: `Limpeza segura executada por ${userNome} (retenção ${diasRetencao}d): ${totalRemovidos} item(ns)/coleção(ões) limpo(s).`,
+        usuario: userNome,
+        role: user.realRole,
+        data: new Date().toISOString(),
+        detalhes: { acoes, diasRetencao, resultados }
+      });
+      invalidateCollectionCache('audit_logs');
+      emitRealtimeChange('audit_logs', undefined, 'add');
+
+      const diagnosticoAtualizado = await diagnosticarSaudeBanco(diasRetencao);
+      res.json({
+        sucesso: true,
+        totalRemovidos,
+        resultados,
+        diagnostico: diagnosticoAtualizado
+      });
+    } catch (err: any) {
+      console.error('[API Admin DB Cleanup] Erro:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao executar a limpeza segura do MongoDB Atlas.' });
     }
   });
 
@@ -6756,17 +7250,40 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         .filter((p) => p.turmasDisciplinas.length > 0 || ['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'PAAC'].includes(p.roleNorm))
         .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 
-      // Descobre o professor correspondente ao usuário autenticado
-      const userEmailLower = String(user.email || '').trim().toLowerCase();
-      const userNomeNorm = normalizarTextoComparacao(String(user.nome || ''));
+      // Permite que a Direção real simule qualquer funcionário no Módulo Documentos / Guia de Aprendizagem
+      const simEmailParam =
+        user.realRole === 'DIRETOR' && typeof req.query?.simularEmail === 'string'
+          ? req.query.simularEmail.trim().toLowerCase()
+          : '';
+      const simNomeParam =
+        user.realRole === 'DIRETOR' && typeof req.query?.simularNome === 'string'
+          ? req.query.simularNome.trim()
+          : '';
+      const simCargoParam =
+        user.realRole === 'DIRETOR' && typeof req.query?.simularCargo === 'string'
+          ? normalizarRoleBackend(req.query.simularCargo)
+          : '';
+      const isSimulatingAsDiretor =
+        user.realRole === 'DIRETOR' && Boolean(simEmailParam || simNomeParam || simCargoParam);
+
+      const effectiveEmailLower = isSimulatingAsDiretor
+        ? simEmailParam
+        : String(user.email || '').trim().toLowerCase();
+      const effectiveNomeRaw = isSimulatingAsDiretor
+        ? simNomeParam || simEmailParam
+        : String(user.nome || '');
+      const effectiveNomeNorm = normalizarTextoComparacao(effectiveNomeRaw);
+      const effectiveRole = isSimulatingAsDiretor ? simCargoParam || 'PROFESSOR' : user.realRole;
+      const effectivePodeVerTodos = ROLES_GESTAO_DOCUMENTOS.has(effectiveRole);
+
       const matchedCurrentProf =
-        professoresGrade.find((p) => p.email && p.email === userEmailLower) ||
-        professoresGrade.find((p) => normalizarTextoComparacao(p.nome) === userNomeNorm) ||
+        professoresGrade.find((p) => p.email && effectiveEmailLower && p.email === effectiveEmailLower) ||
+        professoresGrade.find((p) => effectiveNomeNorm && normalizarTextoComparacao(p.nome) === effectiveNomeNorm) ||
         professoresGrade.find(
           (p) =>
-            userNomeNorm &&
-            (normalizarTextoComparacao(p.nome).startsWith(`${userNomeNorm.split(' ')[0]} `) ||
-              (p.apelidoHorario && normalizarTextoComparacao(p.apelidoHorario) === userNomeNorm))
+            effectiveNomeNorm &&
+            (normalizarTextoComparacao(p.nome).startsWith(`${effectiveNomeNorm.split(' ')[0]} `) ||
+              (p.apelidoHorario && normalizarTextoComparacao(p.apelidoHorario) === effectiveNomeNorm))
         ) ||
         null;
 
@@ -6800,15 +7317,15 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         })
         .filter((g: any) => {
           if (!g || !g.chaveDocumento) return false;
-          if (podeVerTodosProfessores) return true;
+          if (effectivePodeVerTodos) return true;
           const sameEmail =
             Boolean(g.professorEmail || g.createdByEmail) &&
-            userEmailLower &&
-            (String(g.professorEmail || '').toLowerCase() === userEmailLower ||
-              String(g.createdByEmail || '').toLowerCase() === userEmailLower);
+            effectiveEmailLower &&
+            (String(g.professorEmail || '').toLowerCase() === effectiveEmailLower ||
+              String(g.createdByEmail || '').toLowerCase() === effectiveEmailLower);
           const sameName =
             Boolean(g.professorNome) &&
-            (normalizarTextoComparacao(g.professorNome) === userNomeNorm ||
+            ((effectiveNomeNorm && normalizarTextoComparacao(g.professorNome) === effectiveNomeNorm) ||
               (matchedCurrentProf &&
                 normalizarTextoComparacao(g.professorNome) === normalizarTextoComparacao(matchedCurrentProf.nome)));
           return Boolean(sameEmail || sameName);
@@ -6818,12 +7335,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       res.json({
         anoLetivo: 2026,
         usuarioAtual: {
-          nome: user.nome || matchedCurrentProf?.nome || '',
-          email: userEmailLower,
-          roleNorm: user.realRole,
-          professorGradeNome: matchedCurrentProf?.nome || user.nome || ''
+          nome: matchedCurrentProf?.nome || effectiveNomeRaw || '',
+          email: effectiveEmailLower,
+          roleNorm: effectiveRole,
+          professorGradeNome: matchedCurrentProf?.nome || effectiveNomeRaw || ''
         },
-        podeVerTodosProfessores,
+        podeVerTodosProfessores: effectivePodeVerTodos,
         bimestres,
         eventosCalendario,
         professoresGrade,

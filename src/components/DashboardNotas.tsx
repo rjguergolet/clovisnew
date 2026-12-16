@@ -420,8 +420,12 @@ export default function DashboardNotas() {
       setLoading(false);
     } else {
       // Se ainda não estiver populado com dados completos, carrega direto do banco
-      if (typeof window !== 'undefined' && typeof (window as any).carregarAlunosDoFirestore === 'function') {
-        (window as any).carregarAlunosDoFirestore().then(() => {
+      const loaderFn =
+        typeof window !== 'undefined'
+          ? (window as any).carregarDadosReais || (window as any).carregarAlunosDoBanco
+          : null;
+      if (typeof loaderFn === 'function') {
+        Promise.resolve(loaderFn()).then(() => {
           if (Array.isArray(window.allStudentsData) && !window.allStudentsData.some((a: any) => a && a._isResumo === true)) {
             setAlunos([...window.allStudentsData]);
           }
