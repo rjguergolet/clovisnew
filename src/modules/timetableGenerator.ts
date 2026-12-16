@@ -511,6 +511,13 @@ export interface TecnicoTeacherAudit {
   ok: boolean;
 }
 
+export interface TecnicoFirstPeriodsAudit {
+  ok: number;
+  total: number;
+  violations: string[];
+  turmasChecked: string[];
+}
+
 export interface ScheduleAudit {
   totalExpectedAulas: number;
   totalPlacedAulas: number;
@@ -530,8 +537,10 @@ export interface ScheduleAudit {
     totalDaysUsed: number;
     totalMinDaysPossible: number;
     totalGaps: number;
+    exemptFixedShiftProfs: string[];
     details: TecnicoTeacherAudit[];
   };
+  tecnicoFirstPeriodsCompliance: TecnicoFirstPeriodsAudit;
   atpcgCompliance: { ok: number; total: number; morningCount: number; afternoonCount: number };
   atpcaDistinctDaysOk: boolean;
   atpcaByGroup: Record<string, { day: DayId; morningCount: number; afternoonCount: number; totalProfs: number }>;
@@ -608,6 +617,67 @@ export function isTecnicoDiscipline(disc: string): boolean {
     d.includes('VIDA PROFISSIONAL') ||
     d.includes('ORATORIA')
   );
+}
+
+export function hasFixedShift(teacher: Pick<TeacherConfig, 'shift'>): boolean {
+  return teacher.shift === 'T1' || teacher.shift === 'T2' || teacher.shift === 'T3';
+}
+
+export function requiresTecnicoClosedBlocks(
+  teacher: Pick<TeacherConfig, 'shift' | 'isTecnico'> | undefined
+): boolean {
+  if (!teacher) return false;
+  return teacher.shift === 'TECNICO';
+}
+
+export function isTecnicoTurma(turmaId: string, allocations: AllocationRequirement[]): boolean {
+  const clean = String(turmaId || '').trim().toUpperCase();
+  if (/^[123][A-Z]*T$/.test(clean)) return true;
+  return allocations.some((a) => a.turma === turmaId && a.isTecnico);
+}
+
+export function isTecnicoFirstPeriodDiscipline(disc: string, area?: KnowledgeAreaId): boolean {
+  const d = normStr(disc);
+  if (!d) return false;
+
+  // 1. Projeto de Vida
+  if (
+    d.includes('PROJETO DE VIDA') ||
+    d.includes('PROJ DE VIDA') ||
+    d.includes('PROJ. DE VIDA') ||
+    d === 'PV'
+  ) {
+    return true;
+  }
+
+  // 2. Eletiva
+  if (d.includes('ELETIVA')) {
+    return true;
+  }
+
+  // 3. Orientação de Estudos de Matemática / Português (incluindo nomenclatura FUND. MATEMÁTICA / FUND. LINGUA PORTUGUESA)
+  const isOrientacaoEstudos =
+    d.includes('ORIENTACAO DE ESTUDO') ||
+    d.includes('ORIENT. ESTUDO') ||
+    d.includes('ORIENT ESTUDO') ||
+    /^O\.?\s*E\.?(\b|\s|-)/.test(d);
+
+  const isMat = d.includes('MATEM') || /\bMAT\b/.test(d);
+  const isPort =
+    d.includes('PORTUGU') ||
+    d.includes('LINGUA PORT') ||
+    /\bPORT\b/.test(d) ||
+    /\bLP\b/.test(d);
+
+  if (isOrientacaoEstudos && (isMat || isPort || area === 'MAT' || area === 'LGG')) {
+    return true;
+  }
+
+  if ((d.includes('FUND.') || d.includes('FUNDAMENTOS')) && (isMat || isPort)) {
+    return true;
+  }
+
+  return false;
 }
 
 export function isPureLpOrMatDiscipline(disc: string): boolean {
@@ -1004,7 +1074,7 @@ export function pickBestMealSlotForDay(
   occupiedWithoutMeal: Set<PeriodId>,
   slotKinds?: Map<PeriodId, SlotKind>
 ): LunchBreakResult {
-  if (teacher.isTecnico) {
+  if (teacher.shift === 'TECNICO') {
     return {
       period: null,
       maxContinuousFreeMin: 60,
@@ -1905,7 +1975,19 @@ export function assignSalasAmbientesToSlots(
       };
     });
 
-    const matched = matchPeriodSlotsToRooms(items, activeSalas, teacherPrefRooms);
+    const allSalaIds = activeSalas.map((s) => s.id);
+    const strictItems: RoomMatchItem[] = items.map((it) => {
+      if (!it.allowedRoomIds && it.avoidRoomIds && it.avoidRoomIds.size > 0) {
+        const filtered = allSalaIds.filter((id) => !it.avoidRoomIds!.has(id));
+        if (filtered.length > 0) {
+          return { ...it, allowedRoomIds: new Set(filtered) };
+        }
+      }
+      return it;
+    });
+    const matched =
+      matchPeriodSlotsToRooms(strictItems, activeSalas, teacherPrefRooms) ||
+      matchPeriodSlotsToRooms(items, activeSalas, teacherPrefRooms);
     if (matched) {
       periodSlots.forEach((s, idx) => {
         const rId = matched.get(`${idx}`) || '-';
@@ -1942,7 +2024,10 @@ export function assignSalasAmbientesToSlots(
 
 function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTimetable {
   const rng = createRng(seed);
-  const { turmas, teachers, allocations, preferDoubles, avoidPureLpMatThuFri, clusterTecnicoDays } = options;
+  const { turmas, teachers, allocations } = options;
+  const preferDoubles = options.preferDoubles ?? true;
+  const avoidPureLpMatThuFri = options.avoidPureLpMatThuFri ?? true;
+  const clusterTecnicoDays = options.clusterTecnicoDays ?? true;
   const activeSalas = normalizeSalasConfig(options.salas);
 
   const turmaMap = new Map(turmas.map((t) => [t.id, t]));
@@ -1985,7 +2070,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     additions: Array<{ p: PeriodId; kind: SlotKind }> = [],
     removals: PeriodId[] = []
   ): LunchBreakResult => {
-    if (prof.isTecnico) {
+    if (prof.shift === 'TECNICO') {
       return {
         period: null,
         maxContinuousFreeMin: 60,
@@ -2138,6 +2223,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
   if (emCommonPeriods.length === 0) emCommonPeriods.push([8, 9]);
 
+  const hasTecEletivaEm = eletivaEmAllocs.some((a) => isTecnicoTurma(a.turma, allocations));
+
   let emEletivaChoice: { day: DayId; p1: NumericPeriodId; p2: NumericPeriodId } = {
     day: 'quinta',
     p1: emCommonPeriods[0][0],
@@ -2148,6 +2235,10 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   for (const candDay of ['quinta', 'quarta', 'terca', 'segunda'] as DayId[]) {
     for (const [p1, p2] of emCommonPeriods) {
       let sc = candDay === 'segunda' ? -500 : 100;
+      if (p1 === 8 && p2 === 9) {
+        // Prioridade máxima: Eletiva nas turmas do Técnico deve ficar nas primeiras aulas do dia (8ª-9ª)
+        sc += hasTecEletivaEm ? 2400 : 600;
+      }
       let impossible = false;
       for (const profId of eletivaEmProfs) {
         const t = teacherMap.get(profId);
@@ -2504,9 +2595,48 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     difficulty: number;
   }
 
+  const isClosedBlockTeacher = (profId: string): boolean =>
+    requiresTecnicoClosedBlocks(teacherMap.get(profId));
+  const isClosedBlockSlot = (s: ScheduledSlot): boolean => isClosedBlockTeacher(s.professor);
+
+  const tecTurmasSet = new Set(turmas.filter((t) => isTecnicoTurma(t.id, allocations)).map((t) => t.id));
+  const isTecFirstPriorityAlloc = (a: Pick<AllocationRequirement, 'turma' | 'disciplina' | 'area'>): boolean =>
+    tecTurmasSet.has(a.turma) && isTecnicoFirstPeriodDiscipline(a.disciplina, a.area);
+  const isTecFirstPrioritySlot = (s: ScheduledSlot): boolean =>
+    (s.kind === 'AULA' || s.kind === 'ELETIVA') &&
+    tecTurmasSet.has(s.turma) &&
+    isTecnicoFirstPeriodDiscipline(s.disciplina, s.area);
+
+  const isSlotInFirstPeriodsPrefix = (s: ScheduledSlot): boolean => {
+    if (typeof s.periodoId !== 'number') return false;
+    const tCfg = turmaMap.get(s.turma);
+    if (!tCfg || tCfg.allowedPeriods.length === 0) return false;
+    const idx = tCfg.allowedPeriods.indexOf(s.periodoId as NumericPeriodId);
+    if (idx < 0) return false;
+    if (idx === 0) return true;
+    for (let k = 0; k < idx; k++) {
+      const prevP = tCfg.allowedPeriods[k];
+      const prevIsPrio = slots.some(
+        (other) =>
+          other !== s &&
+          other.turma === s.turma &&
+          other.dia === s.dia &&
+          other.periodoId === prevP &&
+          isTecFirstPrioritySlot(other)
+      );
+      if (!prevIsPrio) return false;
+    }
+    return true;
+  };
+
+  const isProtectedTecFirstSlot = (s: ScheduledSlot): boolean =>
+    isTecFirstPrioritySlot(s) && isSlotInFirstPeriodsPrefix(s);
+
   const regularAllocs = allocations.filter((a) => !a.isEletiva);
-  const tecAllocs = regularAllocs.filter((a) => a.isTecnico);
-  const nonTecAllocs = regularAllocs.filter((a) => !a.isTecnico);
+  // Professores técnicos SEM turno fixo (shift === 'TECNICO') devem obrigatoriamente ter blocos fechados.
+  // Professores técnicos COM turno fixo (T1/T2/T3) entram na grade pelo turno fixo (exceção da regra).
+  const tecAllocs = regularAllocs.filter((a) => isClosedBlockTeacher(a.professor));
+  const nonTecAllocs = regularAllocs.filter((a) => !isClosedBlockTeacher(a.professor));
 
   const classDaySubjectCount = new Map<string, number>();
   const tecnicoDayTotal = new Map<DayId, number>();
@@ -2525,7 +2655,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   const lggAtpcaDay = atpcaSchedule.LGG;
 
   // =========================================================================
-  // FASE 2A: EMPACOTAMENTO DE PROFESSORES TÉCNICOS EM BLOCOS GRANDES E MÍNIMO DE DIAS
+  // FASE 2A: EMPACOTAMENTO DE PROFESSORES TÉCNICOS (SEM TURNO FIXO) EM BLOCOS FECHADOS
   // =========================================================================
   interface TecPackItem {
     alloc: AllocationRequirement;
@@ -2538,30 +2668,58 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
 
   const t1NeedByTurma = new Map<string, number>();
+  const t1NonPrioNeedByTurma = new Map<string, number>();
   const t3NeedByTurma = new Map<string, number>();
+  const tecFirstNeedByTurma = new Map<string, number>();
   for (const a of nonTecAllocs) {
     const sh = teacherMap.get(a.professor)?.shift;
-    if (sh === 'T1') t1NeedByTurma.set(a.turma, (t1NeedByTurma.get(a.turma) || 0) + a.aulas);
-    else if (sh === 'T3') t3NeedByTurma.set(a.turma, (t3NeedByTurma.get(a.turma) || 0) + a.aulas);
+    const isPrio = isTecFirstPriorityAlloc(a);
+    if (isPrio) {
+      tecFirstNeedByTurma.set(a.turma, (tecFirstNeedByTurma.get(a.turma) || 0) + a.aulas);
+    }
+    if (sh === 'T1') {
+      t1NeedByTurma.set(a.turma, (t1NeedByTurma.get(a.turma) || 0) + a.aulas);
+      if (!isPrio) {
+        t1NonPrioNeedByTurma.set(a.turma, (t1NonPrioNeedByTurma.get(a.turma) || 0) + a.aulas);
+      }
+    } else if (sh === 'T3') {
+      t3NeedByTurma.set(a.turma, (t3NeedByTurma.get(a.turma) || 0) + a.aulas);
+    }
   }
 
-  const hasEnoughT1T3Slots = (turmaId: string): boolean => {
+  const hasEnoughT1T3Slots = (turmaId: string, strictFirstMargin = true): boolean => {
     const tCfg = turmaMap.get(turmaId);
     if (!tCfg) return true;
     const needT1 = t1NeedByTurma.get(turmaId) || 0;
+    const needT1NonPrio = t1NonPrioNeedByTurma.get(turmaId) || 0;
     const needT3 = t3NeedByTurma.get(turmaId) || 0;
-    if (needT1 === 0 && needT3 === 0) return true;
+    const needTecFirst = tecFirstNeedByTurma.get(turmaId) || 0;
+    if (needT1 === 0 && needT3 === 0 && needTecFirst === 0) return true;
+    const pFirst = tCfg.allowedPeriods[0];
+    const pSecond = tCfg.allowedPeriods[1];
+    let freeFirst = 0;
     let free89 = 0;
     let free8_11 = 0;
     for (const d of DAYS) {
       const tb = turmaBusy.get(turmaId)!.get(d.id)!;
       for (const p of tCfg.allowedPeriods) {
         if (tb.has(p)) continue;
-        if (p === 8 || p === 9) free89++;
+        if (p === pFirst) freeFirst++;
+        if (p === 8 || p === 9 || p === pFirst || p === pSecond) free89++;
         if (p >= 8 && p <= 11) free8_11++;
       }
     }
-    return free89 >= needT1 && free8_11 >= needT1 + needT3;
+    const minFirstDays =
+      needTecFirst > 0
+        ? strictFirstMargin
+          ? Math.min(4, Math.max(needTecFirst + 1, 2))
+          : Math.min(needTecFirst, Math.ceil(needTecFirst / 2))
+        : 0;
+    return (
+      freeFirst >= minFirstDays &&
+      free89 >= Math.max(needT1, needT1NonPrio + needTecFirst) &&
+      free8_11 >= needT1 + needT3
+    );
   };
 
   const buildCandidatePackingsForTeacher = (profId: string, profAllocs: AllocationRequirement[]): TecTeacherPack[][] => {
@@ -2700,14 +2858,18 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
       return [items, reversed];
     };
 
-    const trySolveTecPacks = (packs: TecTeacherPack[], strictAnchorOnly: boolean): boolean => {
+    const trySolveTecPacks = (
+      packs: TecTeacherPack[],
+      strictAnchorOnly: boolean,
+      strictFirstMargin = true
+    ): boolean => {
       const profDaysUsed = new Map<string, Set<DayId>>();
       const dayTecSlotsCount = new Map<DayId, number>();
       DAYS.forEach((d) => dayTecSlotsCount.set(d.id, 0));
 
       const committedSlots: ScheduledSlot[] = [];
       let nodesVisited = 0;
-      const MAX_NODES = 2500;
+      const MAX_NODES = 4500;
 
       const placeSlotTemp = (slot: ScheduledSlot) => {
         slots.push(slot);
@@ -2811,13 +2973,21 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                   sc += 350;
                 }
               }
-              // Preservar 8ª-9ª para T1 quando o bloco for menor que 6 aulas
-              const touches89 = slice.some((p) => p === 8 || p === 9);
+              // Preservar primeiras aulas (8ª-9ª) para PV / Eletiva / OE Mat / OE Port no Técnico e docentes T1
+              const touches8 = slice.includes(8);
+              const touches9 = slice.includes(9);
+              const touchesTecFirstTurma = variant.some((it) => (tecFirstNeedByTurma.get(it.alloc.turma) || 0) > 0);
               const touchesT1Turma = variant.some((it) => (t1NeedByTurma.get(it.alloc.turma) || 0) > 0);
-              if (touches89 && touchesT1Turma && pack.size <= 5) {
+              if (touches8 && touchesTecFirstTurma && pack.size <= 6) {
+                sc -= 2800;
+              }
+              if (touches9 && touchesTecFirstTurma && pack.size <= 5) {
+                sc -= 550;
+              }
+              if ((touches8 || touches9) && touchesT1Turma && pack.size <= 5) {
                 sc -= 240;
               }
-              sc += startIdx * 20; // prefere empurrar blocos menores para 10ª-14ª deixando 8ª-9ª livre para T1/T3
+              sc += startIdx * 80; // prefere empurrar blocos menores para 10ª-14ª deixando primeiras aulas livres
               sc += rng() * 6;
               candidates.push({ dia: d.id, assignment, score: sc });
             }
@@ -2825,7 +2995,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        const branchLimit = Math.min(candidates.length, 8);
+        const branchLimit = Math.min(candidates.length, 10);
         for (let i = 0; i < branchLimit; i++) {
           const cand = candidates[i];
           const prevLen = committedSlots.length;
@@ -2847,7 +3017,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
 
           let t1t3Ok = true;
           for (const tId of touchedTurmas) {
-            if (!hasEnoughT1T3Slots(tId)) {
+            if (!hasEnoughT1T3Slots(tId, strictFirstMargin)) {
               t1t3Ok = false;
               break;
             }
@@ -2884,19 +3054,53 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
       return true;
     };
 
-    const strictPasses = clusterTecnicoDays && minTecDaysNeeded <= 3 ? [true, false] : [false];
-    for (const strictPass of strictPasses) {
+    const attemptConfigs: Array<{ strictAnchor: boolean; strictFirst: boolean }> =
+      clusterTecnicoDays && minTecDaysNeeded <= 3
+        ? [
+            { strictAnchor: true, strictFirst: true },
+            { strictAnchor: false, strictFirst: true },
+            { strictAnchor: false, strictFirst: false },
+          ]
+        : [
+            { strictAnchor: false, strictFirst: true },
+            { strictAnchor: false, strictFirst: false },
+          ];
+    for (const cfg of attemptConfigs) {
       for (let v = 0; v < 6 && !allTecPacksPlacedCleanly; v++) {
         const packs = buildPackListForAttempt(v);
-        if (trySolveTecPacks(packs, strictPass)) {
+        if (trySolveTecPacks(packs, cfg.strictAnchor, cfg.strictFirst)) {
           allTecPacksPlacedCleanly = true;
         }
       }
       if (allTecPacksPlacedCleanly) break;
     }
 
+    // Fallback por professor: se o empacotamento global falhar em planilhas extremas,
+    // garante blocos fechados individualmente para o máximo possível de professores técnicos.
     if (!allTecPacksPlacedCleanly) {
-      fallbackTecAllocs.push(...tecAllocs);
+      const placedProfIds = new Set<string>();
+      const sortedEntries = [...perProfCandidates].sort(
+        (a, b) =>
+          (b.packings[0]?.reduce((s, p) => s + p.size, 0) || 0) -
+          (a.packings[0]?.reduce((s, p) => s + p.size, 0) || 0)
+      );
+      for (const entry of sortedEntries) {
+        let placedThisProf = false;
+        for (const packing of entry.packings) {
+          if (trySolveTecPacks(packing, false, false)) {
+            placedThisProf = true;
+            placedProfIds.add(entry.profId);
+            break;
+          }
+        }
+        if (!placedThisProf) {
+          const profAllocs = byTecProf.get(entry.profId) || [];
+          fallbackTecAllocs.push(...profAllocs);
+        }
+      }
+      if (fallbackTecAllocs.length === 0 && placedProfIds.size === byTecProf.size) {
+        allTecPacksPlacedCleanly = true;
+      }
     }
   }
 
@@ -2924,6 +3128,17 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     profLoadCount.set(a.professor, (profLoadCount.get(a.professor) || 0) + a.aulas);
   }
 
+  const countFreeFirstDaysForTurma = (turmaId: string): number => {
+    const tCfg = turmaMap.get(turmaId);
+    if (!tCfg || tCfg.allowedPeriods.length === 0) return 5;
+    const pFirst = tCfg.allowedPeriods[0];
+    let free = 0;
+    for (const d of DAYS) {
+      if (!turmaBusy.get(turmaId)!.get(d.id)!.has(pFirst)) free++;
+    }
+    return free;
+  };
+
   for (const tk of rawTasks) {
     const tCfg = teacherMap.get(tk.allocation.professor);
     const tSeg = turmaMap.get(tk.allocation.turma)?.segment || 'EFAF';
@@ -2933,9 +3148,18 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         (tCfg.shift === 'T2' && tSeg === 'EFAF') ||
         tCfg.shift === 'T3');
     const isTodasRule = Boolean(getTodasAllowedRooms(tk.allocation.disciplina, tk.allocation.isTecnico));
+    const hasExclusiveRoom = touchesExclusiveRoom(
+      tk.allocation.disciplina,
+      tk.allocation.area,
+      tk.allocation.isTecnico
+    );
+    const isTecFirst = isTecFirstPriorityAlloc(tk.allocation);
+    const firstScarcityBonus = isTecFirst ? (5 - countFreeFirstDaysForTurma(tk.allocation.turma)) * 350 : 0;
     tk.difficulty =
+      (isTecFirst ? 6500 + firstScarcityBonus : 0) +
       (tk.allocation.isTecnico ? (forceSameTec ? 4200 : 2200) : 0) +
       (isTodasRule ? 1800 : 0) +
+      (hasExclusiveRoom && !isTodasRule ? 1500 : 0) +
       (isCross ? 1600 : 0) +
       (tCfg?.isPaac ? 450 : 0) +
       (tk.size === 2 ? 120 : 0) +
@@ -2959,6 +3183,26 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     if (allowed.length === 0) return null;
 
     let bestCandidate: { dia: DayId; periods: NumericPeriodId[]; score: number } | null = null;
+
+    const isTecFirst = isTecFirstPriorityAlloc(alloc);
+    const isClosedTecProf = isClosedBlockTeacher(alloc.professor);
+    const isPeriodValidTecPrefix = (dId: DayId, pStart: NumericPeriodId): boolean => {
+      const idx = turma.allowedPeriods.indexOf(pStart);
+      if (idx === -1) return false;
+      for (let k = 0; k < idx; k++) {
+        const prevP = turma.allowedPeriods[k];
+        const prevIsPrio = slots.some(
+          (s) =>
+            (s.kind === 'AULA' || s.kind === 'ELETIVA') &&
+            s.turma === alloc.turma &&
+            s.dia === dId &&
+            s.periodoId === prevP &&
+            isTecFirstPrioritySlot(s)
+        );
+        if (!prevIsPrio) return false;
+      }
+      return true;
+    };
 
     for (const d of DAYS) {
       const tbTurma = turmaBusy.get(alloc.turma)!.get(d.id)!;
@@ -2987,6 +3231,22 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
           }
 
           let sc = 0;
+          if (isTecFirst) {
+            const p1Idx = turma.allowedPeriods.indexOf(p1);
+            const p2Idx = turma.allowedPeriods.indexOf(p2);
+            if (isPeriodValidTecPrefix(d.id, p1) && p2Idx === p1Idx + 1) {
+              sc += p1Idx === 0 ? 60000 : 54000;
+            } else {
+              sc -= 60000;
+            }
+          }
+          if (isClosedTecProf) {
+            const profDayNums = Array.from(tbProf).filter((x): x is NumericPeriodId => typeof x === 'number');
+            if (profDayNums.length > 0) {
+              const adj = profDayNums.includes((p1 - 1) as NumericPeriodId) || profDayNums.includes((p2 + 1) as NumericPeriodId);
+              sc += adj ? 4500 : -6500;
+            }
+          }
           if (lunchRes.eatenActivityKind && FORMACAO_KINDS.has(lunchRes.eatenActivityKind)) {
             sc -= 2200;
           } else if (lunchRes.eatsMinutes > 0) {
@@ -3042,6 +3302,31 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
           }
 
           let sc = 0;
+          if (isTecFirst) {
+            const p1Idx = turma.allowedPeriods.indexOf(p1);
+            if (isPeriodValidTecPrefix(d.id, p1)) {
+              sc += p1Idx === 0 ? 60000 : 54000 - p1Idx * 1000;
+              if (
+                resolvedTecRoomIds.length === 1 &&
+                tecRoomCap === 1 &&
+                nonTecAllocs.some((a) => a.turma === alloc.turma && a.isTecnico)
+              ) {
+                const tecRoomBusyHere = slots.some(
+                  (s) => s.kind === 'AULA' && s.isTecnico && s.dia === d.id && s.periodoId === p1
+                );
+                if (tecRoomBusyHere) sc += 12000;
+              }
+            } else {
+              sc -= 60000;
+            }
+          }
+          if (isClosedTecProf) {
+            const profDayNums = Array.from(tbProf).filter((x): x is NumericPeriodId => typeof x === 'number');
+            if (profDayNums.length > 0) {
+              const adj = profDayNums.includes((p1 - 1) as NumericPeriodId) || profDayNums.includes((p1 + 1) as NumericPeriodId);
+              sc += adj ? 4500 : -6500;
+            }
+          }
           if (lunchRes.eatenActivityKind && FORMACAO_KINDS.has(lunchRes.eatenActivityKind)) {
             sc -= 2200;
           } else if (lunchRes.eatsMinutes > 0) {
@@ -3156,7 +3441,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             s.dia === d.id &&
             s.periodoId === p &&
             s.kind === 'AULA' &&
-            !(allTecPacksPlacedCleanly && s.isTecnico)
+            !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
+            !isProtectedTecFirstSlot(s)
         );
         if (!blocker) continue;
         const blockerProf = teacherMap.get(blocker.professor);
@@ -3216,7 +3502,13 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         if (tbTurma.has(p) || !tbProf.has(p)) continue;
 
         const pBlocker = slots.find(
-          (s) => s.professor === alloc.professor && s.dia === d.id && s.periodoId === p && s.kind === 'AULA'
+          (s) =>
+            s.professor === alloc.professor &&
+            s.dia === d.id &&
+            s.periodoId === p &&
+            s.kind === 'AULA' &&
+            !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
+            !isProtectedTecFirstSlot(s)
         );
         if (!pBlocker) continue;
         const pAllowed = getAllowedPeriods(pBlocker.turma, pBlocker.professor);
@@ -3303,7 +3595,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             s.dia === d.id &&
             s.periodoId === p &&
             s.kind === 'AULA' &&
-            !(allTecPacksPlacedCleanly && s.isTecnico)
+            !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
+            !isProtectedTecFirstSlot(s)
         );
         if (!blocker) continue;
         const blockerProf = teacherMap.get(blocker.professor);
@@ -3380,7 +3673,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.dia === d1.id &&
                 s.periodoId === p1 &&
                 s.kind === 'AULA' &&
-                !(allTecPacksPlacedCleanly && s.isTecnico)
+                !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
+                !isProtectedTecFirstSlot(s)
             );
             if (!blocker) continue;
             const bProf = teacherMap.get(blocker.professor);
@@ -3392,7 +3686,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 m.turma === alloc.turma &&
                 m !== blocker &&
                 m.kind === 'AULA' &&
-                !(allTecPacksPlacedCleanly && m.isTecnico) &&
+                !(allTecPacksPlacedCleanly && isClosedBlockSlot(m)) &&
+                !isProtectedTecFirstSlot(m) &&
                 typeof m.periodoId === 'number' &&
                 bAllowed.has(m.periodoId as NumericPeriodId)
             );
@@ -3473,7 +3768,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.dia === d1.id &&
                 s.periodoId === p1 &&
                 s.kind === 'AULA' &&
-                !(allTecPacksPlacedCleanly && s.isTecnico)
+                !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
+                !isProtectedTecFirstSlot(s)
             );
             if (!blocker) continue;
             const bProf = teacherMap.get(blocker.professor);
@@ -3547,7 +3843,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         (s) =>
           s.turma === alloc.turma &&
           s.kind === 'AULA' &&
-          !(allTecPacksPlacedCleanly && s.isTecnico) &&
+          !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
+          !isProtectedTecFirstSlot(s) &&
           typeof s.periodoId === 'number'
       );
       interface BfsNode {
@@ -4024,7 +4321,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             o.dia === dEarly &&
             o.kind === 'AULA' &&
             !isPureLpOrMatDiscipline(o.disciplina) &&
-            !o.isTecnico &&
+            !isClosedBlockSlot(o) &&
+            !isProtectedTecFirstSlot(o) &&
             !o.isDoubleStart &&
             !o.isDoubleEnd &&
             typeof o.periodoId === 'number'
@@ -4087,12 +4385,14 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
 
   if (preferDoubles) {
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
+      let improvedInPass = false;
       recomputeDoubleFlags(slots);
       const singles = slots.filter(
         (s) =>
           s.kind === 'AULA' &&
-          !(allTecPacksPlacedCleanly && s.isTecnico) &&
+          !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
+          !isProtectedTecFirstSlot(s) &&
           !s.isDoubleStart &&
           !s.isDoubleEnd &&
           typeof s.periodoId === 'number'
@@ -4112,7 +4412,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         if (!partner) continue;
 
         const p1 = s1.periodoId as NumericPeriodId;
-        const strictBreak = pass === 0;
+        const strictBreak = pass <= 1;
         const adjCandidates = [p1 - 1, p1 + 1].filter(
           (p): p is NumericPeriodId =>
             p >= 1 &&
@@ -4165,11 +4465,13 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             partner.dia = s1.dia;
             partner.periodoId = pAdj;
             recomputeDoubleFlags(slots);
+            improvedInPass = true;
             break;
           } else if (
             occupant.kind === 'AULA' &&
             occupant !== partner &&
-            !(allTecPacksPlacedCleanly && occupant.isTecnico) &&
+            !(allTecPacksPlacedCleanly && isClosedBlockSlot(occupant)) &&
+            !isProtectedTecFirstSlot(occupant) &&
             !occupant.isDoubleStart &&
             !occupant.isDoubleEnd &&
             occupant.professor !== s1.professor
@@ -4237,6 +4539,268 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             occupant.dia = dOld;
             occupant.periodoId = pPartner;
             recomputeDoubleFlags(slots);
+            improvedInPass = true;
+            break;
+          }
+        }
+      }
+      if (!improvedInPass && pass >= 2) break;
+    }
+  }
+
+  // Passe dedicado: garantir que aulas prioritárias do Técnico (Projeto de Vida, Eletiva, OE Mat e OE Port)
+  // fiquem nas primeiras aulas do dia (prefixo a partir da 1ª aula da turma).
+  for (let pass = 0; pass < 3; pass++) {
+    const misplacedFirst = slots.filter(
+      (s) =>
+        s.kind === 'AULA' &&
+        isTecFirstPrioritySlot(s) &&
+        typeof s.periodoId === 'number' &&
+        !isSlotInFirstPeriodsPrefix(s)
+    );
+    if (misplacedFirst.length === 0) break;
+
+    const getValidPrefixTargetsForDay = (turmaId: string, dId: DayId, allowedPeriods: NumericPeriodId[]): NumericPeriodId[] => {
+      const out: NumericPeriodId[] = [];
+      for (const p of allowedPeriods) {
+        const hasPrio = slots.some(
+          (o) => o.turma === turmaId && o.dia === dId && o.periodoId === p && isTecFirstPrioritySlot(o)
+        );
+        if (hasPrio) continue;
+        out.push(p);
+        break; // Primeiro slot não-prioritário fecha o prefixo daquele dia
+      }
+      return out;
+    };
+
+    for (const target of misplacedFirst) {
+      if (isSlotInFirstPeriodsPrefix(target)) continue;
+      const tCfg = turmaMap.get(target.turma);
+      const targetProf = teacherMap.get(target.professor);
+      if (!tCfg || !targetProf || tCfg.allowedPeriods.length === 0) continue;
+
+      const pTarget = target.periodoId as NumericPeriodId;
+      const tAllowed = new Set(getAllowedPeriods(target.turma, target.professor));
+      let fixed = false;
+
+      // 1. Tentar mover para um slot de prefixo livre (1ª aula, ou próxima após prioritárias/eletivas)
+      for (const d of DAYS) {
+        if (fixed) break;
+        const candidatePeriods = getValidPrefixTargetsForDay(target.turma, d.id, tCfg.allowedPeriods);
+        for (const pCand of candidatePeriods) {
+          if (!tAllowed.has(pCand)) continue;
+          const tbTurma = turmaBusy.get(target.turma)!.get(d.id)!;
+          const tbProf = teacherBusy.get(target.professor)!.get(d.id)!;
+          if (tbTurma.has(pCand) || tbProf.has(pCand)) continue;
+          const lunchRes = checkTeacherLunch(
+            targetProf,
+            d.id,
+            [{ p: pCand, kind: target.kind }],
+            target.dia === d.id ? [pTarget] : []
+          );
+          if (!lunchRes.ok) continue;
+          if (lunchRes.eatenActivityKind && FORMACAO_KINDS.has(lunchRes.eatenActivityKind)) continue;
+          if (
+            !canAccommodateRoomChange(d.id, pCand, [
+              { disciplina: target.disciplina, area: target.area || 'OUTRAS', professor: target.professor, isTecnico: target.isTecnico },
+            ])
+          ) {
+            continue;
+          }
+          turmaBusy.get(target.turma)!.get(target.dia)!.delete(pTarget);
+          delProfBusy(target.professor, target.dia, pTarget);
+          tbTurma.add(pCand);
+          setProfBusy(target.professor, d.id, pCand, target.kind);
+          target.dia = d.id;
+          target.periodoId = pCand;
+          fixed = true;
+          break;
+        }
+      }
+
+      if (fixed) continue;
+
+      // 2. Tentar permutar com aula não-prioritária e não-bloco-fechado ocupando o slot de prefixo do dia
+      for (const d of DAYS) {
+        if (fixed) break;
+        const candidatePeriods = getValidPrefixTargetsForDay(target.turma, d.id, tCfg.allowedPeriods);
+        for (const pCand of candidatePeriods) {
+          if (!tAllowed.has(pCand)) continue;
+          const occupant = slots.find(
+            (o) =>
+              o.turma === target.turma &&
+              o.dia === d.id &&
+              o.periodoId === pCand &&
+              o.kind === 'AULA' &&
+              o !== target &&
+              !isTecFirstPrioritySlot(o) &&
+              !(allTecPacksPlacedCleanly && isClosedBlockSlot(o))
+          );
+          if (!occupant || occupant.professor === target.professor) continue;
+          const occProf = teacherMap.get(occupant.professor);
+          if (!occProf) continue;
+          if (!getAllowedPeriods(occupant.turma, occupant.professor).includes(pTarget)) continue;
+          if (teacherBusy.get(target.professor)!.get(d.id)!.has(pCand)) continue;
+          if (teacherBusy.get(occupant.professor)!.get(target.dia)!.has(pTarget)) continue;
+
+          const lTarget = checkTeacherLunch(
+            targetProf,
+            d.id,
+            [{ p: pCand, kind: target.kind }],
+            target.dia === d.id ? [pTarget] : []
+          );
+          const lOcc = checkTeacherLunch(
+            occProf,
+            target.dia,
+            [{ p: pTarget, kind: occupant.kind }],
+            target.dia === d.id ? [pCand] : []
+          );
+          if (!lTarget.ok || !lOcc.ok) continue;
+          if (lTarget.eatenActivityKind && FORMACAO_KINDS.has(lTarget.eatenActivityKind)) continue;
+          if (lOcc.eatenActivityKind && FORMACAO_KINDS.has(lOcc.eatenActivityKind)) continue;
+
+          if (
+            !canAccommodateRoomChange(
+              d.id,
+              pCand,
+              [{ disciplina: target.disciplina, area: target.area || 'OUTRAS', professor: target.professor, isTecnico: target.isTecnico }],
+              [occupant]
+            ) ||
+            !canAccommodateRoomChange(
+              target.dia,
+              pTarget,
+              [{ disciplina: occupant.disciplina, area: occupant.area || 'OUTRAS', professor: occupant.professor, isTecnico: occupant.isTecnico }],
+              [target]
+            )
+          ) {
+            continue;
+          }
+
+          const oldDay = target.dia;
+          delProfBusy(target.professor, oldDay, pTarget);
+          setProfBusy(target.professor, d.id, pCand, target.kind);
+          delProfBusy(occupant.professor, d.id, pCand);
+          setProfBusy(occupant.professor, oldDay, pTarget, occupant.kind);
+
+          target.dia = d.id;
+          target.periodoId = pCand;
+          occupant.dia = oldDay;
+          occupant.periodoId = pTarget;
+          fixed = true;
+          break;
+        }
+      }
+
+      if (fixed) continue;
+
+      // 3. Ciclo de 3 aulas na turma: target -> (d, pCand), occ1 -> (d2, p2), occ2 -> (target.dia, pTarget)
+      // Resolve especialmente casos onde um docente T1 ocupa a 8ª aula e pode ir para a 9ª de outro dia
+      for (const d of DAYS) {
+        if (fixed) break;
+        const candidatePeriods = getValidPrefixTargetsForDay(target.turma, d.id, tCfg.allowedPeriods);
+        for (const pCand of candidatePeriods) {
+          if (fixed) break;
+          if (!tAllowed.has(pCand)) continue;
+          if (teacherBusy.get(target.professor)!.get(d.id)!.has(pCand)) continue;
+          const occ1 = slots.find(
+            (o) =>
+              o.turma === target.turma &&
+              o.dia === d.id &&
+              o.periodoId === pCand &&
+              o.kind === 'AULA' &&
+              o !== target &&
+              !isTecFirstPrioritySlot(o) &&
+              !(allTecPacksPlacedCleanly && isClosedBlockSlot(o))
+          );
+          if (!occ1 || occ1.professor === target.professor) continue;
+          const prof1 = teacherMap.get(occ1.professor);
+          if (!prof1) continue;
+          const occ1Allowed = new Set(getAllowedPeriods(occ1.turma, occ1.professor));
+
+          const occ2Candidates = slots.filter(
+            (o) =>
+              o.turma === target.turma &&
+              o.kind === 'AULA' &&
+              o !== target &&
+              o !== occ1 &&
+              typeof o.periodoId === 'number' &&
+              !isTecFirstPrioritySlot(o) &&
+              !(allTecPacksPlacedCleanly && isClosedBlockSlot(o)) &&
+              o.professor !== target.professor &&
+              o.professor !== occ1.professor &&
+              occ1Allowed.has(o.periodoId as NumericPeriodId)
+          );
+
+          for (const occ2 of occ2Candidates) {
+            const p2 = occ2.periodoId as NumericPeriodId;
+            const d2 = occ2.dia;
+            const prof2 = teacherMap.get(occ2.professor);
+            if (!prof2) continue;
+            if (!getAllowedPeriods(occ2.turma, occ2.professor).includes(pTarget)) continue;
+            if (teacherBusy.get(occ1.professor)!.get(d2)!.has(p2)) continue;
+            if (teacherBusy.get(occ2.professor)!.get(target.dia)!.has(pTarget)) continue;
+
+            const lTarget = checkTeacherLunch(
+              targetProf,
+              d.id,
+              [{ p: pCand, kind: target.kind }],
+              target.dia === d.id ? [pTarget] : []
+            );
+            const l1 = checkTeacherLunch(
+              prof1,
+              d2,
+              [{ p: p2, kind: occ1.kind }],
+              d2 === d.id ? [pCand] : []
+            );
+            const l2 = checkTeacherLunch(
+              prof2,
+              target.dia,
+              [{ p: pTarget, kind: occ2.kind }],
+              target.dia === d2 ? [p2] : []
+            );
+            if (!lTarget.ok || !l1.ok || !l2.ok) continue;
+            if (lTarget.eatenActivityKind && FORMACAO_KINDS.has(lTarget.eatenActivityKind)) continue;
+            if (l1.eatenActivityKind && FORMACAO_KINDS.has(l1.eatenActivityKind)) continue;
+            if (l2.eatenActivityKind && FORMACAO_KINDS.has(l2.eatenActivityKind)) continue;
+
+            if (
+              !canAccommodateRoomChange(
+                d.id,
+                pCand,
+                [{ disciplina: target.disciplina, area: target.area || 'OUTRAS', professor: target.professor, isTecnico: target.isTecnico }],
+                [occ1]
+              ) ||
+              !canAccommodateRoomChange(
+                d2,
+                p2,
+                [{ disciplina: occ1.disciplina, area: occ1.area || 'OUTRAS', professor: occ1.professor, isTecnico: occ1.isTecnico }],
+                [occ2]
+              ) ||
+              !canAccommodateRoomChange(
+                target.dia,
+                pTarget,
+                [{ disciplina: occ2.disciplina, area: occ2.area || 'OUTRAS', professor: occ2.professor, isTecnico: occ2.isTecnico }],
+                [target]
+              )
+            ) {
+              continue;
+            }
+
+            const oldDay = target.dia;
+            delProfBusy(target.professor, oldDay, pTarget);
+            setProfBusy(target.professor, d.id, pCand, target.kind);
+            delProfBusy(occ1.professor, d.id, pCand);
+            setProfBusy(occ1.professor, d2, p2, occ1.kind);
+            delProfBusy(occ2.professor, d2, p2);
+            setProfBusy(occ2.professor, oldDay, pTarget, occ2.kind);
+
+            target.dia = d.id;
+            target.periodoId = pCand;
+            occ1.dia = d2;
+            occ1.periodoId = p2;
+            occ2.dia = oldDay;
+            occ2.periodoId = pTarget;
+            fixed = true;
             break;
           }
         }
@@ -4247,7 +4811,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   // Garantia final: se algum docente ficou sem almoço/jantar corrido de 60m (ou comendo formação)
   // e possui Intervalo Dirigido naquele dia, tentar mover ou abrir mão do Intervalo Dirigido.
   for (const t of teachers) {
-    if (t.isTecnico) continue;
+    if (t.shift === 'TECNICO') continue;
     for (const d of DAYS) {
       const curLunch = checkTeacherLunch(t, d.id);
       const needsFix =
@@ -4337,7 +4901,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                   c.kind === 'AULA' &&
                   c.turma === t.id &&
                   c !== outSlot &&
-                  !c.isTecnico &&
+                  !isClosedBlockSlot(c) &&
+                  !isProtectedTecFirstSlot(c) &&
                   c.professor !== outSlot.professor &&
                   !lessonMatchesSalaRegra(rule, c.disciplina) &&
                   !getTodasAllowedRooms(c.disciplina, c.isTecnico)
@@ -4470,7 +5035,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
 
   // Registrar explicitamente o horário de ALMOÇO / JANTAR na grade semanal de cada docente (Seg–Sex)
   for (const t of teachers) {
-    if (t.isTecnico) continue;
+    if (t.shift === 'TECNICO') continue;
     for (const d of DAYS) {
       const tbDay = teacherBusy.get(t.id)!.get(d.id)!;
       const tbKindDay = teacherBusyKind.get(t.id)!.get(d.id)!;
@@ -4704,8 +5269,8 @@ export function auditTimetable(
     paacDetails.push({ professor: p.id, atpcaGroup: grp, day, in67, in89, ok });
   }
 
-  // Auditar Turno Fixo dos professores não-técnicos
-  const regularShiftTeachers = teachers.filter((t) => !t.isTecnico);
+  // Auditar Turno Fixo dos professores com turno fixo (incluindo docentes técnicos que possuem turno fixo)
+  const regularShiftTeachers = teachers.filter((t) => hasFixedShift(t) || !t.isTecnico);
   const shiftViolations: string[] = [];
   let fixedShiftOk = 0;
   for (const t of regularShiftTeachers) {
@@ -4953,8 +5518,15 @@ export function auditTimetable(
     });
   }
 
-  // Auditar Professores Técnicos (blocos grandes e mínimo de dias na escola)
-  const tecTeachers = teachers.filter((t) => t.isTecnico);
+  // Auditar Professores Técnicos (blocos fechados e mínimo de dias na escola — exceto quem possui turno fixo)
+  const tecTeachers = teachers.filter((t) => requiresTecnicoClosedBlocks(t));
+  const exemptFixedShiftProfs = teachers
+    .filter(
+      (t) =>
+        hasFixedShift(t) &&
+        (t.isTecnico || options.allocations.some((a) => a.professor === t.id && a.isTecnico))
+    )
+    .map((t) => `${t.id} (${t.shift})`);
   const tecDetails: TecnicoTeacherAudit[] = [];
   let tecTeachersOk = 0;
   let tecTotalDaysUsed = 0;
@@ -5018,6 +5590,50 @@ export function auditTimetable(
     });
   }
 
+  // Auditar primeiras aulas do dia nas turmas do Técnico (Projeto de Vida, Eletiva, OE Mat e OE Port)
+  const auditTurmaMap = new Map(options.turmas.map((t) => [t.id, t]));
+  const auditTecTurmas = options.turmas.filter((t) => isTecnicoTurma(t.id, options.allocations));
+  const auditTecTurmasSet = new Set(auditTecTurmas.map((t) => t.id));
+  const tecFirstSlots = slots.filter(
+    (s) =>
+      (s.kind === 'AULA' || s.kind === 'ELETIVA') &&
+      auditTecTurmasSet.has(s.turma) &&
+      isTecnicoFirstPeriodDiscipline(s.disciplina, s.area) &&
+      typeof s.periodoId === 'number'
+  );
+  let tecFirstOk = 0;
+  const tecFirstViolations: string[] = [];
+  for (const s of tecFirstSlots) {
+    const tCfg = auditTurmaMap.get(s.turma);
+    const idx = tCfg ? tCfg.allowedPeriods.indexOf(s.periodoId as NumericPeriodId) : -1;
+    let inPrefix = idx === 0;
+    if (tCfg && idx > 0) {
+      inPrefix = true;
+      for (let k = 0; k < idx; k++) {
+        const prevP = tCfg.allowedPeriods[k];
+        const prevIsPrio = slots.some(
+          (o) =>
+            o !== s &&
+            (o.kind === 'AULA' || o.kind === 'ELETIVA') &&
+            o.turma === s.turma &&
+            o.dia === s.dia &&
+            o.periodoId === prevP &&
+            isTecnicoFirstPeriodDiscipline(o.disciplina, o.area)
+        );
+        if (!prevIsPrio) {
+          inPrefix = false;
+          break;
+        }
+      }
+    }
+    if (inPrefix) {
+      tecFirstOk++;
+    } else {
+      const dayShort = DAYS.find((d) => d.id === s.dia)?.short || s.dia;
+      tecFirstViolations.push(`${s.turma} (${dayShort} ${s.periodoId}ª: ${s.disciplina})`);
+    }
+  }
+
   return {
     totalExpectedAulas,
     totalPlacedAulas,
@@ -5037,7 +5653,14 @@ export function auditTimetable(
       totalDaysUsed: tecTotalDaysUsed,
       totalMinDaysPossible: tecTotalMinDaysPossible,
       totalGaps: tecTotalGaps,
+      exemptFixedShiftProfs,
       details: tecDetails,
+    },
+    tecnicoFirstPeriodsCompliance: {
+      ok: tecFirstOk,
+      total: tecFirstSlots.length,
+      violations: tecFirstViolations,
+      turmasChecked: auditTecTurmas.map((t) => t.id),
     },
     atpcgCompliance: {
       ok: atpcgOkProfs.size,
@@ -5113,7 +5736,7 @@ function scoreAudit(audit: ScheduleAudit, options: SolverOptions): number {
   score -= audit.intervaloDirigidoCompliance.waivedProfs.length * 600;
   score += audit.doubleLessonRatio * 140;
 
-  // Premiar mínimo de dias na escola e blocos contínuos sem janelas para docentes técnicos
+  // Premiar mínimo de dias na escola e blocos fechados sem janelas para docentes técnicos (sem turno fixo)
   const tecComp = audit.tecnicoTeacherCompliance;
   if (tecComp && tecComp.total > 0) {
     const extraTeacherDays = Math.max(0, tecComp.totalDaysUsed - tecComp.totalMinDaysPossible);
@@ -5124,6 +5747,12 @@ function scoreAudit(audit: ScheduleAudit, options: SolverOptions): number {
       0
     );
     score -= extraBlocks * 1500;
+  }
+
+  // Premiar Projeto de Vida, Eletiva e Orientação de Estudos (Mat/Port) nas primeiras aulas das turmas técnicas
+  const tecFirstComp = audit.tecnicoFirstPeriodsCompliance;
+  if (tecFirstComp && tecFirstComp.total > 0) {
+    score -= (tecFirstComp.total - tecFirstComp.ok) * 12000;
   }
 
   if (options.clusterTecnicoDays) {
@@ -5143,11 +5772,12 @@ function scoreAudit(audit: ScheduleAudit, options: SolverOptions): number {
 
 export function generateTimetable(options: SolverOptions): GeneratedTimetable {
   const baseSeed = options.seed ?? Date.now() % 100000;
-  const restarts = Math.max(1, Math.min(40, options.restarts ?? 14));
+  const restarts = Math.max(1, Math.min(40, options.restarts ?? 20));
+  const maxRescueRestarts = Math.min(40, restarts + 16);
   const targetMaxTecDays = getMinTecnicoDaysRequired(options);
 
   let best: GeneratedTimetable | null = null;
-  for (let r = 0; r < restarts; r++) {
+  for (let r = 0; r < maxRescueRestarts; r++) {
     const candidate = solveSingleAttempt(options, baseSeed + r * 997);
     if (!best || candidate.score > best.score) {
       best = candidate;
@@ -5160,20 +5790,778 @@ export function generateTimetable(options: SolverOptions): GeneratedTimetable {
       best.audit.roomCompliance.unroutedCount === 0 &&
       best.audit.roomRuleCompliance.every((rc) => rc.ok) &&
       best.audit.tecnicoTeacherCompliance.ok === best.audit.tecnicoTeacherCompliance.total &&
+      best.audit.tecnicoFirstPeriodsCompliance.ok === best.audit.tecnicoFirstPeriodsCompliance.total &&
       best.audit.lunchCompliance.ok === best.audit.lunchCompliance.total &&
       best.audit.lunchCompliance.formacaoTrimmedCount === 0 &&
       best.audit.paacCompliance.ok === best.audit.paacCompliance.total;
 
+    if (r >= restarts - 1 && allHardOk) {
+      break;
+    }
     if (
       allHardOk &&
-      ((best.audit.doubleLessonRatio >= 94 &&
+      ((best.audit.doubleLessonRatio >= 92 &&
         best.audit.tecnicoDaysUsed.length <= targetMaxTecDays &&
         best.audit.pureLpMatThuFriCount <= 4) ||
-        (r >= 9 && best.audit.doubleLessonRatio >= 80))
+        (r >= 11 && best.audit.doubleLessonRatio >= 85))
     ) {
       break;
     }
   }
 
   return best!;
+}
+
+// =========================================================================
+// MOTOR DE VALIDAÇÃO EM TEMPO REAL (CHOQUES DO TÉCNICO + BLOCOS FECHADOS)
+// =========================================================================
+
+export interface RealtimeTecnicoClash {
+  kind: 'TEACHER_CLASH' | 'TURMA_CLASH' | 'ROOM_CLASH' | 'SHIFT_VIOLATION';
+  professor: string;
+  isTecnicoInvolved: boolean;
+  dia: DayId;
+  periodoId: PeriodId;
+  turmas: string[];
+  disciplinas: string[];
+  sala?: string;
+  message: string;
+}
+
+export interface RealtimeTecnicoDayBlock {
+  dia: DayId;
+  periods: NumericPeriodId[];
+  blocks: NumericPeriodId[][];
+  gapPeriods: NumericPeriodId[];
+  turmas: string[];
+  isClosedBlock: boolean;
+}
+
+export interface RealtimeTecnicoTeacherStatus {
+  professor: string;
+  shift: WorkShiftId;
+  hasFixedShift: boolean;
+  requiresClosedBlocks: boolean;
+  totalAulas: number;
+  daysUsed: number;
+  minDaysPossible: number;
+  totalGaps: number;
+  clashesCount: number;
+  shiftViolationsCount: number;
+  dayBlocks: RealtimeTecnicoDayBlock[];
+  status: 'OK' | 'EXEMPT_FIXED_SHIFT' | 'WARNING_EXTRA_DAYS' | 'ERROR_GAP' | 'ERROR_CLASH' | 'ERROR_SHIFT';
+  summary: string;
+}
+
+export interface RealtimeValidationReport {
+  valid: boolean;
+  checkedAtMs: number;
+  elapsedMs: number;
+  clashes: RealtimeTecnicoClash[];
+  tecnicoClashesCount: number;
+  allTeacherClashesCount: number;
+  allTurmaClashesCount: number;
+  allRoomClashesCount: number;
+  closedBlockErrorsCount: number;
+  extraDaysWarningsCount: number;
+  firstPeriodViolationsCount: number;
+  firstPeriodViolations: string[];
+  tecnicoTeachers: RealtimeTecnicoTeacherStatus[];
+  errorSlotKeys: string[];
+}
+
+export interface RealtimeSwapSimulation {
+  ok: boolean;
+  severity: 'ok' | 'warning' | 'blocked';
+  reason: string;
+  createsClash: boolean;
+  breaksTecnicoClosedBlock: boolean;
+  breaksTecnicoFirstPeriod: boolean;
+  breaksLunch: boolean;
+  breaksRoom: boolean;
+  breaksShift: boolean;
+  adjustedIntervaloDirigido: boolean;
+}
+
+export function validateTecnicoRealtime(
+  slots: ScheduledSlot[],
+  teachers: TeacherConfig[],
+  turmas: TurmaConfig[],
+  allocations: AllocationRequirement[],
+  salas?: SalaAmbienteConfig[]
+): RealtimeValidationReport {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const teacherMap = new Map(teachers.map((t) => [t.id, t]));
+  const turmaMap = new Map(turmas.map((t) => [t.id, t]));
+  const activeSalas = salas && salas.length > 0 ? normalizeSalasConfig(salas) : [];
+  const capBySala = new Map(activeSalas.map((s) => [s.id, s.capacidadeSimultanea]));
+
+  const isProfTecnico = (profId: string): boolean => {
+    const t = teacherMap.get(profId);
+    if (t && (t.isTecnico || t.shift === 'TECNICO')) return true;
+    return allocations.some((a) => a.professor === profId && a.isTecnico);
+  };
+
+  const clashes: RealtimeTecnicoClash[] = [];
+  const errorSlotKeysSet = new Set<string>();
+  const clashesByProf = new Map<string, number>();
+
+  // 1. Verificar choques de horário de professores (O(N))
+  const profKeyMap = new Map<string, ScheduledSlot[]>();
+  const turmaKeyMap = new Map<string, ScheduledSlot[]>();
+  const roomKeyMap = new Map<string, ScheduledSlot[]>();
+
+  for (const s of slots) {
+    if (s.kind === 'ALMOCO') continue;
+    const pKey = `${s.professor}|${s.dia}|${s.periodoId}`;
+    const pArr = profKeyMap.get(pKey);
+    if (pArr) pArr.push(s);
+    else profKeyMap.set(pKey, [s]);
+
+    if (s.turma !== 'INSTITUCIONAL') {
+      const tKey = `${s.turma}|${s.dia}|${s.periodoId}`;
+      const tArr = turmaKeyMap.get(tKey);
+      if (tArr) tArr.push(s);
+      else turmaKeyMap.set(tKey, [s]);
+    }
+
+    if (s.kind === 'AULA' && s.sala && s.sala !== '-' && activeSalas.length > 0) {
+      const rKey = `${s.sala}|${s.dia}|${s.periodoId}`;
+      const rArr = roomKeyMap.get(rKey);
+      if (rArr) rArr.push(s);
+      else roomKeyMap.set(rKey, [s]);
+    }
+  }
+
+  let allTeacherClashesCount = 0;
+  let allTurmaClashesCount = 0;
+  let allRoomClashesCount = 0;
+
+  profKeyMap.forEach((arr) => {
+    if (arr.length <= 1) return;
+    allTeacherClashesCount++;
+    const sample = arr[0];
+    const dayShort = DAYS.find((d) => d.id === sample.dia)?.short || sample.dia;
+    const involvedTec = isProfTecnico(sample.professor) || arr.some((x) => x.isTecnico);
+    clashesByProf.set(sample.professor, (clashesByProf.get(sample.professor) || 0) + 1);
+    const turmasHit = Array.from(new Set(arr.map((x) => x.turma)));
+    const discsHit = Array.from(new Set(arr.map((x) => x.disciplina)));
+    arr.forEach((x) => {
+      if (x.turma !== 'INSTITUCIONAL') errorSlotKeysSet.add(`${x.turma}|${x.dia}|${x.periodoId}`);
+    });
+    clashes.push({
+      kind: 'TEACHER_CLASH',
+      professor: sample.professor,
+      isTecnicoInvolved: involvedTec,
+      dia: sample.dia,
+      periodoId: sample.periodoId,
+      turmas: turmasHit,
+      disciplinas: discsHit,
+      message: `Choque de horário: ${sample.professor} em ${dayShort} ${sample.periodoId}ª (${turmasHit.join(' × ')})`,
+    });
+  });
+
+  turmaKeyMap.forEach((arr) => {
+    if (arr.length <= 1) return;
+    allTurmaClashesCount++;
+    const sample = arr[0];
+    const dayShort = DAYS.find((d) => d.id === sample.dia)?.short || sample.dia;
+    const involvedTec = arr.some((x) => x.isTecnico || isProfTecnico(x.professor));
+    errorSlotKeysSet.add(`${sample.turma}|${sample.dia}|${sample.periodoId}`);
+    clashes.push({
+      kind: 'TURMA_CLASH',
+      professor: arr.map((x) => x.professor).join(' / '),
+      isTecnicoInvolved: involvedTec,
+      dia: sample.dia,
+      periodoId: sample.periodoId,
+      turmas: [sample.turma],
+      disciplinas: arr.map((x) => x.disciplina),
+      message: `Choque na turma ${sample.turma} em ${dayShort} ${sample.periodoId}ª (${arr.map((x) => x.professor).join(' × ')})`,
+    });
+  });
+
+  roomKeyMap.forEach((arr) => {
+    const salaId = arr[0].sala!;
+    const cap = capBySala.get(salaId) ?? 1;
+    if (arr.length <= cap) return;
+    allRoomClashesCount++;
+    const sample = arr[0];
+    const dayShort = DAYS.find((d) => d.id === sample.dia)?.short || sample.dia;
+    const involvedTec = arr.some((x) => x.isTecnico || isProfTecnico(x.professor));
+    arr.forEach((x) => errorSlotKeysSet.add(`${x.turma}|${x.dia}|${x.periodoId}`));
+    clashes.push({
+      kind: 'ROOM_CLASH',
+      professor: arr.map((x) => x.professor).join(' / '),
+      isTecnicoInvolved: involvedTec,
+      dia: sample.dia,
+      periodoId: sample.periodoId,
+      turmas: arr.map((x) => x.turma),
+      disciplinas: arr.map((x) => x.disciplina),
+      sala: salaId,
+      message: `Conflito na sala ${salaId} em ${dayShort} ${sample.periodoId}ª (${arr.map((x) => x.turma).join(' × ')})`,
+    });
+  });
+
+  // 2. Verificar blocos fechados e turno fixo de todos os professores técnicos
+  const tecProfList = teachers.filter((t) => isProfTecnico(t.id));
+  const tecnicoTeachers: RealtimeTecnicoTeacherStatus[] = [];
+  let closedBlockErrorsCount = 0;
+  let extraDaysWarningsCount = 0;
+
+  for (const t of tecProfList) {
+    const fixedShift = hasFixedShift(t);
+    const reqClosed = requiresTecnicoClosedBlocks(t);
+    const allowedSet = new Set<PeriodId>(SHIFT_DEFINITIONS[t.shift].periods);
+    if (SHIFT_DEFINITIONS[t.shift].mealSlot) allowedSet.add(SHIFT_DEFINITIONS[t.shift].mealSlot!);
+
+    const myAulas = slots.filter(
+      (s) => s.professor === t.id && s.kind === 'AULA' && typeof s.periodoId === 'number'
+    );
+    const myAllNonMeal = slots.filter((s) => s.professor === t.id && s.kind !== 'ALMOCO');
+
+    let shiftViolationsCount = 0;
+    if (fixedShift) {
+      for (const s of myAllNonMeal) {
+        if (!allowedSet.has(s.periodoId)) {
+          shiftViolationsCount++;
+          if (s.turma !== 'INSTITUCIONAL') errorSlotKeysSet.add(`${s.turma}|${s.dia}|${s.periodoId}`);
+          const dayShort = DAYS.find((d) => d.id === s.dia)?.short || s.dia;
+          clashes.push({
+            kind: 'SHIFT_VIOLATION',
+            professor: t.id,
+            isTecnicoInvolved: true,
+            dia: s.dia,
+            periodoId: s.periodoId,
+            turmas: [s.turma],
+            disciplinas: [s.disciplina],
+            message: `${t.id} fora do turno fixo ${t.shift} em ${dayShort} ${s.periodoId}ª (${s.turma})`,
+          });
+        }
+      }
+    }
+
+    const dayBlocks: RealtimeTecnicoDayBlock[] = [];
+    let totalGaps = 0;
+
+    for (const d of DAYS) {
+      const dSlots = myAulas
+        .filter((s) => s.dia === d.id)
+        .sort((a, b) => Number(a.periodoId) - Number(b.periodoId));
+      if (dSlots.length === 0) continue;
+
+      const uniquePeriods = Array.from(new Set(dSlots.map((s) => Number(s.periodoId) as NumericPeriodId))).sort(
+        (a, b) => a - b
+      );
+      const blocks: NumericPeriodId[][] = [];
+      const gapPeriods: NumericPeriodId[] = [];
+      let curBlock: NumericPeriodId[] = [uniquePeriods[0]];
+
+      for (let i = 1; i < uniquePeriods.length; i++) {
+        const prev = uniquePeriods[i - 1];
+        const curr = uniquePeriods[i];
+        if (curr === prev + 1) {
+          curBlock.push(curr);
+        } else {
+          blocks.push(curBlock);
+          for (let g = prev + 1; g < curr; g++) {
+            gapPeriods.push(g as NumericPeriodId);
+          }
+          curBlock = [curr];
+        }
+      }
+      blocks.push(curBlock);
+
+      const isClosedBlock = blocks.length <= 1 && gapPeriods.length === 0;
+      totalGaps += gapPeriods.length;
+
+      if (reqClosed && !isClosedBlock) {
+        dSlots.forEach((s) => errorSlotKeysSet.add(`${s.turma}|${s.dia}|${s.periodoId}`));
+      }
+
+      dayBlocks.push({
+        dia: d.id,
+        periods: uniquePeriods,
+        blocks,
+        gapPeriods,
+        turmas: Array.from(new Set(dSlots.map((s) => s.turma))),
+        isClosedBlock,
+      });
+    }
+
+    const daysUsed = dayBlocks.length;
+    const minDaysPossible = myAulas.length > 0 ? Math.max(1, Math.ceil(myAulas.length / 7)) : 0;
+    const clashesCount = clashesByProf.get(t.id) || 0;
+
+    let status: RealtimeTecnicoTeacherStatus['status'] = 'OK';
+    let summary = '';
+
+    if (clashesCount > 0) {
+      status = 'ERROR_CLASH';
+      summary = `${clashesCount} choque(s) de horário detectado(s)`;
+    } else if (shiftViolationsCount > 0) {
+      status = 'ERROR_SHIFT';
+      summary = `${shiftViolationsCount} aula(s) fora do turno fixo ${t.shift}`;
+    } else if (fixedShift) {
+      status = 'EXEMPT_FIXED_SHIFT';
+      summary = `Turno fixo ${t.shift} (isento de bloco fechado · 0 choques)`;
+    } else if (totalGaps > 0 || dayBlocks.some((db) => !db.isClosedBlock)) {
+      status = 'ERROR_GAP';
+      closedBlockErrorsCount++;
+      const badDays = dayBlocks
+        .filter((db) => !db.isClosedBlock)
+        .map(
+          (db) =>
+            `${DAYS.find((x) => x.id === db.dia)?.short}: janela(s) em ${db.gapPeriods.map((p) => `${p}ª`).join(', ')}`
+        );
+      summary = `Bloco quebrado (${badDays.join(' · ')})`;
+    } else if (daysUsed > minDaysPossible) {
+      status = 'WARNING_EXTRA_DAYS';
+      extraDaysWarningsCount++;
+      summary = `Blocos fechados OK, mas em ${daysUsed}d (mínimo ideal: ${minDaysPossible}d)`;
+    } else {
+      status = 'OK';
+      summary =
+        dayBlocks.length > 0
+          ? `Bloco fechado OK (${dayBlocks
+              .map(
+                (db) =>
+                  `${DAYS.find((x) => x.id === db.dia)?.short} ${db.periods[0]}ª–${db.periods[db.periods.length - 1]}ª`
+              )
+              .join(' · ')})`
+          : 'Sem aulas alocadas';
+    }
+
+    tecnicoTeachers.push({
+      professor: t.id,
+      shift: t.shift,
+      hasFixedShift: fixedShift,
+      requiresClosedBlocks: reqClosed,
+      totalAulas: myAulas.length,
+      daysUsed,
+      minDaysPossible,
+      totalGaps,
+      clashesCount,
+      shiftViolationsCount,
+      dayBlocks,
+      status,
+      summary,
+    });
+  }
+
+  // 3. Verificar primeiras aulas do dia nas turmas técnicas
+  const tecTurmasSet = new Set(turmas.filter((t) => isTecnicoTurma(t.id, allocations)).map((t) => t.id));
+  const firstPeriodViolations: string[] = [];
+  for (const s of slots) {
+    if (
+      (s.kind !== 'AULA' && s.kind !== 'ELETIVA') ||
+      !tecTurmasSet.has(s.turma) ||
+      !isTecnicoFirstPeriodDiscipline(s.disciplina, s.area) ||
+      typeof s.periodoId !== 'number'
+    ) {
+      continue;
+    }
+    const tCfg = turmaMap.get(s.turma);
+    const idx = tCfg ? tCfg.allowedPeriods.indexOf(s.periodoId as NumericPeriodId) : -1;
+    let inPrefix = idx === 0;
+    if (tCfg && idx > 0) {
+      inPrefix = true;
+      for (let k = 0; k < idx; k++) {
+        const prevP = tCfg.allowedPeriods[k];
+        const prevIsPrio = slots.some(
+          (o) =>
+            o !== s &&
+            (o.kind === 'AULA' || o.kind === 'ELETIVA') &&
+            o.turma === s.turma &&
+            o.dia === s.dia &&
+            o.periodoId === prevP &&
+            isTecnicoFirstPeriodDiscipline(o.disciplina, o.area)
+        );
+        if (!prevIsPrio) {
+          inPrefix = false;
+          break;
+        }
+      }
+    }
+    if (!inPrefix) {
+      const dayShort = DAYS.find((d) => d.id === s.dia)?.short || s.dia;
+      firstPeriodViolations.push(`${s.turma} (${dayShort} ${s.periodoId}ª: ${s.disciplina})`);
+      errorSlotKeysSet.add(`${s.turma}|${s.dia}|${s.periodoId}`);
+    }
+  }
+
+  const tecnicoClashesCount = clashes.filter((c) => c.isTecnicoInvolved).length;
+  const elapsedMs = Math.max(0, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+
+  return {
+    valid:
+      clashes.length === 0 &&
+      closedBlockErrorsCount === 0 &&
+      firstPeriodViolations.length === 0,
+    checkedAtMs: Date.now(),
+    elapsedMs: Number(elapsedMs.toFixed(2)),
+    clashes,
+    tecnicoClashesCount,
+    allTeacherClashesCount,
+    allTurmaClashesCount,
+    allRoomClashesCount,
+    closedBlockErrorsCount,
+    extraDaysWarningsCount,
+    firstPeriodViolationsCount: firstPeriodViolations.length,
+    firstPeriodViolations,
+    tecnicoTeachers,
+    errorSlotKeys: Array.from(errorSlotKeysSet),
+  };
+}
+
+export function simulateSwapRealtime(params: {
+  slots: ScheduledSlot[];
+  originSlot: ScheduledSlot;
+  targetDia: DayId;
+  targetPeriod: NumericPeriodId;
+  targetSlot?: ScheduledSlot;
+  teachers: TeacherConfig[];
+  turmas: TurmaConfig[];
+  allocations: AllocationRequirement[];
+  salas: SalaAmbienteConfig[];
+  regrasSalas: RegraSalaDisciplina[];
+  tecnicoRoomMode: TecnicoRoomMode;
+  tecnicoRoomId?: string;
+  tecnicoRoomId2?: string;
+}): RealtimeSwapSimulation {
+  const {
+    slots,
+    originSlot,
+    targetDia,
+    targetPeriod,
+    targetSlot,
+    teachers,
+    turmas,
+    allocations,
+    salas,
+    regrasSalas,
+    tecnicoRoomMode,
+    tecnicoRoomId,
+    tecnicoRoomId2,
+  } = params;
+
+  const teacherMap = new Map(teachers.map((t) => [t.id, t]));
+  const originDia = originSlot.dia;
+  const originPeriod = originSlot.periodoId as NumericPeriodId;
+  let adjustedIntervaloDirigido = false;
+
+  const checkMove = (
+    moving: ScheduledSlot,
+    destDia: DayId,
+    destP: NumericPeriodId,
+    ignored?: ScheduledSlot
+  ): { ok: boolean; reason: string; kind?: 'shift' | 'clash' | 'lunch' } => {
+    const prof = teacherMap.get(moving.professor);
+    if (!prof) return { ok: true, reason: '' };
+    if (!SHIFT_DEFINITIONS[prof.shift].periods.includes(destP)) {
+      return {
+        ok: false,
+        kind: 'shift',
+        reason: `${moving.professor} (${prof.shift}) não atende na ${destP}ª aula.`,
+      };
+    }
+    const clash = slots.find(
+      (s) =>
+        s !== moving &&
+        s !== ignored &&
+        s.kind !== 'ALMOCO' &&
+        s.professor === moving.professor &&
+        s.dia === destDia &&
+        s.periodoId === destP
+    );
+    if (clash) {
+      const dayShort = DAYS.find((d) => d.id === destDia)?.short || destDia;
+      return {
+        ok: false,
+        kind: 'clash',
+        reason: `Choque: ${moving.professor} já está em ${clash.turma === 'INSTITUCIONAL' ? clash.disciplina : clash.turma} (${dayShort} ${destP}ª).`,
+      };
+    }
+    const daySlotsFiltered = slots.filter(
+      (s) =>
+        s.professor === moving.professor &&
+        s.dia === destDia &&
+        s.kind !== 'ALMOCO' &&
+        s !== moving &&
+        s !== ignored
+    );
+    const dayOcc = new Set<PeriodId>(daySlotsFiltered.map((s) => s.periodoId));
+    const dayKinds = new Map<PeriodId, SlotKind>();
+    daySlotsFiltered.forEach((s) => dayKinds.set(s.periodoId, s.kind));
+    dayOcc.add(destP);
+    dayKinds.set(destP, moving.kind);
+    const lunchRes = computeTeacherDayLunchBreak(prof, dayOcc, dayKinds);
+    if (!lunchRes.ok) {
+      const intSlot = slots.find(
+        (s) => s.professor === moving.professor && s.dia === destDia && s.kind === 'INTERVALO_DIRIGIDO'
+      );
+      if (intSlot) {
+        const wo = new Set(dayOcc);
+        wo.delete(intSlot.periodoId);
+        const woK = new Map(dayKinds);
+        woK.delete(intSlot.periodoId);
+        if (computeTeacherDayLunchBreak(prof, wo, woK).ok) {
+          adjustedIntervaloDirigido = true;
+          return { ok: true, reason: '' };
+        }
+      }
+      return {
+        ok: false,
+        kind: 'lunch',
+        reason: `${moving.professor} ficaria sem 60m de almoço/jantar na ${DAYS.find((d) => d.id === destDia)?.short}.`,
+      };
+    }
+    return { ok: true, reason: '' };
+  };
+
+  const c1 = checkMove(originSlot, targetDia, targetPeriod, targetSlot);
+  if (!c1.ok) {
+    return {
+      ok: false,
+      severity: 'blocked',
+      reason: c1.reason,
+      createsClash: c1.kind === 'clash',
+      breaksTecnicoClosedBlock: false,
+      breaksTecnicoFirstPeriod: false,
+      breaksLunch: c1.kind === 'lunch',
+      breaksRoom: false,
+      breaksShift: c1.kind === 'shift',
+      adjustedIntervaloDirigido,
+    };
+  }
+  if (targetSlot) {
+    const c2 = checkMove(targetSlot, originDia, originPeriod, originSlot);
+    if (!c2.ok) {
+      return {
+        ok: false,
+        severity: 'blocked',
+        reason: c2.reason,
+        createsClash: c2.kind === 'clash',
+        breaksTecnicoClosedBlock: false,
+        breaksTecnicoFirstPeriod: false,
+        breaksLunch: c2.kind === 'lunch',
+        breaksRoom: false,
+        breaksShift: c2.kind === 'shift',
+        adjustedIntervaloDirigido,
+      };
+    }
+  }
+
+  const previewSlots = slots.map((s) => {
+    if (s === originSlot) return { ...s, dia: targetDia, periodoId: targetPeriod };
+    if (targetSlot && s === targetSlot) return { ...s, dia: originDia, periodoId: originPeriod };
+    return s;
+  });
+
+  // Validar salas ambientes nos 2 horários tocados
+  const activeSalas = normalizeSalasConfig(salas);
+  const resolvedTecRoomIds = resolveTecnicoRoomIds(activeSalas, {
+    tecnicoRoomMode,
+    tecnicoRoomId,
+    tecnicoRoomId2,
+  });
+  const activeTodasRules = normalizeRegrasSalasConfig(regrasSalas, activeSalas).filter((r) => r.modo === 'TODAS');
+  const periodFitsRooms = (checkDia: DayId, checkP: NumericPeriodId): boolean => {
+    if (activeSalas.length === 0) return true;
+    const pSlots = previewSlots.filter((s) => s.kind === 'AULA' && s.dia === checkDia && s.periodoId === checkP);
+    const items = pSlots.map((s, idx) => {
+      const tRule = activeTodasRules.find((r) => lessonMatchesSalaRegra(r, s.disciplina));
+      let allowedIds: Set<string> | undefined = tRule ? new Set(tRule.salaIds) : undefined;
+      if (resolvedTecRoomIds.length > 0 && s.isTecnico) allowedIds = new Set(resolvedTecRoomIds);
+      return {
+        key: `${idx}`,
+        disciplina: s.disciplina,
+        area: s.area || 'OUTRAS',
+        professor: s.professor,
+        allowedRoomIds: allowedIds,
+      };
+    });
+    return matchPeriodSlotsToRooms(items, activeSalas) !== null;
+  };
+
+  if (!periodFitsRooms(targetDia, targetPeriod) || !periodFitsRooms(originDia, originPeriod)) {
+    return {
+      ok: false,
+      severity: 'blocked',
+      reason: 'Conflito de Sala Ambiente (sala exclusiva ou capacidade esgotada).',
+      createsClash: false,
+      breaksTecnicoClosedBlock: false,
+      breaksTecnicoFirstPeriod: false,
+      breaksLunch: false,
+      breaksRoom: true,
+      breaksShift: false,
+      adjustedIntervaloDirigido,
+    };
+  }
+
+  // Validação em tempo real de choques do técnico, blocos fechados e primeiras aulas
+  const beforeReport = validateTecnicoRealtime(slots, teachers, turmas, allocations);
+  const afterReport = validateTecnicoRealtime(previewSlots, teachers, turmas, allocations);
+
+  const createsClash = afterReport.allTeacherClashesCount > beforeReport.allTeacherClashesCount ||
+    afterReport.allTurmaClashesCount > beforeReport.allTurmaClashesCount;
+  const breaksTecnicoClosedBlock = afterReport.closedBlockErrorsCount > beforeReport.closedBlockErrorsCount;
+  const breaksTecnicoFirstPeriod = afterReport.firstPeriodViolationsCount > beforeReport.firstPeriodViolationsCount;
+
+  if (createsClash) {
+    return {
+      ok: false,
+      severity: 'blocked',
+      reason: afterReport.clashes[0]?.message || 'Esta troca cria choque de horário.',
+      createsClash: true,
+      breaksTecnicoClosedBlock,
+      breaksTecnicoFirstPeriod,
+      breaksLunch: false,
+      breaksRoom: false,
+      breaksShift: false,
+      adjustedIntervaloDirigido,
+    };
+  }
+
+  if (breaksTecnicoClosedBlock) {
+    const brokenProf = afterReport.tecnicoTeachers.find((t) => t.status === 'ERROR_GAP');
+    return {
+      ok: false,
+      severity: 'warning',
+      reason: brokenProf
+        ? `Quebra bloco fechado de ${brokenProf.professor}: ${brokenProf.summary}`
+        : 'Quebra bloco fechado de professor técnico sem turno fixo.',
+      createsClash: false,
+      breaksTecnicoClosedBlock: true,
+      breaksTecnicoFirstPeriod,
+      breaksLunch: false,
+      breaksRoom: false,
+      breaksShift: false,
+      adjustedIntervaloDirigido,
+    };
+  }
+
+  if (breaksTecnicoFirstPeriod) {
+    return {
+      ok: false,
+      severity: 'warning',
+      reason: `Move aula prioritária do Técnico (PV/Eletiva/OE Mat/OE Port) para fora das primeiras aulas do dia.`,
+      createsClash: false,
+      breaksTecnicoClosedBlock: false,
+      breaksTecnicoFirstPeriod: true,
+      breaksLunch: false,
+      breaksRoom: false,
+      breaksShift: false,
+      adjustedIntervaloDirigido,
+    };
+  }
+
+  return {
+    ok: true,
+    severity: 'ok',
+    reason: 'Troca válida (0 choques, blocos fechados preservados).',
+    createsClash: false,
+    breaksTecnicoClosedBlock: false,
+    breaksTecnicoFirstPeriod: false,
+    breaksLunch: false,
+    breaksRoom: false,
+    breaksShift: false,
+    adjustedIntervaloDirigido,
+  };
+}
+
+export function autoBalanceOverflowTeachers(
+  teachers: TeacherConfig[],
+  allocations: AllocationRequirement[]
+): {
+  teachers: TeacherConfig[];
+  allocations: AllocationRequirement[];
+  transfers: string[];
+} {
+  let nextAllocs = allocations.map((a) => ({ ...a }));
+  let nextTeachers = teachers.map((t) => ({ ...t }));
+  const transfers: string[] = [];
+
+  const pickBestReceiver = (
+    ov: TeacherConfig,
+    targetShift: 'T1' | 'T2',
+    candAlloc: AllocationRequirement
+  ): TeacherConfig | undefined => {
+    const discUpper = candAlloc.disciplina.trim().toUpperCase();
+    const eligible = nextTeachers.filter(
+      (r) =>
+        r.id !== ov.id &&
+        r.shift === targetShift &&
+        getAtpcaGroupForArea(r.area) === getAtpcaGroupForArea(ov.area) &&
+        r.totalAulas + candAlloc.aulas <= 32 &&
+        (targetShift === 'T1' ? r.emAulas <= 10 : r.efafAulas <= 10)
+    );
+    if (eligible.length === 0) return undefined;
+    eligible.sort((a, b) => {
+      const aSameDisc = nextAllocs.some(
+        (x) => x.professor === a.id && x.disciplina.trim().toUpperCase() === discUpper
+      )
+        ? 1
+        : 0;
+      const bSameDisc = nextAllocs.some(
+        (x) => x.professor === b.id && x.disciplina.trim().toUpperCase() === discUpper
+      )
+        ? 1
+        : 0;
+      if (bSameDisc !== aSameDisc) return bSameDisc - aSameDisc;
+      const aSameArea = a.area === ov.area ? 1 : 0;
+      const bSameArea = b.area === ov.area ? 1 : 0;
+      if (bSameArea !== aSameArea) return bSameArea - aSameArea;
+      return a.totalAulas - b.totalAulas;
+    });
+    return eligible[0];
+  };
+
+  for (let pass = 0; pass < 6; pass++) {
+    let movedAny = false;
+    for (const ov of nextTeachers) {
+      if (ov.shift === 'TECNICO' || ov.shift === 'T3') continue;
+      if (ov.shift === 'T2' && ov.efafAulas > 10) {
+        const candAlloc =
+          nextAllocs.find(
+            (a) => a.professor === ov.id && !a.isEletiva && /^[6789]/.test(a.turma) && a.aulas <= 2
+          ) ||
+          nextAllocs.find(
+            (a) => a.professor === ov.id && !a.isEletiva && /^[6789]/.test(a.turma) && a.aulas <= 4
+          );
+        const receiver = candAlloc ? pickBestReceiver(ov, 'T1', candAlloc) : undefined;
+        if (candAlloc && receiver) {
+          candAlloc.professor = receiver.id;
+          ov.efafAulas -= candAlloc.aulas;
+          ov.totalAulas -= candAlloc.aulas;
+          receiver.efafAulas += candAlloc.aulas;
+          receiver.totalAulas += candAlloc.aulas;
+          if (ov.efafAulas <= 10) ov.shiftIncompatibilityWarning = undefined;
+          transfers.push(`${candAlloc.turma} (${candAlloc.disciplina}, ${candAlloc.aulas}a): ${ov.id} → ${receiver.id}`);
+          movedAny = true;
+        }
+      } else if (ov.shift === 'T1' && ov.emAulas > 10) {
+        const candAlloc =
+          nextAllocs.find(
+            (a) => a.professor === ov.id && !a.isEletiva && !/^[6789]/.test(a.turma) && a.aulas <= 2
+          ) ||
+          nextAllocs.find(
+            (a) => a.professor === ov.id && !a.isEletiva && !/^[6789]/.test(a.turma) && a.aulas <= 4
+          );
+        const receiver = candAlloc ? pickBestReceiver(ov, 'T2', candAlloc) : undefined;
+        if (candAlloc && receiver) {
+          candAlloc.professor = receiver.id;
+          ov.emAulas -= candAlloc.aulas;
+          ov.totalAulas -= candAlloc.aulas;
+          receiver.emAulas += candAlloc.aulas;
+          receiver.totalAulas += candAlloc.aulas;
+          if (ov.emAulas <= 10) ov.shiftIncompatibilityWarning = undefined;
+          transfers.push(`${candAlloc.turma} (${candAlloc.disciplina}, ${candAlloc.aulas}a): ${ov.id} → ${receiver.id}`);
+          movedAny = true;
+        }
+      }
+    }
+    if (!movedAny) break;
+  }
+
+  return { teachers: nextTeachers, allocations: nextAllocs, transfers };
 }

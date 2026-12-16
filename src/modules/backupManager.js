@@ -1,4 +1,5 @@
 import { db, collection, getDocs, doc, writeBatch, setDoc, resolveClientCollectionName } from '../lib/database';
+import { getAuthHeaders } from '../lib/auth';
 import { registrarLogAuditoria } from './auditLogger';
 import { obterAnoLetivoVigente } from './anoLetivoHelper';
 
@@ -448,10 +449,9 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
   let extracaoServidorOk = false;
   if (typeof fetch === 'function') {
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('clovis_auth_token') : null;
       const resp = await fetch('/api/admin/backup-completo', {
         method: 'GET',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: getAuthHeaders(),
         cache: 'no-store'
       });
       if (resp.ok) {
@@ -1057,7 +1057,7 @@ export async function exportarBaseAlunosCSV(e) {
           return escapeCSV(qtdAbaixo);
         }
         if (k === 'tutor_2026') {
-          return escapeCSV(aluno.tutor_2026 || aluno.tutor || '');
+          return escapeCSV(aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || '');
         }
         if (k === 'projeto_vida_2026') {
           return escapeCSV(aluno.projeto_vida_2026 || aluno.projeto_vida || aluno.projetoDeVida || '');
@@ -1276,7 +1276,6 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress, opcoesRe
       return { sucesso: false, totalDocs: 0 };
     }
 
-    const authToken = typeof localStorage !== 'undefined' ? localStorage.getItem('clovis_auth_token') || '' : '';
     let totalProcessados = 0;
     let totalUpserted = 0;
     let totalModified = 0;
@@ -1292,10 +1291,7 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress, opcoesRe
         const lote = chunks[chunkIdx];
         const resp = await fetch('/api/admin/restaurar-backup-colecao', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-          },
+          headers: getAuthHeaders(),
           body: JSON.stringify({
             colecao: colName,
             documentos: lote,
@@ -1335,10 +1331,7 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress, opcoesRe
     // Finaliza no servidor: invalida caches em RAM, dispara SSE para todos os usuários e registra auditoria
     const finResp = await fetch('/api/admin/restaurar-backup-finalizar', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-      },
+      headers: getAuthHeaders(),
       body: JSON.stringify({
         colecoes: colecoesRestauradas,
         modo,
@@ -1399,7 +1392,6 @@ export async function restaurarBackupCompleto(conteudoJSON, onProgress, opcoesRe
         window.carregarModelos,
         window.carregarColunasPersonalizadas,
         window.carregarLogsAuditoria,
-        window.atualizarDashboardGraficos,
         window.applyStudentFilters
       ];
 

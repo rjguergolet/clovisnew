@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db, collection, getDocs, addDoc, updateDoc, doc, deleteDoc, onSnapshot } from '../lib/database';
+import { getAuthHeaders } from '../lib/auth';
 import { ehRegistroDoAnoVigente, obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
 import {
   CATEGORIAS_AGENDA,
@@ -253,9 +254,8 @@ export default function AgendaPEI() {
     let ativo = true;
     const carregarBimestresAno = (anoAlvo) => {
       const anoRef = Number(anoAlvo) || obterAnoLetivoVigente();
-      const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
       fetch(`/api/calendario/bimestres?ano=${anoRef}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
+        headers: getAuthHeaders()
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
@@ -291,13 +291,9 @@ export default function AgendaPEI() {
     if (!podeEditarAgenda) return;
     setSalvandoBimestres(true);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
       const resp = await fetch('/api/calendario/bimestres', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ anoLetivo: anoLetivoVigente, bimestres: bimestresForm })
       });
       const data = await resp.json().catch(() => ({}));
@@ -321,13 +317,9 @@ export default function AgendaPEI() {
     if (!podeEditarAgenda || sincronizandoCalendario2026) return;
     setSincronizandoCalendario2026(true);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
-      const resp = await fetch('/api/calendario/sincronizar-2026', {
+      const resp = await fetch('/api/calendario/sincronizar-ano', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ anoLetivo: anoLetivoVigente })
       });
       const data = await resp.json().catch(() => ({}));

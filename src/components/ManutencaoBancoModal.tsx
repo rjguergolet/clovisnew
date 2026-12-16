@@ -10,6 +10,7 @@ import {
   Trash2,
   X
 } from 'lucide-react';
+import { getAuthHeaders } from '../lib/auth';
 
 interface AcaoLimpeza {
   id: string;
@@ -51,13 +52,6 @@ interface DbHealthResponse {
 interface ManutencaoBancoModalProps {
   isOpen: boolean;
   onClose: () => void;
-}
-
-function getAuthHeaders(): Record<string, string> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
 }
 
 function formatarTamanhoKB(kb: number): string {

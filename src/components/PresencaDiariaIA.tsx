@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { db, collection, getDocs, setDoc, doc, onSnapshot } from '../lib/database';
+import { getAuthHeaders } from '../lib/auth';
 import { notifyCollectionChanged } from '../lib/mongoDatabaseBridge';
 import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
 import { isAlunoAtivo } from '../utils';
@@ -452,6 +453,7 @@ export default function PresencaDiariaIA() {
     const carregarDoBanco = async (isBackgroundSync: boolean) => {
       try {
         const res = await fetch(`/api/db/frequencia_diaria/${encodeURIComponent(docId)}?fresh=1`, {
+          headers: getAuthHeaders(),
           cache: 'no-store'
         });
         if (cancelado || reqSeq !== loadReqSeqRef.current) return;
@@ -1811,13 +1813,9 @@ export default function PresencaDiariaIA() {
       setEstadoAutoSave('salvando');
 
       try {
-        const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : null;
         const res = await fetch(`/api/db/frequencia_diaria/${encodeURIComponent(docId)}`, {
           method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload)
         });
 
@@ -1924,14 +1922,10 @@ export default function PresencaDiariaIA() {
       if (Object.keys(registrosDelta).length === 0) return;
 
       try {
-        const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : null;
         fetch(`/api/db/frequencia_diaria/${encodeURIComponent(docId)}`, {
           method: 'PUT',
           keepalive: true,
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload)
         }).catch(() => {});
       } catch {}
@@ -2150,7 +2144,7 @@ export default function PresencaDiariaIA() {
     try {
       const res = await fetch('/api/ai/mensagem-faltosos-dia', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           data: dataSelecionada,
           anoLetivo: ANO_LETIVO_OPERACAO,
@@ -2218,7 +2212,7 @@ export default function PresencaDiariaIA() {
     try {
       const res = await fetch('/api/ai/analise-comportamental-2027', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           turma: escopoAnalise,
           dataReferencia: dataSelecionada,

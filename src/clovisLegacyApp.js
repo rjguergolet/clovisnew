@@ -44,7 +44,7 @@
       }
 
       import { initializeApp, deleteApp, getApps, getApp } from "./lib/appBridge";
-      import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "./lib/auth";
+      import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, updatePassword, getAuthHeaders } from "./lib/auth";
       import { initializeDatabase, memoryLocalCache, doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, getCountFromServer, query, where, limit, orderBy, startAfter, writeBatch, onSnapshot, arrayUnion, getDatabaseClient } from "./lib/database";
       import { matchUsuarioProfessor, isRealProfessorName, isSameProfessor, extrairEMigrarDocentesDoHorario, isRegularTeachingClass } from "./utils";
       import { gerarESalvarDossieAlunoPdf } from "./utils/dossiePdfExport";
@@ -92,7 +92,6 @@
           atualizarRotulosAnoLetivoUI(ev?.detail || obterAnoLetivoVigente());
           try {
             if (typeof window.applyStudentFilters === "function") window.applyStudentFilters();
-            if (typeof window.atualizarDashboardGraficos === "function") window.atualizarDashboardGraficos();
             if (typeof window.renderBuscaAtiva === "function") window.renderBuscaAtiva();
           } catch (_) {}
         });
@@ -590,8 +589,6 @@
             
             if (typeof window.showToast === "function") {
               window.showToast(`Registro excluído com sucesso!`, 'success', 4000);
-            } else {
-              alert('Registro excluído com sucesso!');
             }
 
             // Recarregar os dados na tela com base na coleção afetada
@@ -632,8 +629,8 @@
             console.error('Erro ao excluir:', error);
             if (typeof window.showErrorToast === "function") {
               window.showErrorToast('Erro ao excluir o registro.', error);
-            } else {
-              alert('Erro ao excluir o registro.');
+            } else if (typeof window.showToast === "function") {
+              window.showToast('Erro ao excluir o registro.', 'error', 4000);
             }
           }
         }
@@ -4253,8 +4250,9 @@
       // APLICAR TRAVAS DE EDIÇÃO NO DOSSIÊ/FICHA DO ESTUDANTE
       window.aplicarTravasEdicaoFichaAluno = function() {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        const isProfessor = (role === "PROFESSOR_PAAC");
-        const isCGPG = (role === "CGPG");
+        const roleNormLock = window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase();
+        const isProfessor = ["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(roleNormLock);
+        const isCGPG = (roleNormLock === "CGPG");
 
         const elStatus = document.getElementById("modal-edit-status");
         const elSegmento = document.getElementById("modal-edit-segmento");
@@ -4549,7 +4547,8 @@
         const btnModoPlanilha = document.getElementById("btn-modo-planilha");
         const btnAtribuirLote = document.getElementById("btn-atribuir-lote");
 
-        if (role === "PROFESSOR_PAAC" || role === "CGPG") {
+        const roleNormAlunos = window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase();
+        if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC", "CGPG"].includes(roleNormAlunos)) {
           if (btnNovoAluno) btnNovoAluno.classList.add("hidden");
           if (btnImportarSed) btnImportarSed.classList.add("hidden");
           if (btnModoPlanilha) btnModoPlanilha.classList.add("hidden");
@@ -4656,7 +4655,7 @@
         // 7. Acesso ao Módulo de Auditoria (Exclusivo para DIRETOR / SENIOR_GOE)
         const btnAuditoria = document.getElementById("container-btn-auditoria");
         if (btnAuditoria) {
-          if (role === "DIRETOR" || role === "SENIOR_GOE") {
+          if (role === "DIRETOR" || role === "SENIOR_GOE" || role === "VICE_DIRETOR") {
             btnAuditoria.classList.remove("hidden");
           } else {
             btnAuditoria.classList.add("hidden");
@@ -5808,12 +5807,6 @@
         }
         if (typeof window.atualizarCentralPrioridadesBaSeAberta === "function") {
           window.atualizarCentralPrioridadesBaSeAberta();
-        }
-        if (typeof window.atualizarDashboardAtrasos === "function") {
-          const containerDashAtrasos = document.getElementById("content-dashboard-atrasos");
-          if (containerDashAtrasos && !containerDashAtrasos.classList.contains("hidden")) {
-            window.atualizarDashboardAtrasos();
-          }
         }
         if (typeof window.renderBuscaAtivaAtrasos === "function" && !window._renderizandoBuscaAtivaAtrasos) {
           const baAtrasosEl = document.getElementById("ba-aba-atrasos-container");
@@ -8023,7 +8016,9 @@ Yasmin Seline`;
           // Buscar histórico de boletins anteriores salvos
           let historicoBoletins = [];
           try {
-            const respHist = await fetch("/api/db/boletins_frequencia?_sort=data&_order=desc&_limit=7");
+            const respHist = await fetch("/api/db/boletins_frequencia?_sort=data&_order=desc&_limit=7", {
+              headers: getAuthHeaders()
+            });
             if (respHist.ok) {
               historicoBoletins = await respHist.json();
             }
@@ -8034,7 +8029,7 @@ Yasmin Seline`;
           // Enviar requisição para a IA
           const response = await fetch("/api/ai/boletim-diario", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: getAuthHeaders(),
             body: JSON.stringify({
               data: dataFormatadaPtBr,
               turno: turnoVal,
@@ -8222,7 +8217,13 @@ Yasmin Seline`;
         }
 
         const encoded = encodeURIComponent(texto);
-        window.open(`https://web.whatsapp.com/send?text=${encoded}`, "_blank");
+        const a = document.createElement("a");
+        a.href = `https://web.whatsapp.com/send?text=${encoded}`;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
       };
 
       // 9. Copiar Relatório da Equipe Gestora
@@ -8306,7 +8307,7 @@ Yasmin Seline`;
 
           const resp = await fetch("/api/db/boletins_frequencia", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: getAuthHeaders(),
             body: JSON.stringify(payload)
           });
 
@@ -10397,7 +10398,7 @@ Yasmin Seline`;
 
           const res = await fetch('/api/ai/busca-ativa-mensagem', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getAuthHeaders(),
             body: JSON.stringify(payload)
           });
 
@@ -13706,7 +13707,6 @@ Yasmin Seline`;
 
           if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
           if (typeof applyStudentFilters === "function") applyStudentFilters();
-          if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
           if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
 
         } catch (err) {
@@ -13783,10 +13783,9 @@ Yasmin Seline`;
             modal.classList.remove("hidden");
 
             try {
-              const authToken = localStorage.getItem("clovis_auth_token") || "";
               const resp = await fetch("/api/admin/virada-ano-preview", {
                 method: "GET",
-                headers: authToken ? { Authorization: `Bearer ${authToken}` } : {}
+                headers: getAuthHeaders()
               });
               if (resp.ok && previewBox) {
                 const p = await resp.json();
@@ -13887,13 +13886,9 @@ Yasmin Seline`;
             btnConfirmarViradaFinal.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>2/2 Consolidando Novo Ano Letivo...</span>`;
 
             // PASSO 2: Executar consolidação atômica e corte anual no servidor
-            const authToken = localStorage.getItem("clovis_auth_token") || "";
             const response = await fetch("/api/admin/virada-ano-letivo", {
               method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-              },
+              headers: getAuthHeaders(),
               body: JSON.stringify({
                 confirmacao: "VIRADA DE ANO",
                 backupConfirmado: true
@@ -13963,7 +13958,6 @@ Yasmin Seline`;
             if (typeof window.carregarFrequenciaDiariaParaBuscaAtiva === "function") await window.carregarFrequenciaDiariaParaBuscaAtiva(true);
             if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
             if (typeof applyStudentFilters === "function") applyStudentFilters();
-            if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
             if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
 
             window.dispatchEvent(new CustomEvent("studentsdataupdated"));
@@ -14038,7 +14032,6 @@ Yasmin Seline`;
 
           if (typeof populateFilterSelects === "function") populateFilterSelects([]);
           if (typeof applyStudentFilters === "function") applyStudentFilters();
-          if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
           if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
 
         } catch (error) {
@@ -14093,12 +14086,9 @@ Yasmin Seline`;
         if (modal) modal.classList.remove("hidden");
 
         try {
-          const authToken = localStorage.getItem("clovis_auth_token") || "";
           const resp = await fetch("/api/admin/alunos-nao-ativos-preview", {
             method: "GET",
-            headers: {
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-            }
+            headers: getAuthHeaders()
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || !data?.sucesso) {
@@ -14171,13 +14161,9 @@ Yasmin Seline`;
         }
 
         try {
-          const authToken = localStorage.getItem("clovis_auth_token") || "";
           const resp = await fetch("/api/admin/excluir-alunos-nao-ativos", {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-            },
+            headers: getAuthHeaders(),
             body: JSON.stringify({ confirmacao: "CONFIRMAR" })
           });
 
@@ -14212,7 +14198,6 @@ Yasmin Seline`;
 
           if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
           if (typeof applyStudentFilters === "function") applyStudentFilters();
-          if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
           if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
 
           window.dispatchEvent(new CustomEvent("studentsdataupdated"));
@@ -15094,7 +15079,11 @@ Yasmin Seline`;
               const mailtoUrl = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(corpo)}`;
 
               try {
-                window.open(mailtoUrl, '_blank');
+                const a = document.createElement("a");
+                a.href = mailtoUrl;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
               } catch (mErr) {
                 window.location.href = mailtoUrl;
               }
@@ -15440,7 +15429,7 @@ Yasmin Seline`;
         if (!file) return;
 
         if (!file.type.startsWith("image/")) {
-          alert("Por favor selecione um arquivo de imagem válido (PNG, SVG, JPG, WEBP ou ICO).");
+          window.showToast?.("Por favor selecione um arquivo de imagem válido (PNG, SVG, JPG, WEBP ou ICO).", "warning");
           return;
         }
 
@@ -15528,7 +15517,7 @@ Yasmin Seline`;
       window.salvarLogoEscolaDefinitivo = async function() {
         const dataUrl = window._novoLogoDataUrlTemporario;
         if (!dataUrl) {
-          alert("Por favor selecione uma imagem antes de salvar.");
+          window.showToast?.("Por favor selecione uma imagem antes de salvar.", "warning");
           return;
         }
 
@@ -15553,8 +15542,6 @@ Yasmin Seline`;
 
           if (typeof window.showToast === "function") {
             window.showToast("Logotipo da escola e Favicon atualizados com sucesso!", "success", 4000);
-          } else {
-            alert("Logotipo da escola e Favicon atualizados com sucesso!");
           }
 
           const statusEl = document.getElementById("status-upload-logo");
@@ -15564,7 +15551,7 @@ Yasmin Seline`;
           }
         } catch (err) {
           console.error("Erro ao salvar logotipo da escola:", err);
-          alert("Erro ao salvar logotipo: " + (err.message || err));
+          window.showToast?.("Erro ao salvar logotipo: " + (err.message || err), "error");
         } finally {
           if (btnSalvar) {
             btnSalvar.innerHTML = `<i class="fa-solid fa-floppy-disk"></i> Salvar e Aplicar como Favicon Oficial`;
@@ -16088,7 +16075,7 @@ Yasmin Seline`;
           }
 
           // Tutor
-          const tutorVal = s.tutor || s.tutor_2026;
+          const tutorVal = s.tutor || s.tutor_2027 || s.tutor_2026;
           if (isFieldEmpty(tutorVal)) {
             vazioTutorCount++;
           } else {
@@ -16604,7 +16591,7 @@ Yasmin Seline`;
           const segmentoLabel = window.obterSegmentoAlunoNormalizado(aluno) === "ENSINO FUNDAMENTAL"
             ? "Ensino Fundamental"
             : (window.obterSegmentoAlunoNormalizado(aluno) === "ENSINO MÉDIO" ? "Ensino Médio" : "—");
-          const tutor2026 = (aluno.tutor_2026 || aluno.tutor || "").toUpperCase();
+          const tutor2026 = (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "").toUpperCase();
           const clube = (aluno.clube || "").toUpperCase();
           const eletivas = (aluno.eletivas || aluno.eletiva || "").toUpperCase();
           const clubeEletivaResumo = [clube, eletivas].filter(Boolean).join(" · ") || "—";
@@ -16856,7 +16843,7 @@ Yasmin Seline`;
         const raRaw = String(al.ra || al.id || "").toUpperCase();
         const raClean = raRaw.replace(/\D/g, "");
         const turmaNorm = normalizarTextoBusca(al.turma);
-        const tutorNorm = normalizarTextoBusca(al.tutor || al.tutor_2026);
+        const tutorNorm = normalizarTextoBusca(al.tutor || al.tutor_2027 || al.tutor_2026);
         const statusNorm = normalizarTextoBusca(al.status || "ativo");
         al._searchTokenNorm = `${nNorm} ${nRaw} ${raRaw} ${raClean} ${turmaNorm} ${tutorNorm} ${statusNorm}`;
         al._raClean = raClean;
@@ -17087,7 +17074,7 @@ Yasmin Seline`;
         }
 
         if (filterTutor) {
-          filtered = filtered.filter(s => filterTutor === "__VAZIO__" ? isFieldEmpty(s.tutor || s.tutor_2026) : (s.tutor || s.tutor_2026 || "").toUpperCase() === filterTutor);
+          filtered = filtered.filter(s => filterTutor === "__VAZIO__" ? isFieldEmpty(s.tutor || s.tutor_2027 || s.tutor_2026) : (s.tutor || s.tutor_2027 || s.tutor_2026 || "").toUpperCase() === filterTutor);
         }
 
         if (filterEletiva) {
@@ -17334,7 +17321,7 @@ Yasmin Seline`;
           const ra = (st.ra || "—").toUpperCase();
           const turma = (st.turma || "—").toUpperCase();
           const status = (st.status || "ATIVO").toUpperCase();
-          const tutor = (st.tutor || st.tutor_2026 || "—").toUpperCase();
+          const tutor = (st.tutor || st.tutor_2027 || st.tutor_2026 || "—").toUpperCase();
           const clube = (st.clube || "—").toUpperCase();
           const eletiva = (st.eletivas || st.eletiva || st.eletiva_1_2026 || "—").toUpperCase();
           const isAee = st.aee === true || String(st.aee || "").toUpperCase() === "SIM" ? "SIM" : "NÃO";
@@ -17427,7 +17414,9 @@ Yasmin Seline`;
       // ==========================================
       window.abrirModalGestaoAEE = function() {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        const isPAAC = (role === "PROFESSOR_PAAC");
+        const isPAAC = ["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(
+          window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase()
+        );
 
         const cardIncluir = document.getElementById("card-aee-incluir");
         if (cardIncluir) {
@@ -17448,7 +17437,9 @@ Yasmin Seline`;
 
       window.renderTabelaGestaoAEE = function() {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        const isPAAC = (role === "PROFESSOR_PAAC");
+        const isPAAC = ["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(
+          window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase()
+        );
 
         const baseStudents = (Array.isArray(window.allStudentsData) && (window.allStudentsData || []).length > 0)
           ? window.allStudentsData
@@ -17498,7 +17489,7 @@ Yasmin Seline`;
                 </button>
               </td>
               <td class="p-3 font-bold text-blue-900 uppercase">${s.turma || '—'}</td>
-              <td class="p-3 font-medium text-slate-700 uppercase">${s.tutor || s.tutor_2026 || '—'}</td>
+              <td class="p-3 font-medium text-slate-700 uppercase">${s.tutor || s.tutor_2027 || s.tutor_2026 || '—'}</td>
               <td class="p-3 text-center">
                 ${btnAcao}
               </td>
@@ -17509,7 +17500,7 @@ Yasmin Seline`;
 
       window.filtrarBuscaInteligenteAEE = function(queryStr) {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        if (role === "PROFESSOR_PAAC") return;
+        if (["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase())) return;
 
         const dropdown = document.getElementById("dropdown-aee-resultados");
         if (!dropdown) return;
@@ -17552,7 +17543,7 @@ Yasmin Seline`;
 
       window.incluirAlunoAEE = async function(ra) {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        if (role === "PROFESSOR_PAAC") {
+        if (["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase())) {
           if (typeof window.showToast === "function") {
             window.showToast("Professores PAAC possuem apenas permissão de leitura na Educação Especial (AEE).", 'warning');
           }
@@ -17592,7 +17583,7 @@ Yasmin Seline`;
 
       window.removerAlunoAEE = async function(ra) {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        if (role === "PROFESSOR_PAAC") {
+        if (["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase())) {
           if (typeof window.showToast === "function") {
             window.showToast("Professores PAAC possuem apenas permissão de leitura na Educação Especial (AEE).", 'warning');
           }
@@ -17648,7 +17639,7 @@ Yasmin Seline`;
               <td class="py-2 px-2 font-bold text-blue-950 uppercase">${st.nome || "—"}</td>
               <td class="py-2 px-2 font-mono text-slate-600">${st.ra || "—"}</td>
               <td class="py-2 px-2 text-center font-bold text-blue-900">${st.turma || "—"}</td>
-              <td class="py-2 px-2 uppercase text-slate-700">${st.tutor || st.tutor_2026 || "—"}</td>
+              <td class="py-2 px-2 uppercase text-slate-700">${st.tutor || st.tutor_2027 || st.tutor_2026 || "—"}</td>
               <td class="py-2 px-2 text-center font-bold text-emerald-800">${(st.status || "ATIVO").toUpperCase()}</td>
               <td class="py-2 px-2 uppercase text-slate-700">${clubeEletiva}</td>
             </tr>
@@ -17715,7 +17706,9 @@ Yasmin Seline`;
       // ==========================================
       window.abrirModalGestaoRecomposicao = function() {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        const isPAAC = (role === "PROFESSOR_PAAC");
+        const isPAAC = ["PROFESSOR", "PROF_AEE", "PAAC", "PROFESSOR_PAAC"].includes(
+          window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase()
+        );
 
         const cardIncluir = document.getElementById("card-recomposicao-incluir");
         if (cardIncluir) {
@@ -17736,7 +17729,9 @@ Yasmin Seline`;
 
       window.renderTabelaGestaoRecomposicao = function() {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        const isPAAC = (role === "PROFESSOR_PAAC");
+        const isPAAC = ["PROFESSOR", "PROF_AEE", "PAAC", "PROFESSOR_PAAC"].includes(
+          window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase()
+        );
 
         const baseStudents = (Array.isArray(window.allStudentsData) && (window.allStudentsData || []).length > 0)
           ? window.allStudentsData
@@ -17786,7 +17781,7 @@ Yasmin Seline`;
                 </button>
               </td>
               <td class="p-3 font-bold text-blue-900 uppercase">${s.turma || '—'}</td>
-              <td class="p-3 font-medium text-slate-700 uppercase">${s.tutor || s.tutor_2026 || '—'}</td>
+              <td class="p-3 font-medium text-slate-700 uppercase">${s.tutor || s.tutor_2027 || s.tutor_2026 || '—'}</td>
               <td class="p-3 text-center">
                 ${btnAcao}
               </td>
@@ -17797,7 +17792,7 @@ Yasmin Seline`;
 
       window.filtrarBuscaInteligenteRecomposicao = function(queryStr) {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        if (role === "PROFESSOR_PAAC") return;
+        if (["PROFESSOR", "PROF_AEE", "PAAC", "PROFESSOR_PAAC"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase())) return;
 
         const dropdown = document.getElementById("dropdown-recomposicao-resultados");
         if (!dropdown) return;
@@ -17840,7 +17835,7 @@ Yasmin Seline`;
 
       window.incluirAlunoRecomposicao = async function(ra) {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        if (role === "PROFESSOR_PAAC") {
+        if (["PROFESSOR", "PROF_AEE", "PAAC", "PROFESSOR_PAAC"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase())) {
           if (typeof window.showToast === "function") {
             window.showToast("Professores PAAC possuem apenas permissão de leitura no Projeto de Recomposição.", 'warning');
           }
@@ -17880,7 +17875,7 @@ Yasmin Seline`;
 
       window.removerAlunoRecomposicao = async function(ra) {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        if (role === "PROFESSOR_PAAC") {
+        if (["PROFESSOR", "PROF_AEE", "PAAC", "PROFESSOR_PAAC"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase())) {
           if (typeof window.showToast === "function") {
             window.showToast("Professores PAAC possuem apenas permissão de leitura no Projeto de Recomposição.", 'warning');
           }
@@ -17936,7 +17931,7 @@ Yasmin Seline`;
               <td class="py-2 px-2 font-bold text-blue-950 uppercase">${st.nome || "—"}</td>
               <td class="py-2 px-2 font-mono text-slate-600">${st.ra || "—"}</td>
               <td class="py-2 px-2 text-center font-bold text-blue-900">${st.turma || "—"}</td>
-              <td class="py-2 px-2 uppercase text-slate-700">${st.tutor || st.tutor_2026 || "—"}</td>
+              <td class="py-2 px-2 uppercase text-slate-700">${st.tutor || st.tutor_2027 || st.tutor_2026 || "—"}</td>
               <td class="py-2 px-2 text-center font-bold text-purple-900">${(st.status || "ATIVO").toUpperCase()}</td>
               <td class="py-2 px-2 text-center font-bold text-slate-800">${freq}</td>
             </tr>
@@ -18252,7 +18247,7 @@ Yasmin Seline`;
         const statusUpper = escapeHtmlDossie(String(status).toUpperCase());
         const segmento = window.inferirSegmentoPorTurma?.(turma) || (modalAtivo ? (document.getElementById("modal-edit-segmento")?.value || aluno.segmento) : aluno.segmento) || "—";
         const segmentoUpper = escapeHtmlDossie(String(segmento).toUpperCase());
-        const tutor = (modalAtivo ? (document.getElementById("modal-edit-tutor")?.value || aluno.tutor || aluno.tutor_2026) : (aluno.tutor || aluno.tutor_2026)) || "—";
+        const tutor = (modalAtivo ? (document.getElementById("modal-edit-tutor")?.value || aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026) : (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026)) || "—";
         const tutorUpper = escapeHtmlDossie(String(tutor).toUpperCase());
         const clube = (modalAtivo ? (document.getElementById("modal-edit-clube")?.value || aluno.clube) : aluno.clube) || "—";
         const clubeUpper = escapeHtmlDossie(String(clube).toUpperCase());
@@ -18751,7 +18746,7 @@ Yasmin Seline`;
           const turma = (modalAtivo ? (document.getElementById("modal-edit-turma")?.value || aluno.turma) : aluno.turma) || "—";
           const status = (modalAtivo ? (document.getElementById("modal-edit-status")?.value || aluno.status) : aluno.status) || "ATIVO";
           const segmento = window.inferirSegmentoPorTurma?.(turma) || (modalAtivo ? (document.getElementById("modal-edit-segmento")?.value || aluno.segmento) : aluno.segmento) || "—";
-          const tutor = (modalAtivo ? (document.getElementById("modal-edit-tutor")?.value || aluno.tutor || aluno.tutor_2026) : (aluno.tutor || aluno.tutor_2026)) || "—";
+          const tutor = (modalAtivo ? (document.getElementById("modal-edit-tutor")?.value || aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026) : (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026)) || "—";
           const clube = (modalAtivo ? (document.getElementById("modal-edit-clube")?.value || aluno.clube) : aluno.clube) || "—";
           const eletiva = (modalAtivo ? (document.getElementById("modal-edit-eletiva")?.value || aluno.eletivas || aluno.eletiva) : (aluno.eletivas || aluno.eletiva)) || "—";
           const protagonismo = (modalAtivo ? (document.getElementById("modal-edit-protagonismo")?.value || aluno.protagonismo) : aluno.protagonismo) || "—";
@@ -19379,8 +19374,6 @@ Yasmin Seline`;
           const msgAviso = "Apenas Diretor e Vice-Diretor possuem permissão para excluir registros de ocorrências.";
           if (typeof window.showToast === "function") {
             window.showToast(msgAviso, 'warning', 4000);
-          } else {
-            alert(msgAviso);
           }
           return;
         }
@@ -19437,16 +19430,14 @@ Yasmin Seline`;
           // 6. Exibir notificação de sucesso
           if (typeof window.showToast === "function") {
             window.showToast("Registro excluído com sucesso do histórico!", 'success', 4000);
-          } else {
-            alert("Registro excluído com sucesso do histórico!");
           }
 
         } catch (err) {
           console.error("Erro ao excluir registro do Dossiê:", err);
           if (typeof window.showErrorToast === "function") {
             window.showErrorToast("Não foi possível excluir o registro. Tente novamente.", err);
-          } else {
-            alert("Não foi possível excluir o registro. Tente novamente: " + (err.message || err));
+          } else if (typeof window.showToast === "function") {
+            window.showToast("Não foi possível excluir o registro. Tente novamente: " + (err.message || err), 'error', 4000);
           }
         }
       };
@@ -19713,7 +19704,8 @@ Yasmin Seline`;
                 }
                 if (novoStatus !== undefined) payload.status = novoStatus;
                 if (novoProtagonismo !== undefined) payload.protagonismo = novoProtagonismo;
-                if (novoTutor !== undefined) { payload.tutor = novoTutor; payload.tutor_2026 = novoTutor; }
+                const anoVigTutor = obterAnoLetivoVigente();
+                if (novoTutor !== undefined) { payload.tutor = novoTutor; payload[`tutor_${anoVigTutor}`] = novoTutor; }
                 if (novoClube !== undefined) payload.clube = novoClube;
                 if (novaEletiva !== undefined) payload.eletivas = novaEletiva;
                 if (novoPv !== undefined) {
@@ -19744,7 +19736,7 @@ Yasmin Seline`;
                     if (segAutoPlanilha) alunoMemory.segmento = segAutoPlanilha;
                     if (novoStatus !== undefined) alunoMemory.status = novoStatus;
                     if (novoProtagonismo !== undefined) alunoMemory.protagonismo = novoProtagonismo;
-                    if (novoTutor !== undefined) { alunoMemory.tutor = novoTutor; alunoMemory.tutor_2026 = novoTutor; }
+                    if (novoTutor !== undefined) { alunoMemory.tutor = novoTutor; alunoMemory[`tutor_${anoVigTutor}`] = novoTutor; }
                     if (novoClube !== undefined) alunoMemory.clube = novoClube;
                     if (novaEletiva !== undefined) alunoMemory.eletivas = novaEletiva;
                     if (novoPv !== undefined) {
@@ -19793,7 +19785,7 @@ Yasmin Seline`;
       // Lógica do Modal Ficha do Aluno
       window.salvarRecomposicaoImediato = async function(isChecked) {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
-        if (role === "PROFESSOR_PAAC") {
+        if (["PROFESSOR", "PROF_AEE", "PAAC", "PROFESSOR_PAAC"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase())) {
           if (typeof window.showToast === "function") {
             window.showToast("Professores PAAC possuem apenas permissão de leitura no Projeto de Recomposição.", 'warning');
           }
@@ -19900,7 +19892,7 @@ Yasmin Seline`;
           // Busca rápida sob demanda de um único estudante (~20ms) sem precisar baixar todos os 755 antes
           if (ra && !window.__buscandoFichaRa) {
             window.__buscandoFichaRa = String(ra);
-            fetch(`/api/db/alunos/${encodeURIComponent(String(ra))}`)
+            fetch(`/api/db/alunos/${encodeURIComponent(String(ra))}`, { headers: getAuthHeaders() })
               .then(r => (r.ok ? r.json() : null))
               .then(docFull => {
                 window.__buscandoFichaRa = null;
@@ -19930,7 +19922,7 @@ Yasmin Seline`;
         // Caso o registro tenha vindo de cache sem o campo foto carregado, hidrata em segundo plano do documento completo
         if (aluno.foto === undefined && !aluno._fotoCarregada && aluno.ra) {
           const raFetchFoto = String(aluno.ra);
-          fetch(`/api/db/alunos/${encodeURIComponent(raFetchFoto)}`)
+          fetch(`/api/db/alunos/${encodeURIComponent(raFetchFoto)}`, { headers: getAuthHeaders() })
             .then(r => (r.ok ? r.json() : null))
             .then(docFull => {
               if (!docFull) return;
@@ -20046,7 +20038,7 @@ Yasmin Seline`;
         const segNorm = window.obterSegmentoAlunoNormalizado ? window.obterSegmentoAlunoNormalizado(aluno) : (aluno.segmento || "ENSINO MÉDIO");
         document.getElementById("modal-edit-segmento").value = segNorm === "ENSINO FUNDAMENTAL" ? "ENSINO FUNDAMENTAL" : "ENSINO MÉDIO";
 
-        document.getElementById("modal-edit-tutor").value = (aluno.tutor || aluno.tutor_2026 || "").toUpperCase();
+        document.getElementById("modal-edit-tutor").value = (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "").toUpperCase();
         document.getElementById("modal-edit-clube").value = (aluno.clube || "").toUpperCase();
         if (document.getElementById("modal-edit-eletiva")) document.getElementById("modal-edit-eletiva").value = (aluno.eletivas || aluno.eletiva || "").toUpperCase();
         document.getElementById("modal-edit-protagonismo").value = (aluno.protagonismo || "").toUpperCase();
@@ -21965,7 +21957,7 @@ Yasmin Seline`;
 
           const resp = await fetch("/api/ai/analise-busca-ativa-segmentos", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: getAuthHeaders(),
             body: JSON.stringify({
               dataReferencia: new Date().toLocaleDateString("pt-BR"),
               totalEstudantesAtivos: alunosAtivos.length,
@@ -22320,7 +22312,7 @@ Yasmin Seline`;
         const freqVal = document.getElementById("modal-display-freq-val")?.textContent || alunoBase.presenca_anual || alunoBase.presenca || "—";
         const atrasosVal = document.getElementById("modal-display-atrasos-val")?.textContent || alunoBase.atrasos || "0";
         const mediaVal = document.getElementById("modal-display-media-val")?.textContent || "—";
-        const tutor = (document.getElementById("modal-edit-tutor")?.value || alunoBase.tutor || alunoBase.tutor_2026 || "—").toUpperCase();
+        const tutor = (document.getElementById("modal-edit-tutor")?.value || alunoBase.tutor || alunoBase.tutor_2027 || alunoBase.tutor_2026 || "—").toUpperCase();
         const pv = (document.getElementById("modal-edit-pv")?.value || alunoBase.projeto_vida_2026 || alunoBase.projeto_vida || alunoBase.pv || "—").toUpperCase();
         const recomposicao = document.getElementById("modal-edit-recomposicao")?.checked ?? (alunoBase.recomposicao || false);
         const aee = document.getElementById("modal-edit-aee")?.checked ?? (alunoBase.aee || false);
@@ -22413,7 +22405,7 @@ Yasmin Seline`;
         const turma = document.getElementById("modal-edit-turma")?.value || alunoBase.turma || "";
         const segmento = window.inferirSegmentoPorTurma?.(turma) || document.getElementById("modal-edit-segmento")?.value || alunoBase.segmento || "ENSINO MÉDIO";
         const status = document.getElementById("modal-edit-status")?.value || alunoBase.status || "ativo";
-        const tutor = document.getElementById("modal-edit-tutor")?.value || alunoBase.tutor || alunoBase.tutor_2026 || "";
+        const tutor = document.getElementById("modal-edit-tutor")?.value || alunoBase.tutor || alunoBase.tutor_2027 || alunoBase.tutor_2026 || "";
         const clube = document.getElementById("modal-edit-clube")?.value || alunoBase.clube || "";
         const eletiva = document.getElementById("modal-edit-eletiva")?.value || alunoBase.eletivas || alunoBase.eletiva || "";
         const protagonismo = document.getElementById("modal-edit-protagonismo")?.value || alunoBase.protagonismo || "";
@@ -22524,7 +22516,7 @@ Yasmin Seline`;
 
           const res = await fetch('/api/ai/parecer-pedagogico', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getAuthHeaders(),
             body: JSON.stringify({
               aluno: alunoPayload,
               fechamentoNotas: fechamentoNotas,
@@ -22707,8 +22699,9 @@ Yasmin Seline`;
         e.preventDefault();
 
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
+        const roleNorm = window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase();
 
-        if (role === "PROFESSOR_PAAC") {
+        if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(roleNorm)) {
           window.showToast("Professores não possuem permissão para salvar edições no dossiê de alunos.", 'warning');
           return;
         }
@@ -22797,7 +22790,6 @@ Yasmin Seline`;
             fecharModalFicha();
             if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
             if (typeof applyStudentFilters === "function") applyStudentFilters();
-            if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
             return;
           }
 
@@ -22832,7 +22824,7 @@ Yasmin Seline`;
             turma: turma,
             segmento: segmento,
             tutor: tutor,
-            tutor_2026: tutor,
+            [`tutor_${obterAnoLetivoVigente()}`]: tutor,
             clube: clube,
             eletivas: eletiva,
             protagonismo: protagonismo,
@@ -22890,7 +22882,6 @@ Yasmin Seline`;
           // Atualização visual local imediata sem re-executar getDocs
           populateFilterSelects(window.allStudentsData || []);
           applyStudentFilters();
-          atualizarDashboardGraficos();
           renderBuscaAtiva();
         } catch (err) {
           window.showErrorToast("Erro de conexão com o banco de dados! A alteração não foi salva. Verifique sua internet.", err);
@@ -22901,362 +22892,6 @@ Yasmin Seline`;
           }
         }
       });
-
-      // Variáveis para armazenar as instâncias dos gráficos (para destruição prévia se existirem)
-      let instChartFreqTurma = null;
-      let instChartTurmas = null;
-      let instChartBuscaAtiva = null;
-      let instChartOcorrencias = null;
-
-      // Função para atualizar os gráficos e cards do Dashboard BI em memória (ZERO LEITURAS AO BANCO)
-      function atualizarDashboardGraficos() {
-        try {
-          const elDash = document.getElementById("content-dashboard");
-          if (!elDash) return;
-
-          // 1. Renderização pela Memória Global: usar dados existentes se já carregados
-          const listaAlunos = (Array.isArray(window.allStudentsData) && (window.allStudentsData || []).length > 0) 
-            ? window.allStudentsData 
-            : (Array.isArray(window.allStudentsData) && (window.allStudentsData || []).length > 0 ? allStudentsData : []);
-
-          let totalAlunos = 0;
-          let alunosEmRisco = 0;
-          const turmasMap = {};
-          const turmaFreqMap = {};
-
-          const buscaAtivaMap = {
-            "Sem Ações": 0,
-            "Monitorando": 0,
-            "Contato Realizado": 0,
-            "Encaminhado Conselho/DE": 0
-          };
-
-          let somaPresenca = 0;
-          let countPresenca = 0;
-
-          const dashTutorSelect = document.getElementById("dash-filter-tutor");
-          const selectedTutor = (dashTutorSelect?.value || "").toUpperCase().trim();
-
-          const tutorBadge = document.getElementById("dash-tutor-badge");
-          if (tutorBadge) {
-            if (selectedTutor) {
-              tutorBadge.textContent = `Tutor: ${selectedTutor}`;
-              tutorBadge.classList.remove("hidden");
-            } else {
-              tutorBadge.classList.add("hidden");
-            }
-          }
-
-          // FILTRO ESTRITO: Considerar EXCLUSIVAMENTE alunos com status "ATIVO"
-          // (Inativos, Transferidos, Evadidos ou Abandono são completamente ignorados no cálculo)
-          listaAlunos.forEach((aluno) => {
-            const stStatus = String(aluno.status || aluno.situacao || "ATIVO").trim().toUpperCase();
-            if (stStatus !== "ATIVO") return;
-
-            // Filtro por Tutor (se selecionado no dashboard)
-            const tutor = (aluno.tutor_2026 || aluno.tutor || "").trim().toUpperCase();
-            if (selectedTutor && tutor !== selectedTutor) return;
-
-            totalAlunos++;
-
-            // Turma
-            const turma = (aluno.turma || "").trim().toUpperCase();
-            if (turma) {
-              turmasMap[turma] = (turmasMap[turma] || 0) + 1;
-            }
-
-            // Presença (frequência SED / anual) - Apenas alunos ATIVOS
-            const presencaVal = aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.presenca ?? aluno.frequencia;
-            let numVal = NaN;
-            if (presencaVal !== undefined && presencaVal !== null && presencaVal !== "") {
-              const strVal = String(presencaVal).replace("%", "").replace(",", ".").trim();
-              numVal = parseFloat(strVal);
-              if (!isNaN(numVal)) {
-                somaPresenca += numVal;
-                countPresenca++;
-
-                // Alunos em Risco (< 75%)
-                if (numVal < 75) {
-                  alunosEmRisco++;
-                }
-
-                // Agrupamento por turma para média de frequência (EXCLUSIVAMENTE alunos ATIVOS)
-                if (turma) {
-                  if (!turmaFreqMap[turma]) {
-                    turmaFreqMap[turma] = { soma: 0, total: 0 };
-                  }
-                  turmaFreqMap[turma].soma += numVal;
-                  turmaFreqMap[turma].total++;
-                }
-              }
-            }
-
-            // Agrupamento do Status SLA da Busca Ativa (Alunos em Risco ou com SLA Registrado)
-            const rawSla = String(aluno.sla_busca_ativa || aluno.status_ba || "").toUpperCase().trim();
-            if ((!isNaN(numVal) && numVal < 75) || rawSla) {
-              if (rawSla.includes("ENCAMINHADO") || rawSla.includes("CONSELHO")) {
-                buscaAtivaMap["Encaminhado Conselho/DE"]++;
-              } else if (rawSla.includes("CONTATO") || rawSla.includes("REALIZADO")) {
-                buscaAtivaMap["Contato Realizado"]++;
-              } else if (rawSla.includes("MONITOR")) {
-                buscaAtivaMap["Monitorando"]++;
-              } else {
-                buscaAtivaMap["Sem Ações"]++;
-              }
-            }
-          });
-
-          const totalTurmas = Object.keys(turmasMap).length;
-          const freqMedia = countPresenca > 0 ? (somaPresenca / countPresenca).toFixed(1) + "%" : "0%";
-
-          // Atualizar Cards no DOM
-          const elTotal = document.getElementById("dash-total-alunos");
-          if (elTotal) elTotal.textContent = totalAlunos;
-
-          const elTurmas = document.getElementById("dash-total-turmas");
-          if (elTurmas) elTurmas.textContent = totalTurmas;
-
-          const elFreq = document.getElementById("dash-freq-media");
-          if (elFreq) elFreq.textContent = freqMedia;
-
-          const elRisco = document.getElementById("dash-alunos-risco");
-          if (elRisco) elRisco.textContent = alunosEmRisco;
-
-          // Se Chart.js não estiver disponível, aborta renderização de gráficos
-          if (typeof Chart === "undefined") return;
-
-          // 0. Gráfico Monitoramento de Frequência por Turma (Alunos Ativos)
-          const canvasFreqTurma = document.getElementById("chartFreqTurma");
-          if (canvasFreqTurma) {
-            if (instChartFreqTurma) instChartFreqTurma.destroy();
-
-            const labelsFreqTurma = Object.keys(turmaFreqMap).sort();
-            const dataFreqTurma = labelsFreqTurma.map((t) => {
-              const item = turmaFreqMap[t];
-              return item.total > 0 ? parseFloat((item.soma / item.total).toFixed(1)) : 0;
-            });
-
-            // Regra de cores: <80% (#EF4444 - Vermelho), 80-90% (#F59E0B - Amarelo), >90% (#10B981 - Verde)
-            const bgColorsFreq = dataFreqTurma.map((val) => {
-              if (val < 80) return "#EF4444";
-              if (val <= 90) return "#F59E0B";
-              return "#10B981";
-            });
-
-            instChartFreqTurma = new Chart(canvasFreqTurma, {
-              type: "bar",
-              data: {
-                labels: labelsFreqTurma,
-                datasets: [
-                  {
-                    label: "Frequência Média (%)",
-                    data: dataFreqTurma,
-                    backgroundColor: bgColorsFreq,
-                    borderColor: bgColorsFreq,
-                    borderWidth: 1,
-                    borderRadius: 6
-                  }
-                ]
-              },
-              options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                  legend: { display: false },
-                  tooltip: {
-                    callbacks: {
-                      label: function (context) {
-                        return "Frequência Média: " + context.parsed.y + "%";
-                      }
-                    }
-                  }
-                },
-                scales: {
-                  y: {
-                    beginAtZero: true,
-                    max: 100,
-                    ticks: {
-                      callback: function (val) {
-                        return val + "%";
-                      }
-                    }
-                  }
-                }
-              }
-            });
-          }
-
-          // 1. Gráfico Turmas (Alunos por Turma - Cores Azuis)
-          const canvasTurmas = document.getElementById("chartTurmas");
-          if (canvasTurmas) {
-            if (instChartTurmas) instChartTurmas.destroy();
-
-            const labelsTurmas = Object.keys(turmasMap).sort();
-            const dataTurmas = labelsTurmas.map((t) => turmasMap[t]);
-
-            instChartTurmas = new Chart(canvasTurmas, {
-              type: "bar",
-              data: {
-                labels: labelsTurmas,
-                datasets: [
-                  {
-                    label: "Número de Alunos",
-                    data: dataTurmas,
-                    backgroundColor: "rgba(30, 58, 138, 0.85)",
-                    borderColor: "rgba(30, 58, 138, 1)",
-                    borderWidth: 1,
-                    borderRadius: 6
-                  }
-                ]
-              },
-              options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                  legend: { display: false }
-                },
-                scales: {
-                  y: { beginAtZero: true, ticks: { precision: 0 } }
-                }
-              }
-            });
-          }
-
-          // 2. Gráfico Status da Busca Ativa (Doughnut Chart)
-          const canvasBuscaAtiva = document.getElementById("chartBuscaAtiva");
-          if (canvasBuscaAtiva) {
-            if (instChartBuscaAtiva) instChartBuscaAtiva.destroy();
-
-            const labelsBA = Object.keys(buscaAtivaMap);
-            const dataBA = labelsBA.map((k) => buscaAtivaMap[k]);
-
-            const colorsBA = [
-              "#94A3B8", // Sem Ações - Slate / Gray
-              "#10B981", // Monitorando - Verde / Emerald
-              "#F59E0B", // Contato Realizado - Amarelo / Amber
-              "#DC2626"  // Encaminhado Conselho/DE - Vermelho
-            ];
-
-            instChartBuscaAtiva = new Chart(canvasBuscaAtiva, {
-              type: "doughnut",
-              data: {
-                labels: labelsBA,
-                datasets: [
-                  {
-                    data: dataBA,
-                    backgroundColor: colorsBA,
-                    borderWidth: 2,
-                    borderColor: "#ffffff"
-                  }
-                ]
-              },
-              options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                  legend: {
-                    position: "right",
-                    labels: { boxWidth: 12, font: { size: 11, weight: "600" } }
-                  },
-                  tooltip: {
-                    callbacks: {
-                      label: function (context) {
-                        const total = context.dataset.data.reduce((a, b) => a + b, 0);
-                        const val = context.parsed;
-                        const pct = total > 0 ? ((val / total) * 100).toFixed(1) : "0.0";
-                        return `${context.label}: ${val} aluno(s) (${pct}%)`;
-                      }
-                    }
-                  }
-                }
-              }
-            });
-          }
-
-          // 3. Gráfico Ocorrências Disciplinares por Categoria (Bar Chart)
-          const canvasOcorrencias = document.getElementById("chartOcorrencias");
-          if (canvasOcorrencias) {
-            if (instChartOcorrencias) instChartOcorrencias.destroy();
-
-            const ocList = (window.ocorrenciasCache || []);
-            const ocMap = {};
-
-            ocList.forEach((oc) => {
-              let tipo = oc.tipo || oc.categoria || "Outros";
-              tipo = String(tipo).trim();
-              if (!tipo) tipo = "Outros";
-
-              if (tipo.toLowerCase().includes("conviva")) tipo = "Registro CONVIVA SP";
-              else if (tipo.toLowerCase().includes("tutoria")) tipo = "Tutoria e Acolhimento";
-              else if (tipo.toLowerCase().includes("pedag")) tipo = "Questão Pedagógica";
-              else if (tipo.toLowerCase().includes("disciplin")) tipo = "Questão Disciplinar";
-              else if (tipo.toLowerCase().includes("atraso")) tipo = "Atraso";
-              else if (tipo.toLowerCase().includes("whatsapp") || tipo.toLowerCase().includes("lig") || tipo.toLowerCase().includes("contato")) tipo = "Contato Responsável";
-              else if (tipo.toLowerCase().includes("sed")) tipo = "Registro SED";
-              else if (tipo.toLowerCase().includes("conselho")) tipo = "Conselho Tutelar";
-              else if (tipo.toLowerCase().includes("mp") || tipo.toLowerCase().includes("público") || tipo.toLowerCase().includes("publico")) tipo = "Ministério Público";
-
-              ocMap[tipo] = (ocMap[tipo] || 0) + 1;
-            });
-
-            if (Object.keys(ocMap).length === 0) {
-              ocMap["Tutoria e Acolhimento"] = 0;
-              ocMap["Questão Pedagógica"] = 0;
-              ocMap["Questão Disciplinar"] = 0;
-              ocMap["Atraso"] = 0;
-              ocMap["Registro CONVIVA SP"] = 0;
-              ocMap["Outros"] = 0;
-            }
-
-            const sortedOc = Object.entries(ocMap).sort((a, b) => b[1] - a[1]);
-            const labelsOc = sortedOc.map((item) => item[0]);
-            const dataOc = sortedOc.map((item) => item[1]);
-
-            const paletteOc = [
-              "#2563EB", "#DC2626", "#D97706", "#059669", "#7C3AED",
-              "#0891B2", "#DB2777", "#4F46E5", "#475569", "#CA8A04"
-            ];
-
-            instChartOcorrencias = new Chart(canvasOcorrencias, {
-              type: "bar",
-              data: {
-                labels: labelsOc,
-                datasets: [
-                  {
-                    label: "Volume de Ocorrências",
-                    data: dataOc,
-                    backgroundColor: labelsOc.map((_, i) => paletteOc[i % paletteOc.length]),
-                    borderWidth: 1,
-                    borderRadius: 6
-                  }
-                ]
-              },
-              options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                  legend: { display: false },
-                  tooltip: {
-                    callbacks: {
-                      label: function (context) {
-                        return "Total: " + context.parsed.y + " ocorrência(s)";
-                      }
-                    }
-                  }
-                },
-                scales: {
-                  y: { beginAtZero: true, ticks: { precision: 0 } },
-                  x: { ticks: { font: { size: 11, weight: "500" } } }
-                }
-              }
-            });
-          }
-        } catch (err) {
-          console.error("Erro ao atualizar gráficos do dashboard:", err);
-        }
-      }
-
-      window.atualizarDashboardGraficos = atualizarDashboardGraficos;
 
       let unsubscribeAlunos = null;
       let unsubscribeOcorrencias = null;
@@ -23539,7 +23174,7 @@ Yasmin Seline`;
         try {
           // Requisição direta e assíncrona ao MongoDB Atlas
           const url = `/api/alunos/search?q=${encodeURIComponent(termo)}`;
-          const res = await fetch(url);
+          const res = await fetch(url, { headers: getAuthHeaders() });
           if (!res.ok) {
             throw new Error(`HTTP ${res.status} ao consultar MongoDB`);
           }
@@ -23988,7 +23623,6 @@ Yasmin Seline`;
           window.atualizarStatusPaginacaoAlunos();
           window.atualizarStatusPaginacaoOcorrencias();
 
-          atualizarDashboardGraficos();
           renderBuscaAtiva();
         } catch (err) {
           const isPerm = err && (err.code === "permission-denied" || (err.message && (err.message.includes("permission") || err.message.includes("permissões"))));
@@ -24019,7 +23653,6 @@ Yasmin Seline`;
             }
           }
           window.atualizarStatusPaginacaoAlunos();
-          atualizarDashboardGraficos();
           renderBuscaAtiva();
         }
 
@@ -24085,7 +23718,6 @@ Yasmin Seline`;
                 } catch (_) {}
                 if (typeof populateFilterSelects === "function") populateFilterSelects(lista);
                 if (typeof applyStudentFilters === "function") applyStudentFilters();
-                if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
                 if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
                 window.dispatchEvent(new CustomEvent("studentsdataupdated"));
                 window.dispatchEvent(new CustomEvent("student-data-updated", { detail: { total: lista.length, remote: true } }));
@@ -24799,7 +24431,7 @@ Yasmin Seline`;
           const ativo = isAlunoAtivo(aluno);
           const presencaRaw = aluno.presenca ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.frequencia ?? "0";
           const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
-          const _searchKey = `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor_2026 || aluno.tutor || ""}`.toLowerCase();
+          const _searchKey = `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || ""}`.toLowerCase();
 
           if (!ativo) {
             alunosEvadidos.push({ ...aluno, numPresenca, _searchKey });
@@ -24929,7 +24561,7 @@ Yasmin Seline`;
               const nomeUpper = (item.nome || "ESTUDANTE").toUpperCase();
               const raVal = item.ra || "-";
               const turmaUpper = (item.turma || "-").toUpperCase();
-              const tutorUpper = (item.tutor_2026 || item.tutor || "Não atribuído").toUpperCase();
+              const tutorUpper = (item.tutor || item.tutor_2027 || item.tutor_2026 || "Não atribuído").toUpperCase();
               const datasBadges = (item.datasFaltasConsecutivas || []).slice(-4).map(dt => {
                 const dtCurta = dt.split("-").reverse().slice(0, 2).join("/");
                 return `<span class="px-1.5 py-0.5 bg-slate-100 text-slate-700 border border-slate-200 rounded text-[9px] font-mono">${dtCurta} (F)</span>`;
@@ -25015,7 +24647,7 @@ Yasmin Seline`;
               const nomeUpper = (aluno.nome || "Sem Nome").toUpperCase();
               const raVal = aluno.ra || "-";
               const turmaVal = (aluno.turma || "-").toUpperCase();
-              const tutorVal = (aluno.tutor_2026 || aluno.tutor || "Sem Tutor").toUpperCase();
+              const tutorVal = (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "Sem Tutor").toUpperCase();
               const isParou = aluno.parou_de_faltar || aluno.tendencia_frequencia_status === 'PAROU_DE_FALTAR';
               const isContinua = aluno.continua_faltando || aluno.tendencia_frequencia_status === 'CONTINUA_FALTANDO';
 
@@ -25316,8 +24948,8 @@ Yasmin Seline`;
           console.error("Erro ao carregar backup comparativo:", err);
           if (typeof window.showErrorToast === "function") {
             window.showErrorToast("Falha ao ler o arquivo de backup para comparação.", err);
-          } else {
-            alert("Erro ao ler o arquivo de backup: " + (err.message || err));
+          } else if (typeof window.showToast === "function") {
+            window.showToast("Erro ao ler o arquivo de backup: " + (err.message || err), "error");
           }
         } finally {
           if (event.target) event.target.value = "";
@@ -25387,7 +25019,7 @@ Yasmin Seline`;
             const presencaRaw = aluno.presenca ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.frequencia ?? "0";
             const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
             const infoFaltas = window.obterInfoFaltasConsecutivasAluno(aluno);
-            const _searchKey = `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor_2026 || aluno.tutor || ""}`.toLowerCase();
+            const _searchKey = `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || ""}`.toLowerCase();
             return {
               ...aluno,
               numPresenca,
@@ -25431,7 +25063,7 @@ Yasmin Seline`;
         // 2. Filtro dinâmico por texto em O(N) usando _searchKey pré-computada
         if (buscaText) {
           lista = lista.filter(aluno => {
-            const key = aluno._searchKey || `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor_2026 || aluno.tutor || ""}`.toLowerCase();
+            const key = aluno._searchKey || `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || ""}`.toLowerCase();
             return key.includes(buscaText);
           });
         }
@@ -25557,7 +25189,7 @@ Yasmin Seline`;
 
         let htmlRisco = "";
         listaPaginada.forEach((aluno) => {
-          const tutor = aluno.tutor_2026 || aluno.tutor || "Não atribuído";
+          const tutor = aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "Não atribuído";
           const nomeUpper = (aluno.nome || "Sem Nome").toUpperCase();
           const raVal = aluno.ra || "-";
           const turmaVal = (aluno.turma || "-").toUpperCase();
@@ -25802,7 +25434,7 @@ Yasmin Seline`;
         const qtd = info.faltasConsecutivas || 3;
         const nomeUpper = (aluno.nome || "ESTUDANTE").toUpperCase();
         const turmaUpper = (aluno.turma || "—").toUpperCase();
-        const tutorUpper = (aluno.tutor_2026 || aluno.tutor || "Professor(a) Tutor(a)").toUpperCase();
+        const tutorUpper = (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "Professor(a) Tutor(a)").toUpperCase();
         const datasFmt = (info.datasConsecutivas || []).map(d => d.split("-").reverse().slice(0, 2).join("/")).join(", ");
         const trechoDatas = datasFmt ? ` (${datasFmt})` : "";
 
@@ -25844,7 +25476,7 @@ Yasmin Seline`;
         const totalConsecutivas = info.faltasConsecutivas || 3;
         const agora = new Date();
         const dataHojeExtenso = agora.toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" });
-        const tutorNome = (aluno.tutor || aluno.tutor_2026 || "A DEFINIR PELA COORDENAÇÃO").toUpperCase();
+        const tutorNome = (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "A DEFINIR PELA COORDENAÇÃO").toUpperCase();
         const responsavelNome = (aluno.responsavel || aluno.filiacao_1 || "RESPONSÁVEL LEGAL").toUpperCase();
         const presencaRaw = aluno.presenca ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.frequencia ?? "0";
         const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
@@ -26168,7 +25800,7 @@ Yasmin Seline`;
             ra: raStr,
             nome: String(al.nome || "ESTUDANTE").toUpperCase(),
             turma: turmaUpper,
-            tutor: String(al.tutor_2026 || al.tutor || "Não atribuído"),
+            tutor: String(al.tutor || al.tutor_2027 || al.tutor_2026 || "Não atribuído"),
             qtdPeriodo: qtdNoPeriodo,
             qtdTotalAno,
             cientesCount,
@@ -26179,7 +25811,7 @@ Yasmin Seline`;
             isFamiliaCiente,
             sla,
             ultimoContatoBa,
-            _searchKey: `${al.nome || ""} ${raStr} ${turmaUpper} ${al.tutor_2026 || al.tutor || ""}`.toLowerCase()
+            _searchKey: `${al.nome || ""} ${raStr} ${turmaUpper} ${al.tutor || al.tutor_2027 || al.tutor_2026 || ""}`.toLowerCase()
           });
         }
 
@@ -26531,7 +26163,7 @@ Yasmin Seline`;
         const qtd = itemCache ? itemCache.qtdPeriodo : (parseInt(aluno.atrasos || "0", 10) || 1);
         const nomeUpper = (aluno.nome || "ESTUDANTE").toUpperCase();
         const turmaUpper = (aluno.turma || "—").toUpperCase();
-        const tutorUpper = (aluno.tutor_2026 || aluno.tutor || "Professor(a) Tutor(a)").toUpperCase();
+        const tutorUpper = (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "Professor(a) Tutor(a)").toUpperCase();
 
         const msg = qtd >= 3
           ? `COMUNICADO OFICIAL DE BUSCA ATIVA DE ATRASOS - E.E. CLÓVIS DE LUCCA\n\nPrezado(a) responsável pelo(a) estudante ${nomeUpper} (Turma: ${turmaUpper}),\n\nInformamos que o(a) estudante completou ${qtd} atrasos no período na entrada escolar, ativando o protocolo de emissão do Termo de Ciência de Frequência e Pontualidade e pauta obrigatória na sessão semanal de Tutoria PEI (Tutor: ${tutorUpper}).\n\nContamos com o apoio da família para assegurar a entrada pontual no início da 1ª aula. Por favor, confirme o recebimento desta mensagem.\n\nAtenciosamente,\nEquipe Gestora - E.E. Clóvis de Lucca`
@@ -26601,9 +26233,6 @@ Yasmin Seline`;
           }
 
           window.renderBuscaAtivaAtrasos(false);
-          if (typeof window.atualizarDashboardAtrasos === "function") {
-            window.atualizarDashboardAtrasos();
-          }
 
           const docRef = doc(db, "alunos", raStr);
           await updateDoc(docRef, {
@@ -26648,7 +26277,6 @@ Yasmin Seline`;
           // Atualizar interface localmente sem re-executar busca no Banco de Dados
           populateFilterSelects(window.allStudentsData || []);
           applyStudentFilters();
-          atualizarDashboardGraficos();
           renderBuscaAtiva();
         } catch (err) {
           window.showErrorToast("Erro de conexão com o banco de dados! O aluno não foi excluído. Verifique sua internet.", err);
@@ -27080,7 +26708,7 @@ Yasmin Seline`;
         const mobilePageTitle = document.getElementById("mobilePageTitle");
         const titles = {
           inicio: "Página Inicial & Painel do Usuário",
-          "presenca-diaria": "Presença Diária & Inteligência Comportamental 2027",
+          "presenca-diaria": `Presença Diária & Inteligência Comportamental ${window.obterAnoLetivoVigente ? window.obterAnoLetivoVigente() : 2026}`,
           mural: "Mural de Recados & Avisos Institucionais",
           alunos: "Alunos, Dossiê & Busca Ativa",
           "dash-evasao": "Central BI · 1. Risco de Evasão, Tripla Frequência & Busca Ativa",
@@ -27204,12 +26832,6 @@ Yasmin Seline`;
           })();
         }
         if (isDashboardUnificadoAtivo) {
-          if (typeof atualizarDashboardGraficos === "function") {
-            atualizarDashboardGraficos();
-          }
-          if (typeof window.atualizarDashboardAtrasos === "function") {
-            window.atualizarDashboardAtrasos();
-          }
           (async () => {
             try {
               if (!window.allStudentsData || window.allStudentsData.length === 0) {
@@ -27221,12 +26843,6 @@ Yasmin Seline`;
                 if (typeof window.carregarHistoricoOcorrenciasGeral === "function") {
                   await window.carregarHistoricoOcorrenciasGeral();
                 }
-              }
-              if (typeof atualizarDashboardGraficos === "function") {
-                atualizarDashboardGraficos();
-              }
-              if (typeof window.atualizarDashboardAtrasos === "function") {
-                window.atualizarDashboardAtrasos();
               }
             } catch (errDash) {
               console.warn("Aviso ao atualizar dados para Central de Dashboards:", errDash);
@@ -27319,9 +26935,7 @@ Yasmin Seline`;
       };
 
       window.onDashTutorFilterChange = function() {
-        if (typeof atualizarDashboardGraficos === "function") {
-          atualizarDashboardGraficos();
-        }
+        window.dispatchEvent(new CustomEvent("studentsdataupdated"));
       };
 
       window.mostrarAba = function(abaId) {
@@ -27345,7 +26959,7 @@ Yasmin Seline`;
         btnImportCsv.addEventListener("click", () => {
           const file = csvFileInput.files?.[0];
           if (!file) {
-            alert("Por favor, selecione um arquivo CSV para importar.");
+            window.showToast?.("Por favor, selecione um arquivo CSV para importar.", "warning");
             return;
           }
 
@@ -27359,7 +26973,7 @@ Yasmin Seline`;
               try {
                 const rows = results.data;
                 if (!rows || rows.length <= 1) {
-                  alert("O arquivo CSV está vazio ou contém apenas o cabeçalho.");
+                  window.showToast?.("O arquivo CSV está vazio ou contém apenas o cabeçalho.", "warning");
                   return;
                 }
 
@@ -27386,7 +27000,8 @@ Yasmin Seline`;
                     protagonismo: (linha[4] || '').trim().toUpperCase(),
                     eletivas: (linha[5] || '').trim().toUpperCase(),
                     clube: (linha[6] || '').trim().toUpperCase(),
-                    tutor_2026: (linha[7] || '').trim().toUpperCase(),
+                    tutor: (linha[7] || '').trim().toUpperCase(),
+                    [`tutor_${obterAnoLetivoVigente()}`]: (linha[7] || '').trim().toUpperCase(),
                     sonhos: (linha[8] || '').trim().toUpperCase(),
                     projeto_vida_2026: (linha[9] || '').trim().toUpperCase(),
                     presenca_15_06: (linha[10] || '').trim(),
@@ -27575,7 +27190,7 @@ Yasmin Seline`;
         const textoColado = document.getElementById("texto-colar-freq-sed")?.value?.trim() || "";
 
         if (files.length === 0 && !textoColado) {
-          alert("Por favor, selecione um ou vários arquivos PDF do Relatório de Frequência da SED ou cole o texto do relatório.");
+          window.showToast?.("Por favor, selecione um ou vários arquivos PDF do Relatório de Frequência da SED ou cole o texto do relatório.", "warning");
           return;
         }
 
@@ -27639,7 +27254,7 @@ Yasmin Seline`;
 
           const response = await fetch("/api/frequencia-sed/parse-pdf", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: getAuthHeaders(),
             body: JSON.stringify(payload)
           });
 
@@ -27714,7 +27329,7 @@ Yasmin Seline`;
         if (!datalist) return;
         const setTutores = new Set();
         (window.allStudentsData || []).forEach(s => {
-          const t = String(s?.tutor_2026 || s?.tutor || "").trim().toUpperCase();
+          const t = String(s?.tutor || s?.tutor_2027 || s?.tutor_2026 || "").trim().toUpperCase();
           if (t && !["SEM TUTOR", "NAO INFORMADO", "NÃO INFORMADO", "-", "N/A"].includes(t)) {
             setTutores.add(t);
           }
@@ -27765,7 +27380,7 @@ Yasmin Seline`;
         if (elNome) elNome.textContent = aluno.nome || "ESTUDANTE";
         if (elInfo) elInfo.textContent = `RA: ${aluno.ra || ra} • Turma: ${aluno.turma || turma || "—"}`;
         if (elInput) {
-          elInput.value = aluno.tutor_2026 || aluno.tutor || "";
+          elInput.value = aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "";
           setTimeout(() => elInput.focus(), 60);
         }
 
@@ -27801,16 +27416,18 @@ Yasmin Seline`;
           }
 
           try {
+            const anoVigRapido = obterAnoLetivoVigente();
+            const campoTutorAno = `tutor_${anoVigRapido}`;
             // Regra AGENTS.md: nunca enviar id ou _id no payload
             await updateDoc(doc(db, "alunos", ra), {
-              tutor_2026: tutorVal,
+              [campoTutorAno]: tutorVal,
               tutor: tutorVal
             });
 
             if (Array.isArray(window.allStudentsData)) {
               const idx = window.allStudentsData.findIndex(s => String(s?.ra || "").trim() === ra);
               if (idx !== -1) {
-                window.allStudentsData[idx].tutor_2026 = tutorVal;
+                window.allStudentsData[idx][campoTutorAno] = tutorVal;
                 window.allStudentsData[idx].tutor = tutorVal;
               }
             }
@@ -27870,7 +27487,7 @@ Yasmin Seline`;
         });
 
         const isTutorValido = (s) => {
-          const t = String(s?.tutor_2026 || s?.tutor || "").trim().toUpperCase();
+          const t = String(s?.tutor || s?.tutor_2027 || s?.tutor_2026 || "").trim().toUpperCase();
           return Boolean(t) && !["SEM TUTOR", "NAO INFORMADO", "NÃO INFORMADO", "-", "N/A", "PENDENTE"].includes(t);
         };
 
@@ -28514,7 +28131,7 @@ Yasmin Seline`;
         const turmas = resultado?.turmas || (resultado?.dados ? [resultado.dados] : (window._ultimoResultadoFrequenciaSed ? [window._ultimoResultadoFrequenciaSed] : []));
 
         if (!turmas || turmas.length === 0) {
-          alert("Nenhuma turma auditada para salvar.");
+          window.showToast?.("Nenhuma turma auditada para salvar.", "warning");
           return;
         }
 
@@ -28529,13 +28146,9 @@ Yasmin Seline`;
             ? window.obterIdentificacaoUsuarioCompleta() 
             : null;
 
-          const authToken = localStorage.getItem("clovis_auth_token");
           const response = await fetch("/api/frequencia-sed/salvar-lote", {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-            },
+            headers: getAuthHeaders(),
             body: JSON.stringify({
               turmas: turmas,
               usuarioEmissor: userIdent?.nome || "Secretaria Escolar"
@@ -28581,9 +28194,8 @@ Yasmin Seline`;
               localStorage.setItem("alunos_cache", JSON.stringify(window.allStudentsData));
             } catch (e) {}
 
-            // Atualiza tabelas e gráficos em tempo real
+            // Atualiza tabelas em tempo real
             if (typeof applyStudentFilters === "function") applyStudentFilters();
-            if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
             if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
           }
 
@@ -28612,13 +28224,7 @@ Yasmin Seline`;
         const turmas = resultado?.turmas || (resultado?.dados ? [resultado.dados] : (window._ultimoResultadoFrequenciaSed ? [window._ultimoResultadoFrequenciaSed] : []));
 
         if (!turmas || turmas.length === 0) {
-          alert("Nenhuma turma carregada para impressão.");
-          return;
-        }
-
-        const printWindow = window.open("", "_blank");
-        if (!printWindow) {
-          window.print();
+          window.showToast?.("Nenhuma turma carregada para impressão.", "warning");
           return;
         }
 
@@ -28763,10 +28369,28 @@ Yasmin Seline`;
           </html>
         `;
 
-        printWindow.document.write(htmlCorpo);
-        printWindow.document.close();
-        printWindow.focus();
-        setTimeout(() => printWindow.print(), 500);
+        let iframe = document.getElementById("clovis-print-frame-freq-sed");
+        if (!iframe) {
+          iframe = document.createElement("iframe");
+          iframe.id = "clovis-print-frame-freq-sed";
+          iframe.style.position = "fixed";
+          iframe.style.right = "0";
+          iframe.style.bottom = "0";
+          iframe.style.width = "0";
+          iframe.style.height = "0";
+          iframe.style.border = "0";
+          document.body.appendChild(iframe);
+        }
+        const docFrame = iframe.contentDocument || iframe.contentWindow?.document;
+        if (docFrame) {
+          docFrame.open();
+          docFrame.write(htmlCorpo);
+          docFrame.close();
+          iframe.contentWindow?.focus();
+          setTimeout(() => iframe.contentWindow?.print(), 350);
+        } else {
+          window.print();
+        }
       };
 
       window.imprimirRelatorioFrequenciaTurma = window.imprimirRelatorioFrequenciaEmLote;
@@ -28777,7 +28401,7 @@ Yasmin Seline`;
         const turmas = resultado?.turmas || (resultado?.dados ? [resultado.dados] : (window._ultimoResultadoFrequenciaSed ? [window._ultimoResultadoFrequenciaSed] : []));
 
         if (!turmas || turmas.length === 0) {
-          alert("Nenhum dado auditado para exportar.");
+          window.showToast?.("Nenhum dado auditado para exportar.", "warning");
           return;
         }
 
@@ -29011,7 +28635,7 @@ Yasmin Seline`;
             : Array.from(fileFreqInput.files || []);
 
           if (files.length === 0) {
-            alert("Por favor, selecione uma ou mais planilhas Excel (.xlsx / .xls) de frequência da SED.");
+            window.showToast?.("Por favor, selecione uma ou mais planilhas Excel (.xlsx / .xls) de frequência da SED.", "warning");
             return;
           }
 
@@ -29553,7 +29177,6 @@ Yasmin Seline`;
             window.dispatchEvent(new CustomEvent("studentsdataupdated"));
             if (typeof populateFilterSelects === "function") populateFilterSelects(studentsSource);
             if (typeof applyStudentFilters === "function") applyStudentFilters();
-            if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
             if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
           } catch (err) {
             console.error("Erro ao importar frequência SED em lote:", err);
@@ -30026,7 +29649,7 @@ Yasmin Seline`;
               ra: ra,
               turma: turma,
               segmento: window.inferirSegmentoPorTurma?.(turma) || "ENSINO MÉDIO",
-              tutor_2026: tutor,
+              [`tutor_${obterAnoLetivoVigente()}`]: tutor,
               tutor: tutor,
               clube: clube,
               eletiva_1_2026: eletivas,
@@ -30084,7 +29707,6 @@ Yasmin Seline`;
             window.dispatchEvent(new CustomEvent("studentsdataupdated"));
             if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
             if (typeof applyStudentFilters === "function") applyStudentFilters();
-            if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
             if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
             if (typeof window.atualizarDivergenciasExcelNaTela === "function") {
               window.atualizarDivergenciasExcelNaTela();
@@ -30140,7 +29762,7 @@ Yasmin Seline`;
       window.abrirModalAtribuicaoMassa = function() {
         const selecionados = document.querySelectorAll(".aluno-checkbox:checked");
         if (selecionados.length === 0) {
-          alert("Nenhum aluno selecionado! Por favor, marque as caixas de seleção dos alunos na tabela.");
+          window.showToast?.("Nenhum aluno selecionado! Por favor, marque as caixas de seleção dos alunos na tabela.", "warning");
           return;
         }
 
@@ -30166,7 +29788,7 @@ Yasmin Seline`;
         const ras = Array.from(selecionados).map(cb => cb.getAttribute("data-ra")).filter(Boolean);
 
         if (ras.length === 0) {
-          alert("Nenhum aluno selecionado.");
+          window.showToast?.("Nenhum aluno selecionado.", "warning");
           return;
         }
 
@@ -30174,7 +29796,7 @@ Yasmin Seline`;
         const valor = (document.getElementById("atribuicao-massa-valor")?.value || "").trim().toUpperCase();
 
         if (!valor) {
-          alert("Por favor, preencha o nome do valor ou disciplina a ser atribuído.");
+          window.showToast?.("Por favor, preencha o nome do valor ou disciplina a ser atribuído.", "warning");
           return;
         }
 
@@ -30243,10 +29865,10 @@ Yasmin Seline`;
           }
           window.atualizarContadorSelecaoAlunos();
 
-          alert(`Sucesso! ${tipo} "${valor}" foi atribuído(a) com sucesso para ${ras.length} aluno(s).`);
+          window.showToast?.(`Sucesso! ${tipo} "${valor}" foi atribuído(a) com sucesso para ${ras.length} aluno(s).`, "success", 5000);
         } catch (err) {
           console.error("Erro ao gravar atribuição em lote:", err);
-          alert("Erro ao gravar atribuição em lote: " + (err.message || err));
+          window.showToast?.("Erro ao gravar atribuição em lote: " + (err.message || err), "error", 5000);
         } finally {
           if (btnSalvar) {
             btnSalvar.disabled = false;

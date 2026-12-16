@@ -569,7 +569,7 @@ export function normalizarAlunos(
     const turma = String(aluno?.turma || 'Sem Turma').trim().toUpperCase();
     const segmento = inferirSegmento(aluno);
     const serie = inferirSerie(turma);
-    const tutor = String(aluno?.tutor_2026 || aluno?.tutor || '').trim();
+    const tutor = String(aluno?.tutor || aluno?.tutor_2027 || aluno?.tutor_2026 || '').trim();
     const clube = String(aluno?.clube || aluno?.clube_2026 || '').trim();
     const eletiva = String(aluno?.eletivas || aluno?.eletiva || aluno?.eletiva_2026 || '').trim();
     const projetoVida = String(aluno?.projeto_vida_2026 || aluno?.projetoDeVida || aluno?.pv || '').trim();

@@ -50,6 +50,7 @@ import {
   PERIODS_TIMELINE,
   ParsedAttribution,
   PeriodId,
+  RealtimeSwapSimulation,
   RegraSalaDisciplina,
   RegraSalaModo,
   SHIFT_DEFINITIONS,
@@ -63,6 +64,7 @@ import {
   WorkShiftId,
   assignSalasAmbientesToSlots,
   auditTimetable,
+  autoBalanceOverflowTeachers,
   computeTeacherDayLunchBreak,
   generateTimetable,
   getAtpcaGroupForArea,
@@ -75,6 +77,8 @@ import {
   pickBestMealSlotForDay,
   recomputeDoubleFlags,
   resolveTecnicoRoomIds,
+  simulateSwapRealtime,
+  validateTecnicoRealtime,
 } from '../modules/timetableGenerator';
 import {
   HorarioIntegracaoBundle,
@@ -199,8 +203,10 @@ export default function GeradorHorarioDirecao() {
   const [teacherSearch, setTeacherSearch] = useState('');
   const [teacherShiftFilter, setTeacherShiftFilter] = useState<string>('ALL');
 
-  // Interactive manual swap in Grade por Turma
+  // Interactive manual swap in Grade por Turma + Validador em Tempo Real
   const [swapOrigin, setSwapOrigin] = useState<{ dia: DayId; periodoId: NumericPeriodId } | null>(null);
+  const [protectTecnicoOnSwap, setProtectTecnicoOnSwap] = useState(true);
+  const [showRealtimeDetails, setShowRealtimeDetails] = useState(false);
 
   // Integração Final ao Horários PEI
   const [teacherNameMap, setTeacherNameMap] = useState<TeacherNameMap>({});
@@ -234,7 +240,9 @@ export default function GeradorHorarioDirecao() {
               ? d.teachers.map((raw: any) => {
                   const rawShift = String(raw.shift || 'T1');
                   const shift: WorkShiftId =
-                    rawShift === 'T2'
+                    rawShift === 'T1'
+                      ? 'T1'
+                      : rawShift === 'T2'
                       ? 'T2'
                       : rawShift === 'T3'
                       ? 'T3'
@@ -319,7 +327,7 @@ export default function GeradorHorarioDirecao() {
               const hasExplicitAlmoco = baseSlots.some((s) => s.kind === 'ALMOCO');
               if (!hasExplicitAlmoco) {
                 for (const prof of normTeachers) {
-                  if (prof.isTecnico) continue;
+                  if (prof.shift === 'TECNICO') continue;
                   for (const day of DAYS) {
                     const daySlots = baseSlots.filter(
                       (s) => s.professor === prof.id && s.dia === day.id && s.kind !== 'ALMOCO'
@@ -781,7 +789,7 @@ export default function GeradorHorarioDirecao() {
   // Helper para recalcular avisos de incompatibilidade de turno fixo
   const recomputeShiftWarnings = (list: TeacherConfig[]): TeacherConfig[] =>
     list.map((t) => {
-      if (t.isTecnico || t.shift === 'TECNICO' || t.shift === 'T3') {
+      if (t.shift === 'TECNICO' || t.shift === 'T3') {
         return { ...t, shiftIncompatibilityWarning: undefined };
       }
       const capContra = 10;
@@ -803,10 +811,11 @@ export default function GeradorHorarioDirecao() {
           if (t.id !== profId) return t;
           const updated = { ...t, [field]: value };
           if (field === 'area') {
-            updated.participatesAtpca = !updated.isTecnico && getAtpcaGroupForArea(value as KnowledgeAreaId) !== null;
+            updated.participatesAtpca = updated.shift !== 'TECNICO' && getAtpcaGroupForArea(value as KnowledgeAreaId) !== null;
           }
           if (field === 'shift') {
-            updated.isTecnico = value === 'TECNICO';
+            const teachesTec = allocations.some((a) => a.professor === t.id && a.isTecnico);
+            updated.isTecnico = value === 'TECNICO' || teachesTec;
           }
           return updated;
         })
@@ -908,6 +917,34 @@ export default function GeradorHorarioDirecao() {
         runSolverWithConfig(turmas, nextTeachers, nextAllocs, atpcaDays, preferDoubles, avoidPureLpMatThuFri, clusterTecnicoDays);
       }
     }
+  };
+
+  // Auto-corrigir todos os excedentes de turno fixo de uma vez e regerar 100%
+  const handleAutoBalanceAllAndGenerate = () => {
+    const balanced = autoBalanceOverflowTeachers(teachers, allocations);
+    if (balanced.transfers.length === 0) {
+      runSolverWithConfig();
+      return;
+    }
+    const nextTeachers = recomputeShiftWarnings(balanced.teachers);
+    setTeachers(nextTeachers);
+    setAllocations(balanced.allocations);
+    setParseWarnings((prev) =>
+      prev.filter((w) => !nextTeachers.some((t) => !t.shiftIncompatibilityWarning && w.startsWith(`${t.id}:`)))
+    );
+    showAppToast(
+      `Carga ajustada automaticamente (${balanced.transfers.join(' · ')}) — gerando grade 100% compatível.`,
+      'success'
+    );
+    runSolverWithConfig(
+      turmas,
+      nextTeachers,
+      balanced.allocations,
+      atpcaDays,
+      preferDoubles,
+      avoidPureLpMatThuFri,
+      clusterTecnicoDays
+    );
   };
 
   // Toggle student period for a turma or segment
@@ -1076,6 +1113,34 @@ export default function GeradorHorarioDirecao() {
       return;
     }
 
+    // Validação em tempo real de choques de professores técnicos, blocos fechados e primeiras aulas
+    const swapSim = simulateSwapRealtime({
+      slots: timetable.slots,
+      originSlot,
+      targetDia: dia,
+      targetPeriod: periodoId,
+      targetSlot: clickedSlot,
+      teachers,
+      turmas,
+      allocations,
+      salas: salasAmbientes,
+      regrasSalas,
+      tecnicoRoomMode,
+      tecnicoRoomId,
+      tecnicoRoomId2,
+    });
+    if (swapSim.createsClash) {
+      showAppToast(swapSim.reason, 'error');
+      return;
+    }
+    if (protectTecnicoOnSwap && (swapSim.breaksTecnicoClosedBlock || swapSim.breaksTecnicoFirstPeriod)) {
+      showAppToast(
+        `${swapSim.reason} (Desmarque "Proteger Técnico" se quiser fazer a troca em 2 passos.)`,
+        'warning'
+      );
+      return;
+    }
+
     // Apply swap cleanly (+ ajustar/dispensar Intervalo Dirigido se necessário para manter almoço próximo aos alunos)
     const intDropIds = new Set<ScheduledSlot>();
     const intMoveDia = new Map<ScheduledSlot, DayId>();
@@ -1138,7 +1203,7 @@ export default function GeradorHorarioDirecao() {
     affectedProfDays.forEach((key) => {
       const [profId, dId] = key.split('|') as [string, DayId];
       const prof = teacherMap.get(profId);
-      if (!prof || prof.isTecnico) return;
+      if (!prof || prof.shift === 'TECNICO') return;
       const daySlotsFiltered = nextSlots.filter(
         (s) => s.professor === profId && s.dia === dId && s.kind !== 'ALMOCO'
       );
@@ -1357,6 +1422,80 @@ export default function GeradorHorarioDirecao() {
     () => teachers.filter((t) => Boolean(t.shiftIncompatibilityWarning)),
     [teachers]
   );
+
+  // Validação em tempo real: choques de professores técnicos, blocos fechados e primeiras aulas
+  const realtimeValidation = useMemo(() => {
+    if (!timetable) return null;
+    return validateTecnicoRealtime(timetable.slots, teachers, turmas, allocations, salasAmbientes);
+  }, [timetable, teachers, turmas, allocations, salasAmbientes]);
+
+  const realtimeErrorSlotKeys = useMemo(
+    () => new Set(realtimeValidation?.errorSlotKeys || []),
+    [realtimeValidation]
+  );
+
+  // Simulação em tempo real de todos os destinos enquanto uma aula está selecionada para troca
+  const swapSimulationMap = useMemo(() => {
+    const map = new Map<string, RealtimeSwapSimulation>();
+    if (!timetable || !selectedTurma || !swapOrigin) return map;
+    const originSlot = timetable.slots.find(
+      (s) => s.turma === selectedTurma.id && s.dia === swapOrigin.dia && s.periodoId === swapOrigin.periodoId
+    );
+    if (!originSlot) return map;
+
+    for (const d of DAYS) {
+      for (const p of selectedTurma.allowedPeriods) {
+        if (d.id === swapOrigin.dia && p === swapOrigin.periodoId) continue;
+        const targetSlot = timetable.slots.find(
+          (s) => s.turma === selectedTurma.id && s.dia === d.id && s.periodoId === p
+        );
+        if (targetSlot?.kind === 'ELETIVA') {
+          map.set(`${d.id}|${p}`, {
+            ok: false,
+            severity: 'blocked',
+            reason: 'Bloco fixo de Eletiva simultânea.',
+            createsClash: false,
+            breaksTecnicoClosedBlock: false,
+            breaksTecnicoFirstPeriod: false,
+            breaksLunch: false,
+            breaksRoom: false,
+            breaksShift: false,
+            adjustedIntervaloDirigido: false,
+          });
+          continue;
+        }
+        const sim = simulateSwapRealtime({
+          slots: timetable.slots,
+          originSlot,
+          targetDia: d.id,
+          targetPeriod: p,
+          targetSlot,
+          teachers,
+          turmas,
+          allocations,
+          salas: salasAmbientes,
+          regrasSalas,
+          tecnicoRoomMode,
+          tecnicoRoomId,
+          tecnicoRoomId2,
+        });
+        map.set(`${d.id}|${p}`, sim);
+      }
+    }
+    return map;
+  }, [
+    timetable,
+    selectedTurma,
+    swapOrigin,
+    teachers,
+    turmas,
+    allocations,
+    salasAmbientes,
+    regrasSalas,
+    tecnicoRoomMode,
+    tecnicoRoomId,
+    tecnicoRoomId2,
+  ]);
 
   return (
     <div className="min-h-screen bg-slate-50/70 text-slate-900 p-4 md:p-6 space-y-5">
@@ -1582,30 +1721,39 @@ export default function GeradorHorarioDirecao() {
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                   <span>Observações da planilha e turno fixo ({parseWarnings.length})</span>
                 </div>
-                {overflowTeachers.some(
-                  (ov) =>
-                    ov.shift === 'T2' &&
-                    ov.efafAulas > 10 &&
-                    teachers.some(
-                      (r) =>
-                        r.id !== ov.id &&
-                        !r.isTecnico &&
-                        r.shift === 'T1' &&
-                        getAtpcaGroupForArea(r.area) === getAtpcaGroupForArea(ov.area) &&
-                        r.totalAulas <= 30
-                    )
-                ) && (
+                {overflowTeachers.length > 0 && (
                   <div className="flex flex-wrap gap-2">
-                    {overflowTeachers.map((ov) => (
-                      <button
-                        key={ov.id}
-                        type="button"
-                        onClick={() => handleQuickBalanceOverflowTeacher(ov.id)}
-                        className="px-2.5 py-1 text-[11px] font-bold bg-amber-900 text-white rounded-md hover:bg-amber-800 cursor-pointer"
-                      >
-                        Transferir 1 turma EFAF (2a) de {ov.id} p/ colega T1 (Turno Fixo 100%)
-                      </button>
-                    ))}
+                    <button
+                      type="button"
+                      onClick={handleAutoBalanceAllAndGenerate}
+                      className="px-3 py-1 text-[11px] font-bold bg-emerald-800 text-white rounded-md hover:bg-emerald-700 cursor-pointer"
+                    >
+                      Auto-Corrigir Carga e Gerar 100%
+                    </button>
+                    {overflowTeachers
+                      .filter(
+                        (ov) =>
+                          ov.shift === 'T2' &&
+                          ov.efafAulas > 10 &&
+                          teachers.some(
+                            (r) =>
+                              r.id !== ov.id &&
+                              !r.isTecnico &&
+                              r.shift === 'T1' &&
+                              getAtpcaGroupForArea(r.area) === getAtpcaGroupForArea(ov.area) &&
+                              r.totalAulas <= 30
+                          )
+                      )
+                      .map((ov) => (
+                        <button
+                          key={ov.id}
+                          type="button"
+                          onClick={() => handleQuickBalanceOverflowTeacher(ov.id)}
+                          className="px-2.5 py-1 text-[11px] font-bold bg-amber-900 text-white rounded-md hover:bg-amber-800 cursor-pointer"
+                        >
+                          Transferir 1 turma EFAF (2a) de {ov.id} p/ colega T1
+                        </button>
+                      ))}
                   </div>
                 )}
               </div>
@@ -1656,13 +1804,24 @@ export default function GeradorHorarioDirecao() {
             </div>
 
             {subTab === 'turmas' && timetable && (
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <ArrowLeftRight className="w-3.5 h-3.5 text-slate-400" />
-                <span>
-                  {swapOrigin
-                    ? `Origem selecionada: ${DAYS.find((d) => d.id === swapOrigin.dia)?.short} ${swapOrigin.periodoId}ª aula — clique no destino para trocar`
-                    : 'Clique em duas aulas da mesma turma para trocar horários com validação de conflito e almoço'}
-                </span>
+              <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
+                <div className="flex items-center gap-1.5">
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-slate-400" />
+                  <span>
+                    {swapOrigin
+                      ? `Origem: ${DAYS.find((d) => d.id === swapOrigin.dia)?.short} ${swapOrigin.periodoId}ª — verde = livre, amarelo = alerta técnico, vermelho = bloqueado`
+                      : 'Clique em duas aulas da turma para trocar com validação em tempo real'}
+                  </span>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={protectTecnicoOnSwap}
+                    onChange={(e) => setProtectTecnicoOnSwap(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
+                  />
+                  Proteger Técnico
+                </label>
                 {swapOrigin && (
                   <button
                     type="button"
@@ -1745,6 +1904,90 @@ export default function GeradorHorarioDirecao() {
                 </div>
               )}
 
+              {/* Barra de Validação em Tempo Real: Choques do Técnico + Blocos Fechados + Primeiras Aulas */}
+              {realtimeValidation && realtimeValidation.tecnicoTeachers.length > 0 && (
+                <div
+                  className={`rounded-xl border px-4 py-2.5 text-xs transition-colors ${
+                    realtimeValidation.valid
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                      : 'bg-rose-50/80 border-rose-200 text-rose-950'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {realtimeValidation.valid ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      )}
+                      <span className="font-bold">
+                        {realtimeValidation.valid
+                          ? 'Validação em tempo real do Técnico: 100% íntegra'
+                          : 'Validação em tempo real: inconsistência detectada no Técnico'}
+                      </span>
+                      <span className="text-[11px] opacity-85 tabular-nums">
+                        · {realtimeValidation.clashes.length} choque(s)
+                        · {realtimeValidation.closedBlockErrorsCount === 0 ? 'Blocos fechados OK' : `${realtimeValidation.closedBlockErrorsCount} bloco(s) quebrado(s)`}
+                        · {realtimeValidation.firstPeriodViolationsCount === 0 ? 'Primeiras aulas OK' : `${realtimeValidation.firstPeriodViolationsCount} fora das 1ªs aulas`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowRealtimeDetails((v) => !v)}
+                      className="text-[11px] font-bold underline underline-offset-2 cursor-pointer"
+                    >
+                      {showRealtimeDetails ? 'Ocultar detalhes' : `Ver ${realtimeValidation.tecnicoTeachers.length} docente(s) técnico(s)`}
+                    </button>
+                  </div>
+
+                  {(!realtimeValidation.valid || showRealtimeDetails) && (
+                    <div className="mt-2.5 pt-2.5 border-t border-black/10 space-y-2">
+                      {realtimeValidation.clashes.length > 0 && (
+                        <div className="space-y-1">
+                          {realtimeValidation.clashes.map((c, idx) => (
+                            <div key={idx} className="text-[11px] font-semibold text-rose-800">
+                              • {c.message}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {realtimeValidation.firstPeriodViolations.length > 0 && (
+                        <div className="text-[11px] font-semibold text-amber-900">
+                          • Fora das primeiras aulas (PV/Eletiva/OE): {realtimeValidation.firstPeriodViolations.join('; ')}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {realtimeValidation.tecnicoTeachers.map((tt) => (
+                          <button
+                            key={tt.professor}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTeacherId(tt.professor);
+                              setSubTab('professores');
+                            }}
+                            className={`text-left rounded-lg border px-2.5 py-1.5 cursor-pointer transition-colors ${
+                              tt.status === 'ERROR_CLASH' || tt.status === 'ERROR_GAP' || tt.status === 'ERROR_SHIFT'
+                                ? 'bg-white border-rose-300 text-rose-950 hover:bg-rose-50'
+                                : tt.status === 'WARNING_EXTRA_DAYS'
+                                ? 'bg-white border-amber-300 text-amber-950 hover:bg-amber-50'
+                                : 'bg-white/90 border-emerald-200 text-slate-800 hover:bg-white'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 font-bold text-[11px]">
+                              <span className="truncate">{tt.professor}</span>
+                              <span className="tabular-nums text-[10px] opacity-80 shrink-0">
+                                {tt.hasFixedShift ? `Turno ${tt.shift}` : `${tt.daysUsed}d · ${tt.totalGaps} jan.`}
+                              </span>
+                            </div>
+                            <div className="text-[10px] opacity-85 truncate mt-0.5">{tt.summary}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Grade da Turma Selecionada */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
@@ -1810,10 +2053,21 @@ export default function GeradorHorarioDirecao() {
                               );
                               const isSelectedOrigin =
                                 swapOrigin?.dia === d.id && swapOrigin?.periodoId === numId;
+                              const slotKey = `${selectedTurma.id}|${d.id}|${numId}`;
+                              const hasRealtimeError = realtimeErrorSlotKeys.has(slotKey);
+                              const swapSim = swapOrigin && !isSelectedOrigin ? swapSimulationMap.get(`${d.id}|${numId}`) : undefined;
+                              const swapHighlightClass = swapSim
+                                ? swapSim.severity === 'ok'
+                                  ? 'ring-2 ring-emerald-400/90'
+                                  : swapSim.severity === 'warning'
+                                  ? 'ring-2 ring-amber-400'
+                                  : 'opacity-55 ring-1 ring-rose-300'
+                                : '';
 
                               return (
                                 <td
                                   key={d.id}
+                                  title={swapSim ? swapSim.reason : hasRealtimeError ? 'Inconsistência detectada pela validação em tempo real' : undefined}
                                   onClick={() => handleTurmaCellClick(d.id, numId)}
                                   className={`p-1.5 border-r last:border-r-0 border-slate-200 align-top transition-all ${
                                     selectedTurma.allowedPeriods.includes(numId) ? 'cursor-pointer' : ''
@@ -1823,7 +2077,13 @@ export default function GeradorHorarioDirecao() {
                                     <div
                                       className={`rounded-lg border px-2.5 py-2 min-h-[54px] flex flex-col justify-between transition-all ${getSlotStyle(
                                         slot
-                                      )} ${isSelectedOrigin ? 'ring-2 ring-slate-900 shadow-sm' : 'hover:brightness-97'}`}
+                                      )} ${
+                                        isSelectedOrigin
+                                          ? 'ring-2 ring-slate-900 shadow-sm'
+                                          : hasRealtimeError
+                                          ? 'ring-2 ring-rose-500'
+                                          : swapHighlightClass || 'hover:brightness-97'
+                                      }`}
                                     >
                                       <div className="flex items-start justify-between gap-1">
                                         <span className="font-bold text-[11px] leading-tight">
@@ -1846,11 +2106,17 @@ export default function GeradorHorarioDirecao() {
                                     </div>
                                   ) : (
                                     <div
-                                      className={`rounded-lg border border-dashed border-slate-200 min-h-[54px] flex items-center justify-center text-[11px] text-slate-400 ${
-                                        swapOrigin ? 'hover:border-slate-500 hover:bg-slate-100/60' : ''
+                                      className={`rounded-lg border border-dashed min-h-[54px] flex items-center justify-center text-[11px] text-slate-400 ${
+                                        swapSim
+                                          ? swapSim.severity === 'ok'
+                                            ? 'border-emerald-400 bg-emerald-50/50 text-emerald-700 font-semibold'
+                                            : swapSim.severity === 'warning'
+                                            ? 'border-amber-400 bg-amber-50/50 text-amber-800'
+                                            : 'border-rose-200 bg-rose-50/30 text-rose-400 opacity-65'
+                                          : 'border-slate-200'
                                       }`}
                                     >
-                                      Vago
+                                      {swapSim?.severity === 'ok' ? 'Mover aqui' : 'Vago'}
                                     </div>
                                   )}
                                 </td>
@@ -1943,8 +2209,30 @@ export default function GeradorHorarioDirecao() {
                         <span className="tabular-nums font-medium">{selectedTeacher.totalAulas} aulas/sem</span>
                       </div>
                     </div>
-                    <div className="text-xs font-medium text-slate-600">
+                    <div className="text-xs font-medium text-slate-600 text-right space-y-1">
                       {(() => {
+                        const tecLive = realtimeValidation?.tecnicoTeachers.find(
+                          (x) => x.professor === selectedTeacher.id
+                        );
+                        if (tecLive) {
+                          const isErr =
+                            tecLive.status === 'ERROR_CLASH' ||
+                            tecLive.status === 'ERROR_GAP' ||
+                            tecLive.status === 'ERROR_SHIFT';
+                          return (
+                            <div
+                              className={`text-[11px] font-bold ${
+                                isErr
+                                  ? 'text-rose-700'
+                                  : tecLive.status === 'WARNING_EXTRA_DAYS'
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              {tecLive.summary}
+                            </div>
+                          );
+                        }
                         const grp = getAtpcaGroupForArea(selectedTeacher.area);
                         const atpcaDay = grp ? atpcaDays[grp] : undefined;
                         return `ATPCG: Seg · ATPCA: ${
@@ -2113,7 +2401,7 @@ export default function GeradorHorarioDirecao() {
                         Salas do Itinerário Técnico (1AT, 1BT, 2AT, 2B, 3AT)
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        Escolha se as turmas técnicas usam salas livres por afinidade, 1 única sala ou 2 salas fixas. Os docentes técnicos são agrupados em blocos contínuos no mínimo possível de dias na escola.
+                        Escolha se as turmas técnicas usam salas livres por afinidade, 1 única sala ou 2 salas fixas. Professores técnicos ficam em blocos fechados no mínimo de dias (exceto quando configurados com turno fixo T1/T2/T3). Nas turmas técnicas, Projeto de Vida, Eletiva e Orientação de Estudos (Mat/Port) são alocadas nas primeiras aulas do dia.
                       </div>
                     </div>
 
@@ -3097,7 +3385,7 @@ export default function GeradorHorarioDirecao() {
                             <input
                               type="checkbox"
                               checked={t.isPaac}
-                              disabled={t.isTecnico}
+                              disabled={t.shift === 'TECNICO'}
                               onChange={(e) => updateTeacherField(t.id, 'isPaac', e.target.checked)}
                               className="accent-slate-900 cursor-pointer disabled:opacity-30"
                             />
@@ -3224,19 +3512,46 @@ export default function GeradorHorarioDirecao() {
                       title: 'Aulas do Técnico concentradas nos mesmos dias',
                       detail: `Dias utilizados: ${timetable.audit.tecnicoDaysUsed.map((d) => `${DAYS.find((x) => x.id === d)?.short} (${timetable.audit.tecnicoLessonsByDay[d]}a)`).join(' · ')}`,
                     },
-                    ...(timetable.audit.tecnicoTeacherCompliance && timetable.audit.tecnicoTeacherCompliance.total > 0
+                    ...(timetable.audit.tecnicoTeacherCompliance &&
+                    (timetable.audit.tecnicoTeacherCompliance.total > 0 ||
+                      (timetable.audit.tecnicoTeacherCompliance.exemptFixedShiftProfs?.length || 0) > 0)
                       ? [
                           {
                             ok: timetable.audit.tecnicoTeacherCompliance.ok === timetable.audit.tecnicoTeacherCompliance.total,
-                            title: 'Professores Técnicos em blocos grandes e mínimo de dias',
-                            detail: `${timetable.audit.tecnicoTeacherCompliance.ok}/${timetable.audit.tecnicoTeacherCompliance.total} docentes no mínimo de dias (${timetable.audit.tecnicoTeacherCompliance.totalDaysUsed}/${timetable.audit.tecnicoTeacherCompliance.totalMinDaysPossible} dias totais · ${timetable.audit.tecnicoTeacherCompliance.totalGaps} janelas) · ${timetable.audit.tecnicoTeacherCompliance.details
-                              .map(
-                                (dt) =>
-                                  `${dt.professor}: ${dt.daysUsed}d (${dt.dayBreakdown
-                                    .map((b) => `${DAYS.find((x) => x.id === b.dia)?.short} ${b.aulas}a`)
-                                    .join('+')})`
-                              )
-                              .join(' · ')}`,
+                            title: 'Professores Técnicos em blocos fechados (exceto turno fixo)',
+                            detail: (() => {
+                              const tc = timetable.audit.tecnicoTeacherCompliance;
+                              const base =
+                                tc.total > 0
+                                  ? `${tc.ok}/${tc.total} docentes sem turno fixo em blocos fechados (${tc.totalDaysUsed}/${tc.totalMinDaysPossible} dias · ${tc.totalGaps} janelas) · ${tc.details
+                                      .map(
+                                        (dt) =>
+                                          `${dt.professor}: ${dt.daysUsed}d (${dt.dayBreakdown
+                                            .map((b) => `${DAYS.find((x) => x.id === b.dia)?.short} ${b.aulas}a`)
+                                            .join('+')})`
+                                      )
+                                      .join(' · ')}`
+                                  : 'Todos os docentes técnicos possuem turno fixo (exceção da regra).';
+                              const exempt = tc.exemptFixedShiftProfs || [];
+                              return exempt.length > 0
+                                ? `${base} · Exceção (turno fixo): ${exempt.join(', ')}`
+                                : base;
+                            })(),
+                          },
+                        ]
+                      : []),
+                    ...(timetable.audit.tecnicoFirstPeriodsCompliance &&
+                    timetable.audit.tecnicoFirstPeriodsCompliance.total > 0
+                      ? [
+                          {
+                            ok:
+                              timetable.audit.tecnicoFirstPeriodsCompliance.ok ===
+                              timetable.audit.tecnicoFirstPeriodsCompliance.total,
+                            title: 'Primeiras aulas do dia no Técnico (PV, Eletiva, OE Mat e OE Port)',
+                            detail:
+                              timetable.audit.tecnicoFirstPeriodsCompliance.violations.length === 0
+                                ? `${timetable.audit.tecnicoFirstPeriodsCompliance.ok}/${timetable.audit.tecnicoFirstPeriodsCompliance.total} aulas nas primeiras aulas do dia (${timetable.audit.tecnicoFirstPeriodsCompliance.turmasChecked.join(', ')}).`
+                                : `${timetable.audit.tecnicoFirstPeriodsCompliance.ok}/${timetable.audit.tecnicoFirstPeriodsCompliance.total} conformes · Fora das primeiras aulas: ${timetable.audit.tecnicoFirstPeriodsCompliance.violations.join('; ')}`,
                           },
                         ]
                       : []),

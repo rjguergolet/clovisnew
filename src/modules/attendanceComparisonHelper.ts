@@ -420,7 +420,7 @@ export function analisarBimestresAluno(
   const ra = String(aluno?.ra || aluno?.docId || aluno?.id || '-');
   const nome = String(aluno?.nome || 'Aluno Sem Nome');
   const turma = String(aluno?.turma || '-').toUpperCase();
-  const tutor = String(aluno?.tutor_2026 || aluno?.tutor || 'Não atribuído');
+  const tutor = String(aluno?.tutor || aluno?.tutor_2027 || aluno?.tutor_2026 || 'Não atribuído');
 
   let fn = aluno?.fechamento_notas || aluno?.fechamentos || aluno?.notas || aluno?.boletim || {};
   if (typeof fn === 'string') {

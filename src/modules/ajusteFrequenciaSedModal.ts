@@ -13,7 +13,6 @@ declare global {
     showErrorToast?: (msg: string, err?: any) => void;
     registrarLogAuditoria?: (dados: any) => void;
     applyStudentFilters?: () => void;
-    atualizarDashboardGraficos?: () => void;
     renderBuscaAtiva?: () => void;
     calcularMediaNotasEstudante?: (aluno: any) => any;
   }
@@ -414,7 +413,6 @@ export function abrirModalAjusteFreqSED(ra: string): void {
         // Notificar componentes
         window.dispatchEvent(new CustomEvent('student-data-updated', { detail: { ra: aluno.ra } }));
         if (typeof window.applyStudentFilters === 'function') window.applyStudentFilters();
-        if (typeof window.atualizarDashboardGraficos === 'function') window.atualizarDashboardGraficos();
         if (typeof window.renderBuscaAtiva === 'function') window.renderBuscaAtiva();
 
         fechar();

@@ -660,7 +660,7 @@ export async function searchAlunosInDb(
 
     const nomeNorm = normalizarTextoParaBusca(student.nome);
     const turmaNorm = normalizarTextoParaBusca(student.turma);
-    const tutorNorm = normalizarTextoParaBusca(student.tutor || student.tutor_2026);
+    const tutorNorm = normalizarTextoParaBusca(student.tutor || student.tutor_2027 || student.tutor_2026);
     const statusNorm = normalizarTextoParaBusca(student.status || 'ativo');
     const searchBlob = `${nomeNorm} ${raStr} ${raClean} ${turmaNorm} ${tutorNorm} ${statusNorm}`;
 

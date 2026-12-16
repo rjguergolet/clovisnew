@@ -1781,7 +1781,7 @@ export function classificarAlunosConselho(
       isAEE,
       aeeOrigem,
       infoAEE: isAEE ? (aeeBase.info || 'Marcado como AEE no Conselho') : '',
-      tutor: matchBase ? String(matchBase.tutor_2026 || matchBase.tutor || matchBase.nomeTutor || '').trim() : '',
+      tutor: matchBase ? String(matchBase.tutor || matchBase.tutor_2027 || matchBase.tutor_2026 || matchBase.nomeTutor || '').trim() : '',
       recomposicao: Boolean(
         matchBase &&
           (matchBase.recomposicao === true ||

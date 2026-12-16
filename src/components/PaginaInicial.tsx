@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { db, collection, getDocs, addDoc, updateDoc, doc } from '../lib/database';
+import { getAuthHeaders } from '../lib/auth';
 import {
   obterUsuarioAtivoCompleto,
   obterUsuarioSimulado,
@@ -355,9 +356,17 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
         setRevalidando(true);
       }
 
+      if (typeof window !== 'undefined' && !localStorage.getItem('clovis_auth_token')) {
+        setLoading(false);
+        setCarregandoAnalitico(false);
+        setRevalidando(false);
+        return;
+      }
+
       try {
         const anoVig = obterAnoLetivoVigente();
         const resp = await fetch(`/api/home/bootstrap?mode=${apiMode}&ano=${anoVig}`, {
+          headers: getAuthHeaders(),
           cache: 'no-store'
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status} no bootstrap da tela inicial`);
@@ -485,7 +494,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
 
   useEffect(() => {
     carregarDadosCompletos(false, modoVisualizacao);
-  }, [anoLetivo, carregarDadosCompletos, modoVisualizacao]);
+  }, [anoLetivo, carregarDadosCompletos, modoVisualizacao, currentUser?.email]);
 
   // Atualização em tempo real automática via SSE ('database-collection-changed')
   useEffect(() => {

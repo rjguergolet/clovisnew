@@ -22,7 +22,6 @@ import ErrorBoundary from './components/ErrorBoundary';
 
 // Inicializa módulos globais (window.*)
 import './modules/smartCache';
-import './modules/dashboardAtrasos';
 import './modules/fechamentoNotasManager';
 import './modules/digitarBoletimModal';
 import './modules/ajusteFrequenciaSedModal';

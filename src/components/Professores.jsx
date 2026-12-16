@@ -1060,11 +1060,8 @@ export default function Professores({ userRole }) {
     setModalCadastro(false);
   };
 
-  // Imprimir Dossiê do Professor
+  // Imprimir Dossiê do Professor (via iframe oculto, compatível com iframe/sandbox sem window.open)
   const handleImprimirDossie = (prof, profAnotacoes) => {
-    const janelaPrint = window.open('', '_blank');
-    if (!janelaPrint) return;
-
     const html = `
       <!DOCTYPE html>
       <html>
@@ -1132,8 +1129,35 @@ export default function Professores({ userRole }) {
       </body>
       </html>
     `;
-    janelaPrint.document.write(html);
-    janelaPrint.document.close();
+
+    const existing = document.getElementById('clovis-print-frame-prof');
+    if (existing) existing.remove();
+    const iframe = document.createElement('iframe');
+    iframe.id = 'clovis-print-frame-prof';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const frameDoc = iframe.contentWindow?.document;
+    if (!frameDoc) {
+      window.print();
+      return;
+    }
+    frameDoc.open();
+    frameDoc.write(html);
+    frameDoc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.print();
+      }
+      setTimeout(() => iframe.remove(), 4000);
+    }, 300);
   };
 
   // Se o usuário não tiver nível 1..5 (por exemplo, PROFESSOR comum), tela de bloqueio com mensagem clara

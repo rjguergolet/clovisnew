@@ -472,10 +472,11 @@ export async function extrairBoletimDeArquivoPDF(file: File): Promise<BoletimPar
     reader.onload = async () => {
       try {
         const base64 = (reader.result as string).split(',')[1] || (reader.result as string);
+        const { getAuthHeaders } = await import('../lib/auth');
 
         const response = await fetch('/api/boletim/parse-pdf', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAuthHeaders(),
           body: JSON.stringify({
             fileBase64: base64,
             fileName: file.name
@@ -540,10 +541,15 @@ export async function aplicarBimestresFaltantesAoAluno(
         });
       }
 
+      const anoVigenteDinamico =
+        typeof window !== 'undefined' && typeof (window as any).obterAnoLetivoVigente === 'function'
+          ? Number((window as any).obterAnoLetivoVigente()) || new Date().getFullYear()
+          : new Date().getFullYear();
+
       const payloadBimestre = {
         bimestre: bExtraido.bimestre,
         bimestreKey: bKey,
-        anoLetivo: parsedBoletim.aluno.anoLetivo || 2026,
+        anoLetivo: parsedBoletim.aluno.anoLetivo || anoVigenteDinamico,
         turmaOriginal: parsedBoletim.aluno.turma || alunoTarget.turma || '',
         escolaOrigem: parsedBoletim.aluno.escola || 'Escola de Origem (Boletim SED)',
         tipoFechamento: `CONSELHO ${bKey} (BOLETIM SED IMPORTADO)`,

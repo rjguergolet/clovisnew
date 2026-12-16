@@ -55,15 +55,9 @@ import {
 } from '../modules/documentosTypes';
 import { exportarGuiaAprendizagemPDF } from '../utils/guiaAprendizagemPdfExport';
 import { normalizarCargo, obterUsuarioAtivoCompleto } from '../modules/authHelper';
+import { getAuthHeaders } from '../lib/auth';
 
 const DIAS_ORDEM: DiaSemanaChave[] = ['segunda', 'terca', 'quarta', 'quinta', 'sexta'];
-
-function getAuthHeaders(): Record<string, string> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return headers;
-}
 
 function obterHojeIso(): string {
   const d = new Date();

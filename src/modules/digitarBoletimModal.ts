@@ -20,7 +20,6 @@ declare global {
     atualizarVisualizacaoBoletimModal?: () => void;
     calcularMediaNotasEstudante?: (aluno: any) => any;
     applyStudentFilters?: () => void;
-    atualizarDashboardGraficos?: () => void;
     currentAlunoModalData?: any;
     currentBimestreBoletim?: string;
   }
@@ -674,7 +673,6 @@ export function abrirModalDigitarBoletim(raTarget?: string, bimestreInicial: str
           // Disparar eventos
           window.dispatchEvent(new CustomEvent('student-data-updated', { detail: { ra: aluno.ra } }));
           if (typeof window.applyStudentFilters === 'function') window.applyStudentFilters();
-          if (typeof window.atualizarDashboardGraficos === 'function') window.atualizarDashboardGraficos();
 
           fechar();
         } catch (err: any) {

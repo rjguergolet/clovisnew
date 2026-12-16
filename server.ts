@@ -484,13 +484,13 @@ function extrairDadosGatilho(item: any, alunoFallback?: any): {
   const nomeAluno = String(item?.nomeAluno || alunoFallback?.nome || 'ESTUDANTE').trim().toUpperCase();
   const turma = String(item?.turma || alunoFallback?.turma || '').trim().toUpperCase();
 
-  let tutorResponsavel = String(item?.tutorResponsavel || alunoFallback?.tutor_2026 || alunoFallback?.tutor || '').trim();
+  let tutorResponsavel = String(item?.tutorResponsavel || alunoFallback?.tutor || alunoFallback?.tutor_2027 || alunoFallback?.tutor_2026 || '').trim();
   if (!tutorResponsavel || tutorResponsavel.toUpperCase() === 'TUTORIA PEI') {
     const matchTutor = desc.match(/TUTORIA\s*\(([^)]+)\)/i);
     if (matchTutor && matchTutor[1]) {
       tutorResponsavel = matchTutor[1].trim();
-    } else if (alunoFallback?.tutor_2026 || alunoFallback?.tutor) {
-      tutorResponsavel = String(alunoFallback.tutor_2026 || alunoFallback.tutor).trim();
+    } else if (alunoFallback?.tutor || alunoFallback?.tutor_2027 || alunoFallback?.tutor_2026) {
+      tutorResponsavel = String(alunoFallback.tutor || alunoFallback.tutor_2027 || alunoFallback.tutor_2026).trim();
     } else {
       tutorResponsavel = 'Tutoria PEI';
     }
@@ -553,7 +553,7 @@ async function migrarERemoverGatilhosAutomaticosNoBanco(): Promise<{
 
   // Mapa para lookup rápido do aluno pelo RA e deduplicação de notificações
   const alunosDocs = await colAlunos.find({}, {
-    projection: { ra: 1, id: 1, nome: 1, turma: 1, tutor: 1, tutor_2026: 1 }
+    projection: { ra: 1, id: 1, nome: 1, turma: 1, tutor: 1, tutor_2026: 1, tutor_2027: 1 }
   }).toArray();
   const alunoPorRa = new Map<string, any>();
   for (const a of alunosDocs) {
@@ -1381,7 +1381,7 @@ async function startServer() {
   });
 
   // Cache transitório para respostas ultrarrápidas do Modo Foco (invalidado em tempo real sempre que ocorrencias/alunos mudam)
-  let coldFocoOcorrenciasCache: { list: any[]; total: number; ts: number } | null = null;
+  let coldFocoOcorrenciasCache: { list: any[]; total: number; ts: number; ano?: number } | null = null;
   let coldFocoAlunosCache: { list: any[]; ts: number } | null = null;
 
   interface RealtimeChangePayload {
@@ -2470,6 +2470,7 @@ async function startServer() {
             });
             delCount = r.deletedCount || 0;
             invalidateCollectionCache('notificacoes_tutor');
+            if (delCount > 0) emitRealtimeChange('notificacoes_tutor', undefined, 'batch');
           }
           totalRemovidos += delCount;
           resultados.push({
@@ -2486,6 +2487,7 @@ async function startServer() {
             });
             delCount = r.deletedCount || 0;
             invalidateCollectionCache('mural_recados_memoria');
+            if (delCount > 0) emitRealtimeChange('mural_recados', undefined, 'batch');
           }
           totalRemovidos += delCount;
           resultados.push({
@@ -2830,21 +2832,31 @@ async function startServer() {
   // ==========================================
   app.get('/api/home/bootstrap', async (req, res) => {
     const tStart = Date.now();
-    const rawMode = String(req.query.mode || 'foco').toLowerCase().trim();
-    const mode: 'foco' | 'analitico' = (rawMode === 'analitico' || rawMode === 'completo') ? 'analitico' : 'foco';
-    const anoParam = parseInt(String(req.query.ano || new Date().getFullYear()), 10) || new Date().getFullYear();
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para carregar a tela inicial.' });
+      }
+      const rawMode = String(req.query.mode || 'foco').toLowerCase().trim();
+      const mode: 'foco' | 'analitico' = (rawMode === 'analitico' || rawMode === 'completo') ? 'analitico' : 'foco';
+      const anoQuery = parseInt(String(req.query.ano || ''), 10);
+      const anoParam = Number.isFinite(anoQuery) && anoQuery >= 2020 && anoQuery <= 2035
+        ? anoQuery
+        : (await obterAnoLetivoConfigServer(await getDatabase())).anoLetivo;
 
-    const ehDoAno = (item: any): boolean => {
-      if (!item || typeof item !== 'object') return true;
-      const anoCampo = Number(item.anoLetivo || item.ano_letivo || item.ano || 0);
-      if (anoCampo >= 2020 && anoCampo <= 2035) return anoCampo === anoParam;
-      const dRaw = String(item.data || item.dataChamada || item.dataEvento || item.criadoEm || item.data_criacao || '').trim();
-      const matchIso = dRaw.match(/^(\d{4})-/);
-      if (matchIso) return Number(matchIso[1]) === anoParam;
-      const matchBr = dRaw.match(/\/(\d{4})$/);
-      if (matchBr) return Number(matchBr[1]) === anoParam;
-      return true;
-    };
+      const ehDoAno = (item: any): boolean => {
+        if (!item || typeof item !== 'object') return true;
+        if (item.encerradoNaVirada === true || item.arquivadoVirada === true) return false;
+        if (Number(item.anoCorteVigencia) > anoParam) return false;
+        const anoCampo = Number(item.anoLetivoRegistro || item.anoLetivoAlvo || item.anoLetivo || item.ano_letivo || item.ano || 0);
+        if (anoCampo >= 2020 && anoCampo <= 2035) return anoCampo === anoParam;
+        const dRaw = String(item.data || item.dataChamada || item.dataEvento || item.criadoEm || item.data_criacao || '').trim();
+        const matchIso = dRaw.match(/^(\d{4})-/);
+        if (matchIso) return Number(matchIso[1]) === anoParam;
+        const matchBr = dRaw.match(/\/(\d{4})$/);
+        if (matchBr) return Number(matchBr[1]) === anoParam;
+        return true;
+      };
 
     const parsePct = (v: any): number | null => {
       if (v === null || v === undefined || v === '') return null;
@@ -2885,6 +2897,8 @@ async function startServer() {
         tutorNome: a.tutorNome,
         nomeTutor: a.nomeTutor,
         tutor_2026: a.tutor_2026,
+        tutor_2027: a.tutor_2027,
+        anoLetivoAtivo: a.anoLetivoAtivo,
         presenca_anual: a.presenca_anual,
         presenca: a.presenca,
         frequencia: a.frequencia,
@@ -2963,7 +2977,6 @@ async function startServer() {
       ativo: h.ativo
     });
 
-    try {
       const agora = new Date();
       const inicioMesIso = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}-01`;
 
@@ -3006,7 +3019,7 @@ async function startServer() {
         }
 
         // Cache frio no Modo Foco: consulta ultrarrápida usando apenas índice nativo _id (-1) + projeção enxuta
-        if (coldFocoOcorrenciasCache && (Date.now() - coldFocoOcorrenciasCache.ts) < 60_000) {
+        if (coldFocoOcorrenciasCache && coldFocoOcorrenciasCache.ano === anoParam && (Date.now() - coldFocoOcorrenciasCache.ts) < 60_000) {
           return { list: coldFocoOcorrenciasCache.list, total: coldFocoOcorrenciasCache.total, parcial: true };
         }
         const db = await getDatabase();
@@ -3015,7 +3028,8 @@ async function startServer() {
           tipo: 1, categoria: 1, origem: 1, descricao: 1, observacao: 1, data: 1,
           criadoEm: 1, horarioAtraso: 1, motivo: 1, justificado: 1, isAtraso: 1, isDispensa: 1,
           autor: 1, autor_nome: 1, autor_cargo: 1, notificarDirecao: 1, notificar_direcao: 1,
-          notificarGestao: 1, notificacaoAtendida: 1, atendida: 1, resolvida: 1, anoLetivo: 1
+          notificarGestao: 1, notificacaoAtendida: 1, atendida: 1, resolvida: 1, anoLetivo: 1,
+          anoLetivoRegistro: 1, encerradoNaVirada: 1, arquivadoVirada: 1, anoCorteVigencia: 1
         };
         const recentesRaw = await db.collection('ocorrencias')
           .find({}, { projection: ocProjection })
@@ -3027,7 +3041,7 @@ async function startServer() {
           .filter((fmt): fmt is Record<string, any> => Boolean(fmt && ehDoAno(fmt)));
         formatted.sort((a: any, b: any) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime());
         const projectedList = formatted.map(projetarOcorrenciaLeve);
-        coldFocoOcorrenciasCache = { list: projectedList, total: projectedList.length, ts: Date.now() };
+        coldFocoOcorrenciasCache = { list: projectedList, total: projectedList.length, ts: Date.now(), ano: anoParam };
         return { list: projectedList, total: projectedList.length, parcial: true };
       };
 
@@ -3044,7 +3058,7 @@ async function startServer() {
         const rawDocs = await db.collection('alunos').find({}, {
           projection: {
             id: 1, ra: 1, nome: 1, turma: 1, segmento: 1, status: 1, situacao: 1, ativo: 1,
-            tutor: 1, tutorNome: 1, nomeTutor: 1, tutor_2026: 1,
+            tutor: 1, tutorNome: 1, nomeTutor: 1, tutor_2026: 1, tutor_2027: 1, anoLetivoAtivo: 1,
             presenca_anual: 1, presenca: 1, frequencia: 1, freq_sed: 1, sed_frequencia: 1,
             frequenciaAnual: 1, frequencia_atual: 1,
             faltasConsecutivas: 1, dias_seguidos_faltando: 1, faltas_consecutivas: 1,
@@ -3501,6 +3515,10 @@ async function startServer() {
   // ==========================================
   app.post('/api/boletim/parse-pdf', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para processar boletins em PDF.' });
+      }
       const { fileBase64, text: textParam, fileName } = req.body;
 
       let extractedText = '';
@@ -3656,6 +3674,13 @@ Rigorosamente retorne APENAS um JSON válido no formato:
   // ==========================================
   app.post('/api/frequencia-sed/parse-pdf', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para processar frequência da SED.' });
+      }
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SECRETARIA'].includes(realUser.realRole)) {
+        return res.status(403).json({ error: 'Acesso negado: perfil sem permissão para auditoria de frequência SED.' });
+      }
       const { fileBase64, text: textParam, fileName, files } = req.body;
 
       // Buscar estudantes no banco uma única vez para cruzar RAs em tempo real
@@ -5830,7 +5855,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           telefone: telefoneRaw,
           aee: parseAeeFlag(a),
           infoAEE: String(a?.infoAEE || a?.observacoes_aee || a?.laudo || a?.deficiencia || '').trim(),
-          tutor: String(a?.tutor || a?.tutorNome || a?.nomeTutor || a?.tutor_2026 || '').trim()
+          tutor: String(a?.tutor || a?.tutorNome || a?.nomeTutor || a?.tutor_2027 || a?.tutor_2026 || '').trim()
         };
       };
 
@@ -6947,7 +6972,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         const db = await getDatabase();
         anoAlvo = (await obterAnoLetivoConfigServer(db)).anoLetivo;
       } catch {
-        anoAlvo = 2026;
+        anoAlvo = new Date().getFullYear();
       }
     }
     try {
@@ -9325,6 +9350,13 @@ Rigorosamente retorne APENAS um JSON válido no formato:
   // ==========================================
   app.post('/api/ai/busca-ativa-mensagem', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para gerar mensagem de Busca Ativa.' });
+      }
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SECRETARIA'].includes(realUser.realRole)) {
+        return res.status(403).json({ error: 'Acesso negado: módulo restrito à Gestão Escolar e Secretaria.' });
+      }
       const { aluno, contatosBa, ocorrenciasDossie, totalAtrasos, estagioDesejado } = req.body;
 
       if (!aluno || !aluno.nome) {
@@ -9504,6 +9536,13 @@ ${estagioDesejado && estagioDesejado !== 'auto' ? `O operador solicitou explicit
   // ==========================================
   app.post('/api/ai/parecer-pedagogico', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para gerar parecer pedagógico.' });
+      }
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(realUser.realRole)) {
+        return res.status(403).json({ error: 'Acesso negado: parecer pedagógico é exclusivo para Direção, Vice-Direção e CGPG.' });
+      }
       const {
         aluno,
         fechamentoNotas,
@@ -9551,7 +9590,7 @@ ${estagioDesejado && estagioDesejado !== 'auto' ? `O operador solicitou explicit
       const presenca1506 = String(aluno.presenca_15_06 || '').trim();
       const presenca2606 = String(aluno.presenca_26_06 || '').trim();
       const atrasosCount = Number(aluno.atrasos || 0);
-      const tutor = String(aluno.tutor || aluno.tutor_2026 || '').trim() || 'Não informado';
+      const tutor = String(aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || '').trim() || 'Não informado';
       const clube = String(aluno.clube || '').trim() || 'Não informado';
       const eletiva = String(aluno.eletivas || aluno.eletiva || '').trim() || 'Não informada';
       const protagonismo = String(aluno.protagonismo || '').trim() || 'Não informado';
@@ -10944,6 +10983,13 @@ ${String(notasBrutas).trim()}`;
   // POST: Gerar Boletim Diário de Frequência & Cruzamento de Faltas Consecutivas com Inteligência Artificial
   app.post('/api/ai/boletim-diario', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para gerar boletim diário.' });
+      }
+      if (['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(realUser.realRole)) {
+        return res.status(403).json({ error: 'Acesso negado: boletim diário restrito à Gestão, PAAC e Secretaria.' });
+      }
       const {
         data,
         turno = 'Manhã',
@@ -11440,13 +11486,24 @@ Você deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
   // ==========================================
   app.post('/api/ai/analise-comportamental-2027', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para análise comportamental.' });
+      }
+      if (['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(realUser.realRole)) {
+        return res.status(403).json({ error: 'Acesso negado: análise comportamental restrita à Gestão, PAAC e Secretaria.' });
+      }
+      let anoVigFallback = String(new Date().getFullYear());
+      try {
+        anoVigFallback = String((await obterAnoLetivoConfigServer(await getDatabase())).anoLetivo);
+      } catch {}
       const {
         turma = 'TODAS',
         dataReferencia = new Date().toISOString().split('T')[0],
         chamadaHoje = [],
         estatisticas = {},
         historicoResumo = null,
-        anoLetivoAlvo = '2027'
+        anoLetivoAlvo = anoVigFallback
       } = req.body;
 
       const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
@@ -11593,6 +11650,13 @@ Analise os padrões comportamentais, destaque a 3ª métrica de faltas efetivas 
   // ==========================================
   app.post('/api/ai/analise-busca-ativa-segmentos', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para análise de Busca Ativa.' });
+      }
+      if (['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(realUser.realRole)) {
+        return res.status(403).json({ error: 'Acesso negado: análise de Busca Ativa restrita à Gestão, PAAC e Secretaria.' });
+      }
       const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
@@ -11788,9 +11852,20 @@ Regras obrigatórias:
   // ==========================================
   app.post('/api/ai/mensagem-faltosos-dia', async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para gerar comunicado diário.' });
+      }
+      if (['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(realUser.realRole)) {
+        return res.status(403).json({ error: 'Acesso negado: comunicado diário restrito à Gestão, PAAC e Secretaria.' });
+      }
+      let anoVigDefault = String(new Date().getFullYear());
+      try {
+        anoVigDefault = String((await obterAnoLetivoConfigServer(await getDatabase())).anoLetivo);
+      } catch {}
       const {
         data = new Date().toISOString().split('T')[0],
-        anoLetivo = '2026',
+        anoLetivo = anoVigDefault,
         turma = 'TODAS',
         estatisticas = {},
         faltososPorTurma = {},
@@ -13006,7 +13081,7 @@ Direção e Equipe Gestora`;
     const turma = String(aluno.turma || aluno.serie || '').trim();
     const freq = String(aluno.frequencia_atual || aluno.presenca_anual || aluno.presenca || 'em acompanhamento').trim();
     const atrasosCount = Number(aluno.atrasos || 0);
-    const tutor = String(aluno.tutor || aluno.tutor_2026 || '').trim();
+    const tutor = String(aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || '').trim();
     const eletiva = String(aluno.eletivas || aluno.eletiva || '').trim();
     const clube = String(aluno.clube || '').trim();
     const pv = String(aluno.projeto_vida_2026 || aluno.projeto_vida || aluno.pv || aluno.sonhos || '').trim();
