@@ -63,7 +63,10 @@ import {
   BIMESTRES_OFICIAIS_2026,
   MARCOS_OFICIAIS_CALENDARIO_2026,
   normalizarBimestres2026,
-  normalizarDiaSemanaParaChave
+  normalizarBimestresDoAno,
+  normalizarDiaSemanaParaChave,
+  obterBimestresPadraoPorAno,
+  obterMarcosCalendarioPorAno
 } from './src/modules/calendarioEscolar2026.ts';
 import { formatarSerieExibicao } from './src/modules/documentosTypes.ts';
 
@@ -1167,21 +1170,21 @@ async function authorizeDbOperation(
     realCol === 'aee_relatorio_bimestral' ||
     realCol === 'aee_estudo_caso'
   ) {
-    if (!['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(role)) {
+    if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(role)) {
       return {
         allowed: false,
         status: 403,
-        message: `Acesso negado: Este documento do módulo AEE é restrito a Prof AEE, CGPG, Vice-Direção e Direção (perfil real: ${role}).`
+        message: `Acesso negado: Este documento do módulo AEE é restrito a Prof AEE, CGPG, Vice-Direção, Direção e GOE (perfil real: ${role}).`
       };
     }
   }
 
   if (realCol === 'aee_pei') {
-    if (!['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC'].includes(role)) {
+    if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC'].includes(role)) {
       return {
         allowed: false,
         status: 403,
-        message: `Acesso negado: O PEI (Plano Educacional Individualizado) é restrito a Professores Regentes, Prof AEE, CGPG, Vice-Direção e Direção (perfil real: ${role}).`
+        message: `Acesso negado: O PEI (Plano Educacional Individualizado) é restrito a Professores Regentes, Prof AEE, CGPG, Vice-Direção, Direção e GOE (perfil real: ${role}).`
       };
     }
   }
@@ -2261,7 +2264,7 @@ async function startServer() {
         id: 'backup_temporario_horario',
         titulo: 'Limpar rascunho antigo de pré-integração de horário',
         descricao:
-          'Remove apenas o snapshot temporário "backup_antes_integracao_horario" em config_escola. Não afeta o horário vigente nem o Calendário 2026.',
+          'Remove apenas o snapshot temporário "backup_antes_integracao_horario" em config_escola. Não afeta o horário vigente nem o Calendário Escolar.',
         itensAfetados: backupHorarioDoc ? 1 : 0,
         economiaEstimadaKB: backupHorarioKB,
         risco: 'NENHUM' as const,
@@ -2331,7 +2334,7 @@ async function startServer() {
         'Estudantes, Notas, Frequência e Dossiês',
         'Ocorrências, Atrasos e Busca Ativa',
         'Módulo AEE (Estudo de Caso, PAEE, Acolhimento, Relatório e PEI)',
-        'Documentos (Guias de Aprendizagem e Calendário 2026)',
+        'Documentos (Guias de Aprendizagem e Calendário Escolar)',
         'Conselhos de Bimestre, Atas, PDCA, Horários e Usuários'
       ]
     };
@@ -2713,9 +2716,9 @@ async function startServer() {
         realColGet === 'aee_estudo_caso'
       ) {
         const realUserGet = await resolveRealAuthenticatedUser(req);
-        if (!realUserGet || !['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(realUserGet.realRole)) {
+        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(realUserGet.realRole)) {
           return res.status(403).json({
-            error: 'Acesso restrito: apenas Prof AEE, CGPG, Vice-Direção e Direção podem consultar documentos do módulo AEE.'
+            error: 'Acesso restrito: apenas Prof AEE, CGPG, Vice-Direção, Direção e GOE podem consultar documentos do módulo AEE.'
           });
         }
       }
@@ -2724,12 +2727,12 @@ async function startServer() {
         const realUserGet = await resolveRealAuthenticatedUser(req);
         if (
           !realUserGet ||
-          !['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC'].includes(
+          !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC'].includes(
             realUserGet.realRole
           )
         ) {
           return res.status(403).json({
-            error: 'Acesso restrito: apenas Professores Regentes, Prof AEE, CGPG, Vice-Direção e Direção podem consultar PEIs.'
+            error: 'Acesso restrito: apenas Professores Regentes, Prof AEE, CGPG, Vice-Direção, Direção e GOE podem consultar PEIs.'
           });
         }
       }
@@ -3896,8 +3899,10 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         return res.status(400).json({ error: 'Dados do Mapão incompletos para gravação.' });
       }
 
+      const db = await getDatabase();
+      const cfgAnoCons = await obterAnoLetivoConfigServer(db);
       const bimKey = String(metadata.bimestreKey || '3B').toUpperCase();
-      const anoNum = Number(metadata.anoLetivo) || 2026;
+      const anoNum = Number(metadata.anoLetivo) || cfgAnoCons.anoLetivo;
       const turmaNorm = normalizarTurmaMapao(String(metadata.turmaNormalizada || metadata.turmaOriginal || ''));
       const chaveTurmaBimestre = gerarChaveTurmaBimestre(
         anoNum,
@@ -3905,7 +3910,6 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         turmaNorm
       );
 
-      const db = await getDatabase();
       const col = db.collection('conselhos_bimestre');
       const existing = await col.findOne({ chaveTurmaBimestre });
       const nowIso = new Date().toISOString();
@@ -4194,7 +4198,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         return null;
       };
 
-      const anoLetivo = Number(metadata?.anoLetivo) || 2026;
+      const cfgAnoDelib = await obterAnoLetivoConfigServer(db);
+      const anoLetivo = Number(metadata?.anoLetivo) || cfgAnoDelib.anoLetivo;
       const turmaOrigem = String(metadata?.turmaNormalizada || metadata?.turmaOriginal || '');
       const rawMap = new Map<string, any>();
       (Array.isArray(alunosRaw) ? alunosRaw : []).forEach((al: any) => {
@@ -6930,79 +6935,110 @@ Rigorosamente retorne APENAS um JSON válido no formato:
   });
 
   // ==========================================
-  // CALENDÁRIO ESCOLAR 2026 (BIMESTRES SEDUC-SP) & MÓDULO DOCUMENTOS (GUIA DE APRENDIZAGEM)
+  // CALENDÁRIO ESCOLAR DINÂMICO (BIMESTRES SEDUC-SP) & MÓDULO DOCUMENTOS (GUIA DE APRENDIZAGEM)
   // ==========================================
   const ROLES_GESTAO_CALENDARIO = new Set(['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG']);
   const ROLES_GESTAO_DOCUMENTOS = new Set(['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC']);
 
-  async function carregarBimestres2026DoBanco() {
+  async function carregarBimestresDoAnoDoBanco(anoParam?: number) {
+    let anoAlvo = Number(anoParam);
+    if (!Number.isFinite(anoAlvo) || anoAlvo < 2024 || anoAlvo > 2100) {
+      try {
+        const db = await getDatabase();
+        anoAlvo = (await obterAnoLetivoConfigServer(db)).anoLetivo;
+      } catch {
+        anoAlvo = 2026;
+      }
+    }
     try {
-      const cfg = await getDoc<any>('config_escola', 'calendario_bimestres_2026');
+      const cfg = await getDoc<any>('config_escola', `calendario_bimestres_${anoAlvo}`);
       if (cfg && Array.isArray(cfg.bimestres) && cfg.bimestres.length > 0) {
-        return normalizarBimestres2026(cfg.bimestres);
+        return normalizarBimestresDoAno(cfg.bimestres, anoAlvo);
       }
     } catch {
       // fallback oficial
     }
-    return BIMESTRES_OFICIAIS_2026.map((b) => ({ ...b }));
+    return obterBimestresPadraoPorAno(anoAlvo);
   }
 
-  // GET: Bimestres oficiais de 2026 (SEDUC-SP) configurados no calendário escolar
-  app.get('/api/calendario/bimestres', async (_req, res) => {
+  // GET: Bimestres oficiais do ano vigente ou solicitado (?ano=2027)
+  app.get('/api/calendario/bimestres', async (req, res) => {
     try {
-      const bimestres = await carregarBimestres2026DoBanco();
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoQuery = Number(req.query?.ano || req.query?.anoLetivo);
+      const anoAlvo =
+        Number.isFinite(anoQuery) && anoQuery >= 2024 && anoQuery <= 2100 ? anoQuery : cfgAno.anoLetivo;
+      const bimestres = await carregarBimestresDoAnoDoBanco(anoAlvo);
       res.json({
-        anoLetivo: 2026,
+        anoLetivo: anoAlvo,
         bimestres,
-        marcosOficiais: MARCOS_OFICIAIS_CALENDARIO_2026
+        marcosOficiais: obterMarcosCalendarioPorAno(anoAlvo)
       });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao carregar bimestres de 2026.', details: err.message });
+      res.status(500).json({ error: 'Erro ao carregar bimestres do calendário.', details: err.message });
     }
   });
 
-  // POST: Atualizar datas dos 4 bimestres de 2026 no Calendário Escolar (apenas Gestão)
+  // POST: Atualizar datas dos 4 bimestres do ano vigente ou informado no Calendário Escolar (apenas Gestão)
   app.post('/api/calendario/bimestres', async (req, res) => {
     try {
-      const user = await resolveRealAuthenticatedUser(req);
-      if (!user) {
-        return res.status(401).json({ error: 'Autenticação obrigatória.' });
-      }
-      if (!ROLES_GESTAO_CALENDARIO.has(user.realRole)) {
-        return res.status(403).json({ error: 'Apenas Direção, Vice-Direção e CGPG podem alterar os bimestres.' });
-      }
+      const user = await requireGestaoCalendarioOuResponder(req, res);
+      if (!user) return;
 
-      const bimestresNorm = normalizarBimestres2026(req.body?.bimestres);
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoReq = Number(req.body?.anoLetivo);
+      const anoAlvo =
+        Number.isFinite(anoReq) && anoReq >= 2024 && anoReq <= 2100 ? anoReq : cfgAno.anoLetivo;
+
+      const bimestresNorm = normalizarBimestresDoAno(req.body?.bimestres, anoAlvo);
+      const docKey = `calendario_bimestres_${anoAlvo}`;
       await setDoc(
         'config_escola',
-        'calendario_bimestres_2026',
+        docKey,
         {
-          anoLetivo: 2026,
+          anoLetivo: anoAlvo,
           bimestres: bimestresNorm,
           atualizadoPor: user.nome || user.email || user.realRole,
           atualizadoEm: new Date().toISOString()
         },
         { merge: true }
       );
-      emitRealtimeChange('config_escola', 'calendario_bimestres_2026', 'update');
+      emitRealtimeChange('config_escola', docKey, 'update');
 
-      res.json({ sucesso: true, anoLetivo: 2026, bimestres: bimestresNorm });
+      res.json({ sucesso: true, anoLetivo: anoAlvo, bimestres: bimestresNorm });
     } catch (err: any) {
-      console.error('[API Calendário] Erro ao salvar bimestres 2026:', err);
-      res.status(500).json({ error: 'Erro ao salvar bimestres de 2026.', details: err.message });
+      console.error('[API Calendário] Erro ao salvar bimestres:', err);
+      res.status(500).json({ error: 'Erro ao salvar bimestres do calendário.', details: err.message });
     }
   });
 
-  // POST: Lançar marcos oficiais dos 4 bimestres e feriados/recessos SEDUC-SP 2026 na coleção eventos (idempotente)
-  app.post('/api/calendario/sincronizar-2026', async (req, res) => {
+  async function requireGestaoCalendarioOuResponder(req: any, res: any) {
+    const user = await resolveRealAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Autenticação obrigatória.' });
+      return null;
+    }
+    if (!ROLES_GESTAO_CALENDARIO.has(user.realRole)) {
+      res.status(403).json({ error: 'Apenas Direção, Vice-Direção e CGPG podem alterar os bimestres.' });
+      return null;
+    }
+    return user;
+  }
+
+  // POST: Lançar marcos oficiais dos 4 bimestres e feriados/recessos SEDUC-SP do ano vigente na coleção eventos (idempotente)
+  const sincronizarMarcosCalendarioHandler = async (req: any, res: any) => {
     try {
-      const user = await resolveRealAuthenticatedUser(req);
-      if (!user) {
-        return res.status(401).json({ error: 'Autenticação obrigatória.' });
-      }
-      if (!ROLES_GESTAO_CALENDARIO.has(user.realRole)) {
-        return res.status(403).json({ error: 'Apenas Direção, Vice-Direção e CGPG podem sincronizar o calendário 2026.' });
-      }
+      const user = await requireGestaoCalendarioOuResponder(req, res);
+      if (!user) return;
+
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoReq = Number(req.body?.anoLetivo || req.query?.ano);
+      const anoAlvo =
+        Number.isFinite(anoReq) && anoReq >= 2024 && anoReq <= 2100 ? anoReq : cfgAno.anoLetivo;
+      const marcosAlvo = obterMarcosCalendarioPorAno(anoAlvo);
 
       const existentes = await getDocs<any>('eventos');
       const chavesExistentes = new Set<string>();
@@ -7016,7 +7052,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       let adicionados = 0;
       const agoraIso = new Date().toISOString();
-      for (const marco of MARCOS_OFICIAIS_CALENDARIO_2026) {
+      for (const marco of marcosAlvo) {
         const chave = `${marco.dataInicio}|${normalizarTextoComparacao(marco.titulo).slice(0, 18)}`;
         const jaExisteNaData = existentes.some((ev: any) => {
           const dt = String(ev?.dataInicio || ev?.data || '').slice(0, 10);
@@ -7038,9 +7074,9 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           dataInicio: marco.dataInicio,
           dataFim: marco.dataFim,
           atribuirA: marco.atribuirA,
-          anoLetivo: 2026,
+          anoLetivo: anoAlvo,
           concluido: false,
-          origemCalendarioSeduc2026: true,
+          origemCalendarioSeduc: anoAlvo,
           criadoPor: user.nome || user.email || user.realRole,
           criadoEm: agoraIso
         });
@@ -7050,17 +7086,19 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       if (adicionados > 0) {
         invalidateCollectionCache('eventos');
-        emitRealtimeChange('eventos', 'calendario_2026_sync', 'update');
+        emitRealtimeChange('eventos', `calendario_${anoAlvo}_sync`, 'update');
       }
 
-      res.json({ sucesso: true, adicionados });
+      res.json({ sucesso: true, anoLetivo: anoAlvo, adicionados });
     } catch (err: any) {
-      console.error('[API Calendário] Erro ao sincronizar marcos 2026:', err);
-      res.status(500).json({ error: 'Erro ao sincronizar calendário 2026.', details: err.message });
+      console.error('[API Calendário] Erro ao sincronizar marcos:', err);
+      res.status(500).json({ error: 'Erro ao sincronizar calendário escolar.', details: err.message });
     }
-  });
+  };
+  app.post('/api/calendario/sincronizar-2026', sincronizarMarcosCalendarioHandler);
+  app.post('/api/calendario/sincronizar-ano', sincronizarMarcosCalendarioHandler);
 
-  // GET: Contexto completo do Módulo Documentos (Guia de Aprendizagem: professor logado + horários + calendário 2026 + guias salvos)
+  // GET: Contexto completo do Módulo Documentos (Guia de Aprendizagem: professor logado + horários + calendário vigente + guias salvos)
   app.get('/api/documentos/contexto', async (req, res) => {
     try {
       const user = await resolveRealAuthenticatedUser(req);
@@ -7068,11 +7106,16 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         return res.status(401).json({ error: 'Autenticação obrigatória para acessar o Módulo Documentos.' });
       }
 
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoAtual = cfgAno.anoLetivo;
+      const prefixoAno = `${anoAtual}-`;
+
       const [usuariosDocs, horariosDocs, eventosDocs, bimestres, guiasDocs] = await Promise.all([
         getDocs<any>('usuarios'),
         getDocs<any>('clovis_horarios_cache'),
         getDocs<any>('eventos'),
-        carregarBimestres2026DoBanco(),
+        carregarBimestresDoAnoDoBanco(anoAtual),
         getDocs<any>('guias_aprendizagem')
       ]);
 
@@ -7307,7 +7350,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             turmasProvao: Array.isArray(ev?.turmasProvao) ? ev.turmasProvao : []
           };
         })
-        .filter((ev) => Boolean(ev.dataInicio) && (ev.dataInicio.startsWith('2026-') || ev.dataFim.startsWith('2026-')))
+        .filter((ev) => Boolean(ev.dataInicio) && (ev.dataInicio.startsWith(prefixoAno) || ev.dataFim.startsWith(prefixoAno)))
         .sort((a, b) => a.dataInicio.localeCompare(b.dataInicio));
 
       const guiasLimpos = guiasDocs
@@ -7333,7 +7376,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         .sort((a: any, b: any) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 
       res.json({
-        anoLetivo: 2026,
+        anoLetivo: anoAtual,
         usuarioAtual: {
           nome: matchedCurrentProf?.nome || effectiveNomeRaw || '',
           email: effectiveEmailLower,
@@ -7364,7 +7407,9 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const { id: _dropId, _id: _dropMongoId, ...cleanInput } = body;
 
-      const anoLetivo = Number(cleanInput.anoLetivo || 2026) || 2026;
+      const db = await getDatabase();
+      const cfgAnoGuia = await obterAnoLetivoConfigServer(db);
+      const anoLetivo = Number(cleanInput.anoLetivo || cfgAnoGuia.anoLetivo) || cfgAnoGuia.anoLetivo;
       const bimRaw = String(cleanInput.bimestre || '1B').trim().toUpperCase();
       const bimestre = (['1B', '2B', '3B', '4B'].includes(bimRaw) ? bimRaw : '1B') as '1B' | '2B' | '3B' | '4B';
       const professorNome = String(cleanInput.professorNome || user.nome || '').trim();
@@ -7388,7 +7433,6 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         chaveDocumento = `GUIA_${anoLetivo}_${bimestre}_${slug(professorNome, 24)}_${slug(componenteCurricular, 20)}_${slug(series, 20)}`;
       }
 
-      const db = await getDatabase();
       const existing = await db.collection('guias_aprendizagem').findOne({ chaveDocumento });
       const isGestao = ROLES_GESTAO_DOCUMENTOS.has(user.realRole);
 
@@ -8530,6 +8574,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const { resolverParaAluno } = await construirMapaDestinoConselhoFinal(db, anoAtual);
 
       const idsNaoAtivos: any[] = [];
+      const alunosNaoAtivosDocs: any[] = [];
       const bulkAlunosOps: any[] = [];
       let alunosPromovidosConselho = 0;
       let alunosPromovidosFallback = 0;
@@ -8538,6 +8583,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       for (const al of todosAlunos) {
         if (!isAlunoAtivoBackend(al)) {
           idsNaoAtivos.push(al._id);
+          alunosNaoAtivosDocs.push(al);
           continue;
         }
 
@@ -8671,11 +8717,16 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         });
       }
 
-      // 2. Deletar todos os alunos cujo status não seja ativo
+      // 2. Deletar todos os alunos cujo status não seja ativo (incluindo fotos e todos os registros vinculados)
       let alunosNaoAtivosDeletados = 0;
+      let fotosInativosRemovidas = 0;
+      let registrosVinculadosInativosRemovidos = 0;
       if (idsNaoAtivos.length > 0) {
         const delAlRes = await alunosCol.deleteMany({ _id: { $in: idsNaoAtivos } });
         alunosNaoAtivosDeletados = delAlRes.deletedCount || idsNaoAtivos.length;
+        const limpRes = await limparDadosVinculadosAlunosExcluidos(db, alunosNaoAtivosDocs);
+        fotosInativosRemovidas = limpRes.fotosRemovidas;
+        registrosVinculadosInativosRemovidos = limpRes.registrosVinculadosRemovidos;
       }
 
       // 3. Aplicar promoções e limpeza nos alunos ativos restantes
@@ -8792,7 +8843,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       );
       registrosOperacionaisEncerrados += upTarefasPontuais.modifiedCount || 0;
 
-      // 7. Atualizar o Ano Letivo Vigente em config_escola (sem id/_id conflituoso)
+      // 7. Atualizar o Ano Letivo Vigente em config_escola e garantir bimestres base do novo ano (sem id/_id conflituoso)
       const colConfigEscola = db.collection(resolveCollectionName('config_escola'));
       await colConfigEscola.updateOne(
         { $or: [{ id: 'ano_letivo_vigente' }, { docId: 'ano_letivo_vigente' }] },
@@ -8809,11 +8860,27 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         { upsert: true }
       );
 
+      const bimKeyNovo = `calendario_bimestres_${anoNovo}`;
+      const bimExistente = await colConfigEscola.findOne({ $or: [{ id: bimKeyNovo }, { docId: bimKeyNovo }] });
+      if (!bimExistente) {
+        await setDoc(
+          'config_escola',
+          bimKeyNovo,
+          {
+            anoLetivo: anoNovo,
+            bimestres: obterBimestresPadraoPorAno(anoNovo),
+            atualizadoPor: userNome,
+            atualizadoEm: nowIso
+          },
+          { merge: true }
+        );
+      }
+
       // 8. Gravar trilha de auditoria (estritamente sem id ou _id)
       await db.collection('audit_logs').insertOne({
         modulo: 'Virada de Ano Letivo',
         acao: 'VIRADA_ANO_LETIVO_AUTOMATICA',
-        descricao: `Virada de Ano Letivo ${anoAtual} → ${anoNovo} executada por ${userNome}: ${alunosNaoAtivosDeletados} não-ativos removidos, ${muralArquivadasDeletadas} recados arquivados removidos, ${tarefasCumpridasDeletadas} tarefas cumpridas removidas, ${bulkAlunosOps.length} alunos ativos consolidados (${alunosPromovidosConselho} via Conselho Final, ${alunosPromovidosFallback} via regra lógica).`,
+        descricao: `Virada de Ano Letivo ${anoAtual} → ${anoNovo} executada por ${userNome}: ${alunosNaoAtivosDeletados} não-ativos removidos (${fotosInativosRemovidas} fotos e ${registrosVinculadosInativosRemovidos} vínculos), ${muralArquivadasDeletadas} recados arquivados removidos, ${tarefasCumpridasDeletadas} tarefas cumpridas removidas, ${bulkAlunosOps.length} alunos ativos consolidados (${alunosPromovidosConselho} via Conselho Final, ${alunosPromovidosFallback} via regra lógica).`,
         usuario: userNome,
         role: user.realRole,
         data: nowIso,
@@ -8821,6 +8888,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           anoAtual,
           anoNovo,
           alunosNaoAtivosDeletados,
+          fotosInativosRemovidas,
+          registrosVinculadosInativosRemovidos,
           alunosAtivosConsolidados: bulkAlunosOps.length,
           alunosPromovidosConselho,
           alunosPromovidosFallback,
@@ -8856,6 +8925,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         anoNovo,
         resumo: {
           alunosNaoAtivosDeletados,
+          fotosInativosRemovidas,
+          registrosVinculadosInativosRemovidos,
           alunosAtivosConsolidados: bulkAlunosOps.length,
           alunosPromovidosConselho,
           alunosPromovidosFallback,
@@ -8871,6 +8942,92 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
   });
 
+  async function limparDadosVinculadosAlunosExcluidos(db: any, alunosExcluidos: any[]): Promise<{
+    fotosRemovidas: number;
+    registrosVinculadosRemovidos: number;
+  }> {
+    if (!Array.isArray(alunosExcluidos) || alunosExcluidos.length === 0) {
+      return { fotosRemovidas: 0, registrosVinculadosRemovidos: 0 };
+    }
+
+    let fotosRemovidas = 0;
+    const raSet = new Set<string>();
+    for (const al of alunosExcluidos) {
+      if (al?.foto && String(al.foto).trim().length > 0) {
+        fotosRemovidas++;
+      }
+      const candidates = [al?.ra, al?.id, al?._id ? String(al._id) : ''];
+      for (const c of candidates) {
+        const s = String(c || '').trim();
+        if (!s) continue;
+        raSet.add(s);
+        raSet.add(s.toUpperCase());
+        const digits = s.replace(/\D/g, '');
+        if (digits.length >= 5) {
+          raSet.add(digits);
+          const semZero = digits.replace(/^0+/, '');
+          if (semZero) raSet.add(semZero);
+        }
+      }
+    }
+
+    const rasList = Array.from(raSet);
+    if (rasList.length === 0) {
+      return { fotosRemovidas, registrosVinculadosRemovidos: 0 };
+    }
+
+    let registrosVinculadosRemovidos = 0;
+    const colecoesPorRa = [
+      'ocorrencias',
+      'busca_ativa',
+      'notificacoes_tutor',
+      'historico_atrasos',
+      'auditoria_frequencia'
+    ];
+    for (const colNome of colecoesPorRa) {
+      try {
+        const resolved = resolveCollectionName(colNome);
+        const resDel = await db.collection(resolved).deleteMany({
+          $or: [{ ra: { $in: rasList } }, { raAluno: { $in: rasList } }, { alunoId: { $in: rasList } }]
+        });
+        const cnt = resDel.deletedCount || 0;
+        if (cnt > 0) {
+          registrosVinculadosRemovidos += cnt;
+          invalidateCollectionCache(resolved);
+          emitRealtimeChange(resolved, undefined, 'batch');
+        }
+      } catch {
+        // coleção ausente/vazia
+      }
+    }
+
+    const colecoesAee = [
+      'aee_paee',
+      'aee_acolhimento',
+      'aee_relatorio_bimestral',
+      'aee_estudo_caso',
+      'aee_pei',
+      'pei_documentos'
+    ];
+    for (const colNome of colecoesAee) {
+      try {
+        const resDel = await db.collection(colNome).deleteMany({
+          $or: [{ raAluno: { $in: rasList } }, { ra: { $in: rasList } }]
+        });
+        const cnt = resDel.deletedCount || 0;
+        if (cnt > 0) {
+          registrosVinculadosRemovidos += cnt;
+          invalidateCollectionCache(colNome);
+          emitRealtimeChange(colNome, undefined, 'batch');
+        }
+      } catch {
+        // coleção ausente/vazia
+      }
+    }
+
+    return { fotosRemovidas, registrosVinculadosRemovidos };
+  }
+
   // GET: Prévia segura da exclusão de alunos não ativos (somente DIRETOR)
   app.get('/api/admin/alunos-nao-ativos-preview', async (req, res) => {
     try {
@@ -8880,11 +9037,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const db = await getDatabase();
       const alunos = await db
         .collection('alunos')
-        .find({}, { projection: { _id: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } })
+        .find({}, { projection: { _id: 1, ra: 1, foto: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } })
         .toArray();
 
       let ativos = 0;
       let naoAtivos = 0;
+      let fotosRemover = 0;
       const porStatus: Record<string, number> = {};
 
       for (const al of alunos) {
@@ -8892,6 +9050,9 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           ativos++;
         } else {
           naoAtivos++;
+          if (al.foto && String(al.foto).trim().length > 0) {
+            fotosRemover++;
+          }
           const stLabel = String(
             al.status ?? al.situacao ?? al.situacaoMatricula ?? al.situacao_matricula ?? al.status_aluno ?? al.situacao_aluno ?? 'INATIVO'
           ).trim().toUpperCase() || 'INATIVO';
@@ -8904,6 +9065,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         totalAlunos: alunos.length,
         ativos,
         naoAtivos,
+        fotosRemover,
         porStatus
       });
     } catch (err: any) {
@@ -8912,7 +9074,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
   });
 
-  // POST: Excluir definitivamente todos os alunos não ativos (transferidos, inativos, evadidos, abandono, etc.) - somente DIRETOR
+  // POST: Excluir definitivamente todos os alunos não ativos (dados, fotos e registros vinculados) - somente DIRETOR
   app.post('/api/admin/excluir-alunos-nao-ativos', async (req, res) => {
     try {
       const user = await requireDiretorUser(req, res);
@@ -8926,10 +9088,11 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const db = await getDatabase();
       const alunosCol = db.collection('alunos');
       const alunos = await alunosCol
-        .find({}, { projection: { _id: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } })
+        .find({}, { projection: { _id: 1, id: 1, ra: 1, foto: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } })
         .toArray();
 
       const idsParaExcluir: any[] = [];
+      const alunosExcluidosDocs: any[] = [];
       const porStatus: Record<string, number> = {};
       let ativosMantidos = 0;
 
@@ -8938,6 +9101,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           ativosMantidos++;
         } else {
           idsParaExcluir.push(al._id);
+          alunosExcluidosDocs.push(al);
           const stLabel = String(
             al.status ?? al.situacao ?? al.situacaoMatricula ?? al.situacao_matricula ?? al.status_aluno ?? al.situacao_aluno ?? 'INATIVO'
           ).trim().toUpperCase() || 'INATIVO';
@@ -8946,9 +9110,14 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       }
 
       let excluidos = 0;
+      let fotosRemovidas = 0;
+      let registrosVinculadosRemovidos = 0;
       if (idsParaExcluir.length > 0) {
         const delRes = await alunosCol.deleteMany({ _id: { $in: idsParaExcluir } });
         excluidos = delRes.deletedCount || 0;
+        const limpRes = await limparDadosVinculadosAlunosExcluidos(db, alunosExcluidosDocs);
+        fotosRemovidas = limpRes.fotosRemovidas;
+        registrosVinculadosRemovidos = limpRes.registrosVinculadosRemovidos;
       }
 
       const nowIso = new Date().toISOString();
@@ -8958,12 +9127,14 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       await db.collection('audit_logs').insertOne({
         modulo: 'Configurações',
         acao: 'EXCLUIR_ALUNOS_NAO_ATIVOS',
-        descricao: `Exclusão em lote de ${excluidos} aluno(s) não ativo(s) executada por ${userNome} (${ativosMantidos} aluno(s) ativo(s) mantidos).`,
+        descricao: `Exclusão integral de ${excluidos} aluno(s) não ativo(s), ${fotosRemovidas} foto(s) e ${registrosVinculadosRemovidos} registro(s) vinculado(s) executada por ${userNome} (${ativosMantidos} aluno(s) ativo(s) mantidos).`,
         usuario: userNome,
         role: user.realRole,
         data: nowIso,
         detalhes: {
           excluidos,
+          fotosRemovidas,
+          registrosVinculadosRemovidos,
           ativosMantidos,
           porStatus
         }
@@ -8977,6 +9148,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       res.json({
         sucesso: true,
         excluidos,
+        fotosRemovidas,
+        registrosVinculadosRemovidos,
         ativosMantidos,
         porStatus
       });
@@ -9001,6 +9174,10 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       const { turma, mes, anoLetivo, totalAulasDadas, alunos, turmas, usuarioEmissor } = req.body;
 
+      const db = await getDatabase();
+      const cfgAnoFreqSed = await obterAnoLetivoConfigServer(db);
+      const anoVigFreqSed = cfgAnoFreqSed.anoLetivo;
+
       // Unifica lista de turmas para salvar em lote
       const listaTurmasParaSalvar: {
         turma: string;
@@ -9015,7 +9192,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           listaTurmasParaSalvar.push({
             turma: t.turmaNormalizada || t.turma,
             mes: t.mes,
-            anoLetivo: t.anoLetivo,
+            anoLetivo: t.anoLetivo || anoVigFreqSed,
             totalAulasDadas: t.totalAulasDadas,
             alunos: t.alunos || []
           });
@@ -9024,7 +9201,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         listaTurmasParaSalvar.push({
           turma: turma || '',
           mes: mes || 'Geral',
-          anoLetivo: anoLetivo || 2026,
+          anoLetivo: anoLetivo || anoVigFreqSed,
           totalAulasDadas: totalAulasDadas || 0,
           alunos
         });
@@ -9032,7 +9209,6 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         return res.status(400).json({ error: 'Nenhum estudante ou turma fornecido para salvar.' });
       }
 
-      const db = await getDatabase();
       const colAlunos = db.collection('alunos');
 
       let atualizadosCount = 0;
@@ -9073,10 +9249,10 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             ultima_presenca_dia: a.tendenciaRecente?.ultimaPresencaDia ?? null
           };
 
-          const chaveHistorico = `historico_frequencia_diaria.${tItem.anoLetivo || 2026}_${tItem.mes || 'MES'}`;
+          const chaveHistorico = `historico_frequencia_diaria.${tItem.anoLetivo || anoVigFreqSed}_${tItem.mes || 'MES'}`;
           updatePayload[chaveHistorico] = {
             mes: tItem.mes || 'Geral',
-            ano: tItem.anoLetivo || 2026,
+            ano: tItem.anoLetivo || anoVigFreqSed,
             turma: tItem.turma || '',
             aulasDadas: tItem.totalAulasDadas,
             presencas: a.totalPresencas,
@@ -9115,7 +9291,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           totalTurmas: listaTurmasParaSalvar.length,
           turmas: listaTurmasParaSalvar.map(t => t.turma),
           mes: listaTurmasParaSalvar[0]?.mes || 'Geral',
-          anoLetivo: listaTurmasParaSalvar[0]?.anoLetivo || 2026,
+          anoLetivo: listaTurmasParaSalvar[0]?.anoLetivo || anoVigFreqSed,
           totalEstudantesAtualizados: atualizadosCount,
           pararamDeFaltarCount,
           continuamFaltandoCount,
@@ -10500,6 +10676,12 @@ ${String(notasBrutas).trim()}`;
 
       const savedAta = await addDoc('atas_escolares', ataPayload);
       const db = await getDatabase();
+      const cfgAnoAta = await obterAnoLetivoConfigServer(db);
+      const anoLetivoAta = cfgAnoAta.anoLetivo;
+      await db.collection('atas_escolares').updateOne(
+        { id: savedAta.id },
+        { $set: { anoLetivo: anoLetivoAta } }
+      ).catch(() => {});
 
       // 1. Integração Automática no Dossiê de cada estudante envolvido (coleção ocorrencias + aluno.ocorrencias + acoes_2026)
       const alunosAtualizados: Array<{ ra: string; acoes_2026: string; novaOcorrencia: any }> = [];
@@ -10540,6 +10722,7 @@ ${String(notasBrutas).trim()}`;
               turma: turmaResolvida.toUpperCase(),
               tipo: `Ata de ${tipoAta}`,
               origem: 'ATA_ESCOLAR',
+              anoLetivo: anoLetivoAta,
               descricao: resumoConversa
                 ? `${resumoConversa}`
                 : anotacaoCurta,

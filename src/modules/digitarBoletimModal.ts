@@ -9,6 +9,7 @@
 
 import { doc, updateDoc, setDoc, db } from '../lib/database';
 import { limparNomeDisciplina } from './boletimPdfParser';
+import { obterAnoLetivoVigente } from './anoLetivoHelper';
 
 declare global {
   interface Window {
@@ -576,7 +577,7 @@ export function abrirModalDigitarBoletim(raTarget?: string, bimestreInicial: str
         const payloadBimestre: any = {
           bimestre: bimNum,
           bimestreKey: bimAtivo,
-          anoLetivo: 2026,
+          anoLetivo: obterAnoLetivoVigente(),
           turmaOriginal: aluno.turma || '',
           tipoFechamento: bimAtivo === 'FINAL' ? 'FECHAMENTO FINAL' : `CONSELHO ${bimAtivo}`,
           totalAulasDadas: 50,

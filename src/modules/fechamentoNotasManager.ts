@@ -11,6 +11,7 @@
 import { doc, writeBatch, db } from '../lib/database';
 import { garantirBibliotecaDisponivel } from '../utils';
 import { limparNomeDisciplina, mesclarDisciplinaBoletim } from './boletimPdfParser';
+import { obterAnoLetivoVigente } from './anoLetivoHelper';
 
 export { limparNomeDisciplina };
 
@@ -257,7 +258,7 @@ export async function parseFechamentoExcel(
     throw new Error('A planilha está vazia ou ilegível.');
   }
 
-  let anoLetivo = 2026;
+  let anoLetivo = obterAnoLetivoVigente();
   let turmaOriginal = options.turmaPadrao || '';
   let tipoFechamento = '';
   let totalAulasDadas = 0;
@@ -572,7 +573,7 @@ export function parseFechamentoTexto(
     throw new Error('O conteúdo para processamento está vazio.');
   }
 
-  let anoLetivo = 2026;
+  let anoLetivo = obterAnoLetivoVigente();
   let turmaOriginal = options.turmaPadrao || '';
   let tipoFechamento = '';
   let totalAulasDadas = 0;
@@ -1611,7 +1612,7 @@ export function renderizarBoletimAlunoHtml(
       <div class="${isFinal ? 'bg-gradient-to-r from-amber-700 via-amber-800 to-amber-900' : 'bg-gradient-to-r from-blue-900 to-indigo-900'} text-white p-4 rounded-xl shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <span class="text-[10px] font-extrabold uppercase tracking-wider ${isFinal ? 'text-amber-200' : 'text-cyan-300'}">
-            ${bData.tipoFechamento || (isFinal ? 'Conselho de Classe Final & Fechamento Anual' : `Conselho de Classe - ${bData.bimestre}º Bimestre`)} &bull; Ano Letivo ${bData.anoLetivo || 2026}
+            ${bData.tipoFechamento || (isFinal ? 'Conselho de Classe Final & Fechamento Anual' : `Conselho de Classe - ${bData.bimestre}º Bimestre`)} &bull; Ano Letivo ${bData.anoLetivo || obterAnoLetivoVigente()}
           </span>
           <h3 class="text-base font-black uppercase text-white mt-0.5">
             ${bData.turmaOriginal || aluno.turma || 'Turma PEI'}

@@ -14,6 +14,7 @@ import {
   TEMAS_TRANSVERSAIS_PCN_PADRAO,
   TEXTO_TEMA_TRANSVERSAL_INTRO
 } from '../modules/documentosTypes';
+import { obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
 
 let cachedLogoHeaderDataUrl: string | null = null;
 let cachedLogoWatermarkDataUrl: string | null = null;
@@ -182,12 +183,13 @@ export async function exportarGuiaAprendizagemPDF(guia: GuiaAprendizagemDocument
   );
   doc.text(enderecoLines, textCenterX, headerY + 13.5, { align: 'center', lineHeightFactor: 1.25 });
 
-  // Título central (GUIA DE APRENDIZAGEM 2026 / PEI PROFº CLOVIS DE LUCCA)
+  // Título central (GUIA DE APRENDIZAGEM <ANO> / PEI PROFº CLOVIS DE LUCCA)
+  const anoVigPdf = guia.anoLetivo || obterAnoLetivoVigente();
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    guia.tituloGuia || `GUIA DE APRENDIZAGEM ${guia.anoLetivo || 2026}`,
+    guia.tituloGuia || `GUIA DE APRENDIZAGEM ${anoVigPdf}`,
     pageW / 2,
     62,
     { align: 'center' }
@@ -626,14 +628,14 @@ export async function exportarGuiaAprendizagemPDF(guia: GuiaAprendizagemDocument
     doc.setFontSize(7.5);
     doc.setTextColor(110, 118, 130);
     doc.text(
-      `Guia de Aprendizagem ${guia.anoLetivo || 2026} · ${guia.componenteCurricular || ''} · ${guia.series || ''} · ${formatarBimestreGuia(guia.bimestre)}`,
+      `Guia de Aprendizagem ${anoVigPdf} · ${guia.componenteCurricular || ''} · ${guia.series || ''} · ${formatarBimestreGuia(guia.bimestre)}`,
       marginX,
       pageH - 6
     );
     doc.text(`Página ${p} de ${totalPages}`, pageW - marginX, pageH - 6, { align: 'right' });
   }
 
-  const nomeArq = `Guia_Aprendizagem_${guia.anoLetivo || 2026}_${guia.bimestre}_${normalizarNomeArquivo(
+  const nomeArq = `Guia_Aprendizagem_${anoVigPdf}_${guia.bimestre}_${normalizarNomeArquivo(
     guia.series
   )}_${normalizarNomeArquivo(guia.componenteCurricular)}.pdf`;
   doc.save(nomeArq);

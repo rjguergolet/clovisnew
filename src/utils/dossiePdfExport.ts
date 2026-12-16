@@ -1,6 +1,8 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { limparNomeDisciplina } from '../modules/boletimPdfParser';
+import { converterFotoParaJpegPdf } from '../modules/alunoFotoHelper';
+import { obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
 
 export interface DossiePdfOcorrencia {
   id?: string;
@@ -66,6 +68,7 @@ export interface DossiePdfInput {
   ocorrencias: DossiePdfOcorrencia[];
   extrairSomenteNomeAutor: (autorRaw: any, recordObj?: any) => string;
   formatarDataBR?: (dt: any) => string;
+  foto?: string;
 }
 
 async function carregarLogoPngDataUrl(url: string): Promise<string | null> {
@@ -125,6 +128,7 @@ export async function gerarESalvarDossieAlunoPdf(dados: DossiePdfInput): Promise
   const contentWidth = pageWidth - margin * 2;
 
   const logoPng = await carregarLogoPngDataUrl(dados.logoUrl);
+  const fotoJpeg = dados.foto ? await converterFotoParaJpegPdf(dados.foto) : null;
 
   const desenharCabecalho = () => {
     const topY = 10;
@@ -135,8 +139,12 @@ export async function gerarESalvarDossieAlunoPdf(dados: DossiePdfInput): Promise
       doc.addImage(logoPng, 'PNG', margin + 1, topY + 1, 14, 14);
     }
 
+    const fotoBoxW = fotoJpeg ? 13.5 : 0;
+    const fotoBoxH = fotoJpeg ? 17.5 : 0;
+    const rightTextX = fotoJpeg ? pageWidth - margin - fotoBoxW - 3 : pageWidth - margin;
+
     const textX = logoPng ? margin + 19 : margin;
-    const rightColWidth = 42;
+    const rightColWidth = fotoJpeg ? 58 : 42;
     const maxTitleW = contentWidth - (textX - margin) - rightColWidth;
 
     doc.setFont('helvetica', 'bold');
@@ -163,16 +171,24 @@ export async function gerarESalvarDossieAlunoPdf(dados: DossiePdfInput): Promise
       topY + 16.4
     );
 
-    // Bloco direito: Emissão & Status
+    // Bloco direito: Foto 3x4 (se houver) + Emissão & Status
+    if (fotoJpeg) {
+      const fx = pageWidth - margin - fotoBoxW;
+      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(fx, topY, fotoBoxW, fotoBoxH, 1.2, 1.2, 'FD');
+      doc.addImage(fotoJpeg, 'JPEG', fx + 0.5, topY + 0.5, fotoBoxW - 1, fotoBoxH - 1);
+    }
+
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(30, 41, 59);
-    doc.text(`Emissão: ${dados.dataEmissao}`, pageWidth - margin, topY + 5, { align: 'right' });
+    doc.text(`Emissão: ${dados.dataEmissao}`, rightTextX, topY + 5, { align: 'right' });
 
     const isAtivo = String(dados.status || 'ATIVO').toUpperCase() === 'ATIVO';
     doc.setFontSize(7.5);
     doc.setTextColor(isAtivo ? 6 : 146, isAtivo ? 95 : 64, isAtivo ? 70 : 14);
-    doc.text(`STATUS: ${String(dados.status || 'ATIVO').toUpperCase()}`, pageWidth - margin, topY + 10.5, {
+    doc.text(`STATUS: ${String(dados.status || 'ATIVO').toUpperCase()}`, rightTextX, topY + 10.5, {
       align: 'right'
     });
 
@@ -666,7 +682,7 @@ export async function gerarESalvarDossieAlunoPdf(dados: DossiePdfInput): Promise
     { x: xLeft, row: 0, titulo: 'PROFESSOR(A) TUTOR(A) PEI', sub: dados.tutor.toUpperCase() },
     { x: xRight, row: 0, titulo: 'COORDENAÇÃO PEDAGÓGICA', sub: 'EQUIPE DE GESTÃO PEI • CARIMBO / ASSINATURA' },
     { x: xLeft, row: 1, titulo: 'DIREÇÃO ESCOLAR', sub: 'E.E. CLÓVIS DE LUCCA • CARIMBO / ASSINATURA' },
-    { x: xRight, row: 1, titulo: 'RESPONSÁVEL LEGAL', sub: 'CIÊNCIA DA FAMÍLIA • DATA: ____/____/2026' }
+    { x: xRight, row: 1, titulo: 'RESPONSÁVEL LEGAL', sub: `CIÊNCIA DA FAMÍLIA • DATA: ____/____/${obterAnoLetivoVigente()}` }
   ];
 
   assinaturas.forEach(item => {

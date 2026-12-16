@@ -2140,7 +2140,7 @@
                     </select>
                   </div>
                   <div>
-                    <label for="filter-tutor" class="block text-[11px] font-medium text-slate-500 mb-1">Tutor 2026</label>
+                    <label for="filter-tutor" class="block text-[11px] font-medium text-slate-500 mb-1" data-ano-prefix="Tutor ">Tutor 2026</label>
                     <select id="filter-tutor" onchange="window.applyStudentFilters()" class="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 outline-none">
                       <option value="">Todos os Tutores</option>
                     </select>
@@ -2216,7 +2216,7 @@
                       <th class="px-4 py-3 sticky top-0 md:left-[44px] z-30 bg-slate-50 min-w-[230px] border-b border-slate-200">Estudante &amp; Segmento</th>
                       <th class="px-3 py-3 sticky top-0 md:left-[274px] z-30 bg-slate-50 min-w-[115px] border-b border-slate-200">RA</th>
                       <th class="px-3 py-3 sticky top-0 md:left-[389px] z-30 bg-slate-50 min-w-[90px] border-r border-slate-200 border-b border-slate-200">Turma</th>
-                      <th class="px-3 py-3 min-w-[130px]">Tutor 2026</th>
+                      <th class="px-3 py-3 min-w-[130px]" data-ano-prefix="Tutor ">Tutor 2026</th>
                       <th class="px-3 py-3 min-w-[120px]">Clube / Eletiva</th>
                       <th class="px-3 py-3 text-center min-w-[115px]">Frequência SED</th>
                       <th class="px-3 py-3 text-center min-w-[155px]">Situação de Presença</th>
@@ -3366,7 +3366,7 @@
                   </span>
                 </div>
                 <p class="text-[11px] text-slate-500 font-medium leading-relaxed">
-                  Configure os módulos integrados ao arquivo mestre de exportação e restauração. O arquivo unificado reúne integralmente todas as coleções do MongoDB Atlas (incluindo Documentos/Guias de Aprendizagem, AEE completo, Conselhos, Notas e Calendário 2026), metadados escolares e preferências locais.
+                  Configure os módulos integrados ao arquivo mestre de exportação e restauração. O arquivo unificado reúne integralmente todas as coleções do MongoDB Atlas (incluindo Documentos/Guias de Aprendizagem, AEE completo, Conselhos, Notas e Calendário <span data-ano-only>2026</span>), metadados escolares e preferências locais.
                 </p>
                 <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 pt-1">
                   <label class="flex items-center gap-2 text-xs font-bold text-slate-700 bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs cursor-pointer hover:bg-slate-50">
@@ -3542,7 +3542,7 @@
                   </select>
                 </div>
                 <div>
-                  <label for="admin-user-professor-vinculado" class="block text-xs font-semibold text-slate-600 uppercase mb-1">Professor Vinculado no Horário (2026)</label>
+                  <label for="admin-user-professor-vinculado" class="block text-xs font-semibold text-slate-600 uppercase mb-1">Professor Vinculado no Horário (<span data-ano-only>2026</span>)</label>
                   <select id="admin-user-professor-vinculado" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-cyan-300 font-medium text-slate-700">
                     <option value="">-- Vincular automaticamente pelo nome --</option>
                     <option value="__SEM_VINCULO__">Sem vínculo com o horário (Administrativo)</option>
@@ -3573,10 +3573,10 @@
                       id="btn-vincular-usuarios-horario"
                       onclick="if(window.vincularUsuariosHorariosEmLote) window.vincularUsuariosHorariosEmLote()"
                       class="secao-admin-diretor px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-[11px] transition cursor-pointer flex items-center gap-1.5 shadow-xs"
-                      title="Detecta e salva no banco o vínculo automático entre usuários e professores da grade horária 2026"
+                      title="Detecta e salva no banco o vínculo automático entre usuários e professores da grade horária vigente"
                     >
                       <i class="fa-solid fa-link text-[10px]"></i>
-                      <span>Vincular Usuários ao Horário (2026)</span>
+                      <span>Vincular Usuários ao Horário (<span data-ano-only>2026</span>)</span>
                     </button>
                     <button 
                       type="button" 
@@ -3597,7 +3597,7 @@
                         <th class="p-3">Nome</th>
                         <th class="p-3">E-mail</th>
                         <th class="p-3">Nível de Acesso</th>
-                        <th class="p-3">Vínculo Horário (2026)</th>
+                        <th class="p-3">Vínculo Horário (<span data-ano-only>2026</span>)</th>
                         <th class="p-3 text-right">Ações</th>
                       </tr>
                     </thead>
@@ -3914,7 +3914,7 @@
                     <span>Limpar Alunos Não Ativos</span>
                   </div>
                   <p class="text-xs text-slate-700 leading-relaxed font-medium">
-                    Remove permanentemente apenas estudantes com status diferente de <strong>Ativo</strong> (Transferidos, Inativos, Evadidos, Abandono, Egressos). Todos os alunos <strong>ativos</strong> são preservados intactos.
+                    Remove permanentemente estudantes com status diferente de <strong>Ativo</strong> (Transferidos, Inativos, Evadidos, Abandono, Egressos), incluindo suas <strong>fotos do dossiê</strong> e <strong>registros vinculados</strong> (ocorrências, busca ativa, atrasos e AEE). Todos os alunos <strong>ativos</strong> são preservados intactos.
                   </p>
                   <button
                     id="btn-apagar-nao-ativos"
@@ -3998,7 +3998,7 @@
                 </div>
 
                 <div id="container-modal-user-professor">
-                  <label for="modal-user-professor-vinculado" class="block text-xs font-bold text-slate-700 uppercase mb-1">Professor Vinculado no Horário (2026)</label>
+                  <label for="modal-user-professor-vinculado" class="block text-xs font-bold text-slate-700 uppercase mb-1">Professor Vinculado no Horário (<span data-ano-only>2026</span>)</label>
                   <select id="modal-user-professor-vinculado" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-cyan-400">
                     <option value="">-- Detectar automaticamente / Sem vínculo --</option>
                     <option value="__SEM_VINCULO__">Sem vínculo docente (Administrativo)</option>
@@ -4464,6 +4464,65 @@
           <form id="form-modal-ficha" class="space-y-4">
             <input type="hidden" id="modal-aluno-ra-hidden" />
 
+            <!-- Foto 3x4 do Estudante (Compactação automática ultraleve para Dossiê) -->
+            <div class="flex flex-col sm:flex-row items-center gap-3.5 p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+              <div class="w-20 h-[104px] rounded-xl border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center relative">
+                <img
+                  id="modal-aluno-foto-img"
+                  src=""
+                  alt="Foto 3x4 do estudante"
+                  class="hidden w-full h-full object-cover"
+                />
+                <div id="modal-aluno-foto-placeholder" class="flex flex-col items-center justify-center text-slate-400 gap-1 p-2 text-center">
+                  <i class="fa-solid fa-user text-xl"></i>
+                  <span class="text-[9px] font-medium leading-tight">Sem foto</span>
+                </div>
+              </div>
+
+              <div class="flex-1 min-w-0 w-full space-y-2 text-center sm:text-left">
+                <div class="flex flex-wrap items-center justify-center sm:justify-between gap-2">
+                  <div>
+                    <h4 class="text-xs font-bold text-slate-900">Foto do Estudante (Dossiê)</h4>
+                    <p id="modal-aluno-foto-status" class="text-[11px] text-slate-500 tabular-nums">Nenhuma foto cadastrada</p>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      id="btn-modal-foto-camera"
+                      class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer transition flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <i class="fa-solid fa-camera text-[11px]"></i>
+                      <span>Tirar Foto</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-modal-foto-upload"
+                      class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold cursor-pointer transition flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <i class="fa-solid fa-upload text-[11px] text-slate-500"></i>
+                      <span>Subir Arquivo</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-modal-foto-remover"
+                      class="hidden px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-rose-700 text-xs font-semibold cursor-pointer transition whitespace-nowrap"
+                    >
+                      Remover
+                    </button>
+                    <input
+                      type="file"
+                      id="input-modal-foto-arquivo"
+                      accept="image/*"
+                      class="hidden"
+                    />
+                  </div>
+                </div>
+                <p class="text-[11px] text-slate-500">
+                  Recorte 3×4 e compactação automática (~8–15 KB) direto no navegador para reconhecer o estudante sem pesar no banco.
+                </p>
+              </div>
+            </div>
+
             <!-- Identificador do RA, Status e Frequência SED -->
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-blue-50 p-3.5 rounded-xl border border-blue-100 items-center">
               <div id="modal-display-ra-container">
@@ -4589,7 +4648,7 @@
               
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label for="modal-edit-tutor" class="block text-xs font-semibold text-slate-600 uppercase mb-1">Tutor 2026</label>
+                  <label for="modal-edit-tutor" class="block text-xs font-semibold text-slate-600 uppercase mb-1" data-ano-prefix="Tutor ">Tutor 2026</label>
                   <input type="text" id="modal-edit-tutor" placeholder="Nome do Professor Tutor" class="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-cyan-300 font-medium text-slate-700 uppercase" />
                 </div>
 
@@ -5036,7 +5095,7 @@
           <!-- Timeline do Histórico Completo de Ações Registradas -->
           <div>
             <h4 class="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3 flex items-center justify-between">
-              <span>Histórico Cronológico Registrado (2026)</span>
+              <span>Histórico Cronológico Registrado (<span data-ano-only>2026</span>)</span>
               <span class="text-[11px] font-normal text-slate-400">Consultado em tempo real no MongoDB Atlas</span>
             </h4>
             <div id="modal-lista-acoes-timeline" class="space-y-3">
@@ -5057,7 +5116,7 @@
               <i class="fa-solid fa-layer-group"></i>
             </div>
             <div>
-              <span class="text-[10px] font-bold uppercase tracking-widest text-indigo-300 block">Gestão em Lote PEI 2026</span>
+              <span class="text-[10px] font-bold uppercase tracking-widest text-indigo-300 block">Gestão em Lote PEI <span data-ano-only>2026</span></span>
               <h3 class="text-base font-bold text-white">Atribuir Eletiva ou Clube Juvenil</h3>
             </div>
           </div>
@@ -5213,8 +5272,8 @@
       <div class="bg-white rounded-2xl shadow-xl border border-slate-100 w-full max-w-md overflow-hidden">
         <div class="bg-indigo-900 px-5 py-4 text-white flex justify-between items-center">
           <div>
-            <span class="text-[10px] font-bold uppercase tracking-widest text-cyan-300 block">Tutoria PEI 2026 • Ação Rápida</span>
-            <h3 class="text-sm font-bold text-white">Atribuir Tutor 2026 ao Estudante</h3>
+            <span class="text-[10px] font-bold uppercase tracking-widest text-cyan-300 block"><span data-ano-prefix="Tutoria PEI ">Tutoria PEI 2026</span> • Ação Rápida</span>
+            <h3 class="text-sm font-bold text-white"><span data-ano-prefix="Atribuir Tutor ">Atribuir Tutor 2026</span> ao Estudante</h3>
           </div>
           <button type="button" onclick="window.fecharModalAtribuirTutorRapido()" class="text-indigo-200 hover:text-white text-lg font-bold p-1 cursor-pointer transition">
             <i class="fa-solid fa-xmark"></i>
@@ -5229,7 +5288,7 @@
           </div>
           <div>
             <label for="tutor-rapido-input" class="block text-xs font-bold text-slate-700 uppercase mb-1">
-              Selecione ou digite o Tutor 2026 <span class="text-red-500">*</span>
+              <span data-ano-prefix="Selecione ou digite o Tutor ">Selecione ou digite o Tutor 2026</span> <span class="text-red-500">*</span>
             </label>
             <input
               type="text"
@@ -5247,7 +5306,7 @@
             </button>
             <button id="btn-salvar-tutor-rapido" type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-xs uppercase shadow-sm cursor-pointer flex items-center gap-1.5">
               <i class="fa-solid fa-user-check text-xs"></i>
-              <span>Salvar Tutor 2026</span>
+              <span data-ano-prefix="Salvar Tutor ">Salvar Tutor 2026</span>
             </button>
           </div>
         </form>
@@ -5282,7 +5341,7 @@
               <span class="font-bold uppercase tracking-wider block">Etapa 1 de 2: O que será executado exatamente</span>
               <ul class="list-disc list-inside space-y-1.5 font-medium text-red-900">
                 <li><strong>1. Backup Integral Automático:</strong> Baixa primeiro o JSON exato do banco antes de qualquer alteração (aborta se falhar).</li>
-                <li><strong>2. Exclusões Definitivas:</strong> Apaga estudantes cujo status não seja Ativo, mensagens arquivadas do Mural e tarefas já cumpridas.</li>
+                <li><strong>2. Exclusões Definitivas:</strong> Apaga estudantes cujo status não seja Ativo (incluindo fotos e registros vinculados), mensagens arquivadas do Mural e tarefas já cumpridas.</li>
                 <li><strong>3. Enturmação pelo Conselho Final:</strong> Move os estudantes ativos para as turmas definidas no Conselho Final (ou progressão lógica se pendente).</li>
                 <li><strong>4. Limpeza Seletiva + Preservação de Dossiê:</strong> Apaga apenas <strong>Notas</strong>, <strong>Eletivas</strong>, <strong>Clubes</strong> e <strong>Tutor</strong>. Todo o conhecimento do dossiê (AEE, Recomposição, Projeto de Vida, Protagonismo, Evolução e Pareceres) é mantido.</li>
                 <li><strong>5. Corte de Ano Encerrado:</strong> Ocorrências, atrasos, busca ativa e registros operacionais do ano encerrado deixam de contar nos painéis do novo ano.</li>
@@ -5354,7 +5413,7 @@
           </div>
 
           <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1.5">
-            <p class="font-bold text-slate-800 uppercase text-[11px]">Detalhamento dos registros que serão removidos:</p>
+            <p class="font-bold text-slate-800 uppercase text-[11px]">Detalhamento dos dados, fotos e vínculos que serão removidos:</p>
             <p id="nao-ativos-preview-detalhes" class="text-slate-600 leading-relaxed">Calculando base atual...</p>
           </div>
 

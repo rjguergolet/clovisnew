@@ -917,7 +917,7 @@ export async function exportarBaseAlunosCSV(e) {
     const chavesDinamicasSet = new Set();
     alunosList.forEach(aluno => {
       Object.keys(aluno).forEach(k => {
-        if (!chavesFixasSet.has(k) && k !== 'fechamento_notas' && k !== 'fechamentos' && k !== 'notas') {
+        if (!chavesFixasSet.has(k) && k !== 'fechamento_notas' && k !== 'fechamentos' && k !== 'notas' && k !== 'foto' && k !== '_fotoCarregada') {
           chavesDinamicasSet.add(k);
         }
       });

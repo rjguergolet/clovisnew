@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   analisarJanelasDocentes,
   formatarTextoSeguro,
   SLOTS_GRADE_PEI,
   toIsoDate
 } from '../../modules/inteligenciaDataEngine';
+import { obterAnoLetivoVigente } from '../../modules/anoLetivoHelper';
 
 interface Dashboard6DocenteProps {
   horarios: any[];
@@ -69,6 +70,13 @@ export default function Dashboard6Docente({
   const [buscaDocente, setBuscaDocente] = useState('');
   const [filtroArea, setFiltroArea] = useState('TODAS');
   const [mostrarMapaVinculos, setMostrarMapaVinculos] = useState(false);
+  const [anoLetivo, setAnoLetivo] = useState<number>(() => obterAnoLetivoVigente());
+
+  useEffect(() => {
+    const syncAno = () => setAnoLetivo(obterAnoLetivoVigente());
+    window.addEventListener('clovis_ano_letivo_changed', syncAno);
+    return () => window.removeEventListener('clovis_ano_letivo_changed', syncAno);
+  }, []);
 
   const infoData = useMemo(() => weekdayFromIso(dataSelecionada), [dataSelecionada]);
 
@@ -184,7 +192,7 @@ export default function Dashboard6Docente({
       <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-extrabold text-[#1d2b4f]">
-            Painel 6 · Operacional Docente, Disponibilidade Real &amp; Vínculos (2026)
+            Painel 6 · Operacional Docente, Disponibilidade Real &amp; Vínculos ({anoLetivo})
           </h2>
           <p className="text-xs text-slate-600 mt-0.5">
             Cruzamento em tempo real da grade oficial (1M–14N), cadastro de docentes, matriz de indisponibilidade,
@@ -455,12 +463,12 @@ export default function Dashboard6Docente({
         </div>
       </div>
 
-      {/* Mapa de Vínculos Usuários ↔ Professores do Horário (2026) */}
+      {/* Mapa de Vínculos Usuários ↔ Professores do Horário */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-extrabold text-[#1d2b4f]">
-              Vínculos Usuários do Sistema ↔ Docentes do Horário (2026)
+              Vínculos Usuários do Sistema ↔ Docentes do Horário ({anoLetivo})
             </h3>
             <p className="text-xs text-slate-500">
               {analiseJanelas.vinculosResumo.docentesComUsuario} de {analiseJanelas.vinculosResumo.totalDocentes}{' '}
@@ -500,7 +508,7 @@ export default function Dashboard6Docente({
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500">
                   <th className="py-2.5 px-3">Usuário</th>
                   <th className="py-2.5 px-3">Cargo</th>
-                  <th className="py-2.5 px-3">Docente no Horário (2026)</th>
+                  <th className="py-2.5 px-3">Docente no Horário ({anoLetivo})</th>
                   <th className="py-2.5 px-3">Origem</th>
                 </tr>
               </thead>

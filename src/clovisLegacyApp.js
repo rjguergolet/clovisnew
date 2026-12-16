@@ -50,12 +50,57 @@
       import { gerarESalvarDossieAlunoPdf } from "./utils/dossiePdfExport";
       import { gerarRelatorioAnaliseSegmentosPdf } from "./utils/analiseSegmentosPdfExport";
       import { obterAnoLetivoVigente, definirAnoLetivoVigenteLocal, sincronizarAnoLetivoComServidor, ehRegistroDoAnoVigente } from "./modules/anoLetivoHelper";
+      import {
+        compactarArquivoFotoDossie,
+        salvarFotoAlunoNoBanco,
+        abrirModalCameraFotoDossie,
+        validarFotoDossieDataUrl,
+        estimarBytesDataUrl,
+        formatarTamanhoFotoKb
+      } from "./modules/alunoFotoHelper";
 
       if (typeof window !== "undefined") {
         window.obterAnoLetivoVigente = obterAnoLetivoVigente;
         window.definirAnoLetivoVigenteLocal = definirAnoLetivoVigenteLocal;
         window.sincronizarAnoLetivoComServidor = sincronizarAnoLetivoComServidor;
         window.ehRegistroDoAnoVigente = ehRegistroDoAnoVigente;
+
+        const atualizarRotulosAnoLetivoUI = (anoParam) => {
+          const ano = String(anoParam || obterAnoLetivoVigente());
+          document.querySelectorAll("[data-ano-only]").forEach((el) => {
+            el.textContent = ano;
+          });
+          document.querySelectorAll("[data-ano-prefix]").forEach((el) => {
+            const prefix = el.getAttribute("data-ano-prefix") || "";
+            el.textContent = `${prefix}${ano}`;
+          });
+          const elOficio = document.getElementById("oficio-numero");
+          if (elOficio && /^____\/\d{4}$/.test(elOficio.textContent.trim())) {
+            elOficio.textContent = `____/${ano}`;
+          }
+          const thHead = document.getElementById("tabela-alunos-head-row");
+          if (thHead) {
+            thHead.querySelectorAll("th").forEach((th) => {
+              if (/^TUTOR \d{4}$/i.test(th.textContent.trim())) {
+                th.textContent = `TUTOR ${ano}`;
+              }
+            });
+          }
+        };
+        window.atualizarRotulosAnoLetivoUI = atualizarRotulosAnoLetivoUI;
+        window.addEventListener("clovis_ano_letivo_changed", (ev) => {
+          atualizarRotulosAnoLetivoUI(ev?.detail || obterAnoLetivoVigente());
+          try {
+            if (typeof window.applyStudentFilters === "function") window.applyStudentFilters();
+            if (typeof window.atualizarDashboardGraficos === "function") window.atualizarDashboardGraficos();
+            if (typeof window.renderBuscaAtiva === "function") window.renderBuscaAtiva();
+          } catch (_) {}
+        });
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", () => atualizarRotulosAnoLetivoUI(obterAnoLetivoVigente()), { once: true });
+        } else {
+          atualizarRotulosAnoLetivoUI(obterAnoLetivoVigente());
+        }
         sincronizarAnoLetivoComServidor().catch(() => {});
       }
 
@@ -4335,6 +4380,16 @@
             if (elIni && !elIni.value) elIni.value = hojeIso;
             if (elFim && !elFim.value) elFim.value = hojeIso;
           }
+        }
+
+        // Botão de remoção da foto restrito a Direção, Vice, GOE, CGPG e Secretaria
+        const btnRemoverFoto = document.getElementById("btn-modal-foto-remover");
+        if (btnRemoverFoto) {
+          const podeRemoverFoto = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(
+            window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase()
+          );
+          const temFotoAtual = Boolean(validarFotoDossieDataUrl(window.currentAlunoModalData?.foto));
+          btnRemoverFoto.classList.toggle("hidden", !(podeRemoverFoto && temFotoAtual));
         }
       };
 
@@ -13735,6 +13790,11 @@ Yasmin Seline`;
               });
               if (resp.ok && previewBox) {
                 const p = await resp.json();
+                const ativosQtd = p.alunosAtivos ?? p.totalAlunosAtivos ?? 0;
+                const comCfQtd = p.alunosComConselhoFinal ?? p.comConselhoFinal ?? 0;
+                const inativosQtd = p.alunosNaoAtivosExcluir ?? p.alunosInativosExcluir ?? 0;
+                const muralQtd = p.muralArquivadasExcluir ?? p.muralArquivadoExcluir ?? 0;
+                const tarefasQtd = p.tarefasCumpridasExcluir ?? 0;
                 previewBox.innerHTML = `
                   <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200">
                     <span class="font-bold text-blue-950 uppercase text-[11px]">Resumo Real do Banco • Virada ${p.anoAtual} → ${p.anoNovo}</span>
@@ -13743,18 +13803,18 @@ Yasmin Seline`;
                   <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                     <div class="p-2 bg-white rounded border border-slate-200">
                       <span class="block text-slate-500 text-[10px]">Ativos a Enturmar</span>
-                      <strong class="text-emerald-800 text-sm">${p.totalAlunosAtivos ?? 0}</strong>
-                      <span class="block text-[9px] text-slate-500">${p.comConselhoFinal ?? 0} via Conselho Final</span>
+                      <strong class="text-emerald-800 text-sm">${ativosQtd}</strong>
+                      <span class="block text-[9px] text-slate-500">${comCfQtd} via Conselho Final</span>
                     </div>
                     <div class="p-2 bg-white rounded border border-slate-200">
                       <span class="block text-slate-500 text-[10px]">Não Ativos (Excluir)</span>
-                      <strong class="text-rose-700 text-sm">${p.alunosInativosExcluir ?? 0}</strong>
-                      <span class="block text-[9px] text-slate-500">Transferidos / Baixas / Inativos</span>
+                      <strong class="text-rose-700 text-sm">${inativosQtd}</strong>
+                      <span class="block text-[9px] text-slate-500">Dados, fotos e vínculos</span>
                     </div>
                     <div class="p-2 bg-white rounded border border-slate-200">
                       <span class="block text-slate-500 text-[10px]">Mural & Tarefas (Excluir)</span>
-                      <strong class="text-amber-800 text-sm">${(p.muralArquivadoExcluir ?? 0) + (p.tarefasCumpridasExcluir ?? 0)}</strong>
-                      <span class="block text-[9px] text-slate-500">${p.muralArquivadoExcluir ?? 0} recados · ${p.tarefasCumpridasExcluir ?? 0} tarefas</span>
+                      <strong class="text-amber-800 text-sm">${muralQtd + tarefasQtd}</strong>
+                      <span class="block text-[9px] text-slate-500">${muralQtd} recados · ${tarefasQtd} tarefas</span>
                     </div>
                   </div>
                 `;
@@ -13854,7 +13914,13 @@ Yasmin Seline`;
               localStorage.removeItem("mural_recados_memoria");
               localStorage.removeItem("ocorrencias_cache");
               localStorage.removeItem("busca_ativa_cache");
+              sessionStorage.removeItem("clovis_home_cache");
             } catch (_) {}
+            try {
+              window.smartCache?.clear?.();
+            } catch (_) {}
+            window.__clovisHomeCache = null;
+            window.__clovisHomeAlunosResumo = null;
 
             window.ocorrenciasCache = [];
             window.ocorrenciasTopLevel = [];
@@ -13864,7 +13930,7 @@ Yasmin Seline`;
             window.notificacoesTutorCache = [];
             window.muralRecadosCache = [];
 
-            const snapAlunosAtualizados = await getDocs(collection(db, "alunos"));
+            const snapAlunosAtualizados = await getDocs(collection(db, "alunos"), { bypassCache: true });
             const listaAtualizada = [];
             snapAlunosAtualizados.forEach(dSnap => {
               listaAtualizada.push({ id: dSnap.id, ...dSnap.data() });
@@ -13872,12 +13938,20 @@ Yasmin Seline`;
             window.allStudentsData = listaAtualizada;
             window.alunosCache = listaAtualizada;
             try {
+              if (window.smartCache) window.smartCache.set("alunos_cache", listaAtualizada);
               localStorage.setItem("alunos_cache", JSON.stringify(listaAtualizada));
             } catch (_) {}
 
             const r = resJson.resumo || {};
+            const inatDel = r.alunosNaoAtivosDeletados ?? r.inativosExcluidos ?? 0;
+            const fotosDel = r.fotosInativosRemovidas ?? 0;
+            const vincDel = r.registrosVinculadosInativosRemovidos ?? 0;
+            const muralDel = r.muralArquivadasDeletadas ?? r.muralArquivadosExcluidos ?? 0;
+            const tarefasDel = r.tarefasCumpridasDeletadas ?? r.tarefasCumpridasExcluidas ?? 0;
+            const ativosCons = r.alunosAtivosConsolidados ?? r.ativosConsolidados ?? listaAtualizada.length;
+
             window.showToast(
-              `Virada para ${anoNovo} concluída! Backup exportado, ${r.inativosExcluidos ?? 0} inativos removidos, ${r.muralArquivadosExcluidos ?? 0} recados arquivados e ${r.tarefasCumpridasExcluidas ?? 0} tarefas cumpridas excluídas, ${r.ativosConsolidados ?? listaAtualizada.length} alunos enturmados (Notas, Eletivas, Clubes e Tutor limpos; Dossiê mantido).`,
+              `Virada para ${anoNovo} concluída! Backup exportado, ${inatDel} inativos removidos (${fotosDel} fotos e ${vincDel} vínculos), ${muralDel} recados arquivados e ${tarefasDel} tarefas excluídas, ${ativosCons} alunos enturmados.`,
               "success",
               10000
             );
@@ -13893,6 +13967,7 @@ Yasmin Seline`;
             if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
 
             window.dispatchEvent(new CustomEvent("studentsdataupdated"));
+            window.dispatchEvent(new CustomEvent("student-data-updated", { detail: { total: listaAtualizada.length } }));
             window.dispatchEvent(new CustomEvent("agendaeventosupdated"));
             window.dispatchEvent(new CustomEvent("tarefasupdated"));
           } catch (err) {
@@ -14048,8 +14123,9 @@ Yasmin Seline`;
             if (btnConfirm) btnConfirm.disabled = true;
           } else {
             const resumoStatus = entries.map(([st, qtd]) => `${qtd} ${st}`).join(" • ");
+            const fotosRemover = Number(data.fotosRemover) || 0;
             if (elDetalhes) {
-              elDetalhes.textContent = resumoStatus || `${naoAtivos} registro(s) não ativo(s).`;
+              elDetalhes.textContent = `${resumoStatus || `${naoAtivos} registro(s) não ativo(s)`} • ${fotosRemover} foto(s) no dossiê + ocorrências, AEE, busca ativa e atrasos vinculados serão removidos permanentemente.`;
             }
             if (confirmBox) confirmBox.classList.remove("hidden");
             if (btnConfirm) btnConfirm.disabled = false;
@@ -14114,9 +14190,15 @@ Yasmin Seline`;
 
           try {
             localStorage.removeItem("alunos_cache");
+            sessionStorage.removeItem("clovis_home_cache");
           } catch (_) {}
+          try {
+            window.smartCache?.clear?.();
+          } catch (_) {}
+          window.__clovisHomeCache = null;
+          window.__clovisHomeAlunosResumo = null;
 
-          const snapAlunosAtualizados = await getDocs(collection(db, "alunos"));
+          const snapAlunosAtualizados = await getDocs(collection(db, "alunos"), { bypassCache: true });
           const listaAtualizada = [];
           snapAlunosAtualizados.forEach((dSnap) => {
             listaAtualizada.push({ id: dSnap.id, ...dSnap.data() });
@@ -14124,6 +14206,7 @@ Yasmin Seline`;
           window.allStudentsData = listaAtualizada;
           window.alunosCache = listaAtualizada;
           try {
+            if (window.smartCache) window.smartCache.set("alunos_cache", listaAtualizada);
             localStorage.setItem("alunos_cache", JSON.stringify(listaAtualizada));
           } catch (_) {}
 
@@ -14133,14 +14216,16 @@ Yasmin Seline`;
           if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
 
           window.dispatchEvent(new CustomEvent("studentsdataupdated"));
-          window.dispatchEvent(new CustomEvent("student-data-updated"));
+          window.dispatchEvent(new CustomEvent("student-data-updated", { detail: { total: listaAtualizada.length } }));
 
           const excluidos = Number(resJson.excluidos) || 0;
+          const fotosRem = Number(resJson.fotosRemovidas) || 0;
+          const vincRem = Number(resJson.registrosVinculadosRemovidos) || 0;
           const mantidos = Number(resJson.ativosMantidos) || listaAtualizada.length;
           window.showToast?.(
-            `${excluidos} aluno(s) não ativo(s) excluído(s) com sucesso! ${mantidos} aluno(s) ativo(s) mantido(s).`,
+            `${excluidos} aluno(s) não ativo(s) excluído(s) (${fotosRem} foto(s) e ${vincRem} registro(s) vinculados removidos)! ${mantidos} ativo(s) mantido(s).`,
             "success",
-            6000
+            7000
           );
         } catch (err) {
           console.error("[Admin Excluir Não Ativos] Erro:", err);
@@ -14386,7 +14471,7 @@ Yasmin Seline`;
 
         const profs = await carregarProfessoresHorarioParaVinculo(true);
         if (!profs || profs.length === 0) {
-          window.showToast("Nenhum professor encontrado na grade horária 2026 para vincular.", "warning", 3500);
+          window.showToast(`Nenhum professor encontrado na grade horária ${obterAnoLetivoVigente()} para vincular.`, "warning", 3500);
           return;
         }
 
@@ -14431,14 +14516,14 @@ Yasmin Seline`;
           window.registrarLogAuditoria({
             modulo: "Administração",
             acao: "ATUALIZAR",
-            descricao: `Vinculados automaticamente ${vinculados} usuário(s) aos professores da Grade Horária 2026`,
+            descricao: `Vinculados automaticamente ${vinculados} usuário(s) aos professores da Grade Horária ${obterAnoLetivoVigente()}`,
             detalhes: { vinculados, jaVinculados, pendentes: semCorrespondencia.length }
           });
         }
 
         await window.carregarListaUsuarios();
         if (vinculados > 0) {
-          window.showToast(`${vinculados} usuário(s) vinculado(s) ao horário 2026! (${jaVinculados} já vinculados${semCorrespondencia.length ? `, ${semCorrespondencia.length} pendente(s) de seleção manual` : ""})`, "success", 5000);
+          window.showToast(`${vinculados} usuário(s) vinculado(s) ao horário ${obterAnoLetivoVigente()}! (${jaVinculados} já vinculados${semCorrespondencia.length ? `, ${semCorrespondencia.length} pendente(s) de seleção manual` : ""})`, "success", 5000);
         } else {
           window.showToast(`Nenhum novo vínculo pendente (${jaVinculados} já vinculados${semCorrespondencia.length ? `, ${semCorrespondencia.length} sem correspondência automática` : ""}).`, "info", 4500);
         }
@@ -14561,7 +14646,7 @@ Yasmin Seline`;
             if (u.professorVinculado === "__SEM_VINCULO__" || String(nivel).toUpperCase() === "SECRETARIA") {
               vinculoHtml = `<span class="px-2 py-0.5 bg-slate-100 text-slate-600 font-semibold rounded text-[10px] border border-slate-200">Administrativo</span>`;
             } else if (match && !match.automatico) {
-              const metaStr = profInfo ? `${profInfo.disciplina || "Geral"}${profInfo.aulasRegenciaGrade ? ` · ${profInfo.aulasRegenciaGrade}h` : ""}` : "Grade 2026";
+              const metaStr = profInfo ? `${profInfo.disciplina || "Geral"}${profInfo.aulasRegenciaGrade ? ` · ${profInfo.aulasRegenciaGrade}h` : ""}` : `Grade ${obterAnoLetivoVigente()}`;
               vinculoHtml = `
                 <div class="inline-flex flex-col gap-0.5">
                   <span class="px-2 py-0.5 bg-emerald-50 text-emerald-800 font-bold rounded text-[10px] border border-emerald-200 inline-flex items-center gap-1">
@@ -15597,7 +15682,7 @@ Yasmin Seline`;
           <th class="px-4 py-3.5 sticky top-0 left-[248px] z-30 bg-slate-100 min-w-[120px] w-[120px] max-w-[120px] border-b border-slate-200 shadow-2xs">RA</th>
           <th class="px-4 py-3.5 sticky top-0 left-[368px] z-30 bg-slate-100 min-w-[100px] w-[100px] max-w-[100px] border-r-2 border-r-slate-300 border-b border-slate-200 shadow-2xs">TURMA</th>
           <th class="px-4 py-3.5 min-w-[150px]">PJ</th>
-          <th class="px-4 py-3.5 min-w-[140px]">TUTOR 2026</th>
+          <th class="px-4 py-3.5 min-w-[140px]">TUTOR ${obterAnoLetivoVigente()}</th>
           <th class="px-4 py-3.5 min-w-[120px]">CLUBE</th>
           <th class="px-4 py-3.5 min-w-[130px]">ELETIVA</th>
           <th class="px-4 py-3.5 text-center min-w-[130px]">FREQ. ATUAL (SED)</th>
@@ -16573,7 +16658,7 @@ Yasmin Seline`;
                   <input type="text" class="input-turma border border-slate-300 p-1.5 rounded-md w-full text-xs font-semibold text-slate-900 bg-white focus:ring-2 focus:ring-blue-400 outline-none uppercase" value="${turma}" placeholder="TURMA" />
                 </td>
                 <td class="px-2 py-2 min-w-[130px]">
-                  <input type="text" class="input-tutor border border-slate-300 p-1.5 rounded-md w-full text-xs font-medium text-slate-800 bg-white focus:ring-2 focus:ring-blue-400 outline-none uppercase" value="${tutor2026}" placeholder="TUTOR 2026" />
+                  <input type="text" class="input-tutor border border-slate-300 p-1.5 rounded-md w-full text-xs font-medium text-slate-800 bg-white focus:ring-2 focus:ring-blue-400 outline-none uppercase" value="${tutor2026}" placeholder="TUTOR ${obterAnoLetivoVigente()}" />
                 </td>
                 <td class="px-2 py-2 min-w-[120px] space-y-1">
                   <input type="text" class="input-clube border border-slate-300 p-1 rounded-md w-full text-[11px] font-medium text-slate-800 bg-white outline-none uppercase" value="${clube}" placeholder="CLUBE" />
@@ -18105,7 +18190,7 @@ Yasmin Seline`;
 
         const registrar = (item, fallbackAno) => {
           if (!item || typeof item !== "object") return;
-          const ano = Number(item.anoLetivo || fallbackAno) || 2026;
+          const ano = Number(item.anoLetivo || fallbackAno) || obterAnoLetivoVigente();
           const parecer = String(item.parecer || "").trim();
           const resKey = String(item.resultadoFinal || "").trim().toUpperCase();
           const resLabel = String(item.resultadoFinalLabel || item.resultadoFinal || "").trim();
@@ -18361,11 +18446,22 @@ Yasmin Seline`;
                           </p>
                         </div>
                       </div>
-                      <div class="text-right text-[10.5px] text-slate-500 shrink-0">
-                        <p class="font-bold text-slate-800">Emissão: ${escapeHtmlDossie(dataEmissao)}</p>
-                        <span class="inline-block px-2 py-0.5 mt-1 text-[9.5px] font-black rounded border ${statusUpper === 'ATIVO' ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-amber-50 text-amber-900 border-amber-300'} uppercase">
-                          Status: ${statusUpper}
-                        </span>
+                      <div class="flex items-center gap-3 shrink-0">
+                        <div class="text-right text-[10.5px] text-slate-500">
+                          <p class="font-bold text-slate-800">Emissão: ${escapeHtmlDossie(dataEmissao)}</p>
+                          <span class="inline-block px-2 py-0.5 mt-1 text-[9.5px] font-black rounded border ${statusUpper === 'ATIVO' ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-amber-50 text-amber-900 border-amber-300'} uppercase">
+                            Status: ${statusUpper}
+                          </span>
+                        </div>
+                        ${(() => {
+                          const fotoValidada = validarFotoDossieDataUrl(aluno.foto);
+                          if (!fotoValidada) return "";
+                          return `
+                            <div class="w-14 h-[72px] shrink-0 rounded-md border border-slate-300 bg-white overflow-hidden">
+                              <img src="${fotoValidada}" alt="Foto do estudante" class="w-full h-full object-cover" />
+                            </div>
+                          `;
+                        })()}
                       </div>
                     </div>
                   </th>
@@ -18574,7 +18670,7 @@ Yasmin Seline`;
                         <div>
                           <div class="h-12"></div>
                           <div class="border-t border-slate-500 pt-1.5 font-bold text-slate-800">Responsável Legal</div>
-                          <div class="text-[9px] text-slate-500">Ciência da Família &bull; Data: ____/____/2026</div>
+                          <div class="text-[9px] text-slate-500">Ciência da Família &bull; Data: ____/____/${escapeHtmlDossie(String(obterAnoLetivoVigente()))}</div>
                         </div>
                       </div>
                     </div>
@@ -18714,7 +18810,8 @@ Yasmin Seline`;
             conselhosFinais: window.extrairConselhosFinaisAluno ? window.extrairConselhosFinaisAluno(aluno) : [],
             ocorrencias: acoesList,
             extrairSomenteNomeAutor: window.extrairSomenteNomeAutor || ((raw) => String(raw || "Equipe Escolar")),
-            formatarDataBR: typeof formatarDataBR === "function" ? formatarDataBR : undefined
+            formatarDataBR: typeof formatarDataBR === "function" ? formatarDataBR : undefined,
+            foto: validarFotoDossieDataUrl(aluno.foto) || undefined
           });
 
           if (typeof window.showToast === "function") {
@@ -19826,6 +19923,30 @@ Yasmin Seline`;
         }
 
         document.getElementById("modal-aluno-ra-hidden").value = aluno.ra;
+
+        if (typeof window.atualizarPreviewFotoModal === "function") {
+          window.atualizarPreviewFotoModal(aluno.foto || "");
+        }
+        // Caso o registro tenha vindo de cache sem o campo foto carregado, hidrata em segundo plano do documento completo
+        if (aluno.foto === undefined && !aluno._fotoCarregada && aluno.ra) {
+          const raFetchFoto = String(aluno.ra);
+          fetch(`/api/db/alunos/${encodeURIComponent(raFetchFoto)}`)
+            .then(r => (r.ok ? r.json() : null))
+            .then(docFull => {
+              if (!docFull) return;
+              aluno._fotoCarregada = true;
+              if (docFull.foto) {
+                aluno.foto = docFull.foto;
+                aluno.fotoAtualizadaEm = docFull.fotoAtualizadaEm;
+                aluno.fotoAtualizadaPor = docFull.fotoAtualizadaPor;
+                const currentRa = document.getElementById("modal-aluno-ra-hidden")?.value || "";
+                if (currentRa === raFetchFoto && typeof window.atualizarPreviewFotoModal === "function") {
+                  window.atualizarPreviewFotoModal(docFull.foto);
+                }
+              }
+            })
+            .catch(() => {});
+        }
 
         const isRecomposicao = aluno.recomposicao === true || String(aluno.recomposicao || "").toUpperCase() === "SIM";
         const isAEE = aluno.aee === true || String(aluno.aee || "").toUpperCase() === "SIM";
@@ -22472,6 +22593,116 @@ Yasmin Seline`;
         if (e.target === document.getElementById("modal-ficha-aluno")) fecharModalFicha();
       });
 
+      // Gestão da Foto 3x4 no Dossiê do Estudante (Câmera ao vivo + Upload de arquivo + Compactação)
+      window.atualizarPreviewFotoModal = function(fotoRaw) {
+        const imgEl = document.getElementById("modal-aluno-foto-img");
+        const phEl = document.getElementById("modal-aluno-foto-placeholder");
+        const statusEl = document.getElementById("modal-aluno-foto-status");
+        const btnRemoverEl = document.getElementById("btn-modal-foto-remover");
+
+        const fotoValida = validarFotoDossieDataUrl(fotoRaw);
+        if (fotoValida) {
+          if (imgEl) {
+            imgEl.src = fotoValida;
+            imgEl.classList.remove("hidden");
+          }
+          if (phEl) phEl.classList.add("hidden");
+          if (statusEl) {
+            const bytes = estimarBytesDataUrl(fotoValida);
+            statusEl.textContent = `Foto salva · ${formatarTamanhoFotoKb(bytes)}`;
+          }
+        } else {
+          if (imgEl) {
+            imgEl.src = "";
+            imgEl.classList.add("hidden");
+          }
+          if (phEl) phEl.classList.remove("hidden");
+          if (statusEl) statusEl.textContent = "Nenhuma foto cadastrada";
+        }
+
+        if (btnRemoverEl) {
+          const roleAtual = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
+          const roleNorm = window.normalizarUserRole ? window.normalizarUserRole(roleAtual) : String(roleAtual || "").toUpperCase();
+          const podeRemover = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(roleNorm);
+          btnRemoverEl.classList.toggle("hidden", !(fotoValida && podeRemover));
+        }
+      };
+
+      const aplicarESalvarFotoCompactada = async (resultadoCompactado) => {
+        const raAtual = document.getElementById("modal-aluno-ra-hidden")?.value || "";
+        if (!raAtual) {
+          window.showToast("Salve ou abra o estudante no dossiê antes de vincular a foto.", "warning");
+          return;
+        }
+        const statusEl = document.getElementById("modal-aluno-foto-status");
+        if (statusEl) statusEl.textContent = `Salvando (${resultadoCompactado.kbText})...`;
+
+        await salvarFotoAlunoNoBanco(raAtual, resultadoCompactado.dataUrl);
+        window.atualizarPreviewFotoModal(resultadoCompactado.dataUrl);
+        window.showToast(`Foto salva no dossiê! Compactada para ${resultadoCompactado.kbText}.`, "success");
+      };
+
+      document.getElementById("btn-modal-foto-upload")?.addEventListener("click", () => {
+        const inp = document.getElementById("input-modal-foto-arquivo");
+        if (inp) {
+          inp.value = "";
+          inp.click();
+        }
+      });
+
+      document.getElementById("input-modal-foto-arquivo")?.addEventListener("change", async (ev) => {
+        const inp = ev.target;
+        const file = inp?.files?.[0];
+        if (!file) return;
+        const statusEl = document.getElementById("modal-aluno-foto-status");
+        if (statusEl) statusEl.textContent = "Compactando imagem...";
+        try {
+          const comp = await compactarArquivoFotoDossie(file);
+          await aplicarESalvarFotoCompactada(comp);
+        } catch (err) {
+          console.error("Erro ao processar foto do dossiê:", err);
+          window.atualizarPreviewFotoModal(window.currentAlunoModalData?.foto || "");
+          window.showToast(err?.message || "Não foi possível processar o arquivo selecionado.", "error");
+        } finally {
+          inp.value = "";
+        }
+      });
+
+      document.getElementById("btn-modal-foto-camera")?.addEventListener("click", () => {
+        const raAtual = document.getElementById("modal-aluno-ra-hidden")?.value || "";
+        if (!raAtual) {
+          window.showToast("Selecione um estudante com RA válido antes de tirar a foto.", "warning");
+          return;
+        }
+        const nomeAluno = document.getElementById("modal-edit-nome")?.value || window.currentAlunoModalData?.nome || "Estudante";
+        abrirModalCameraFotoDossie({
+          nomeAluno,
+          onCaptured: async (comp) => {
+            await aplicarESalvarFotoCompactada(comp);
+          },
+          onFallbackFileRequest: () => {
+            const inp = document.getElementById("input-modal-foto-arquivo");
+            if (inp) {
+              inp.value = "";
+              inp.click();
+            }
+          }
+        });
+      });
+
+      document.getElementById("btn-modal-foto-remover")?.addEventListener("click", async () => {
+        const raAtual = document.getElementById("modal-aluno-ra-hidden")?.value || "";
+        if (!raAtual) return;
+        try {
+          await salvarFotoAlunoNoBanco(raAtual, null);
+          window.atualizarPreviewFotoModal("");
+          window.showToast("Foto removida do dossiê.", "info");
+        } catch (err) {
+          console.error("Erro ao remover foto:", err);
+          window.showToast("Erro ao remover a foto do dossiê.", "error");
+        }
+      });
+
       document.getElementById("form-modal-ficha")?.addEventListener("submit", async (e) => {
         e.preventDefault();
 
@@ -23809,7 +24040,17 @@ Yasmin Seline`;
           const detail = ev && ev.detail ? ev.detail : {};
           if (!detail.remote) return;
           const col = String(detail.canonicalCollection || detail.collection || "");
-          if (!["alunos", "busca_ativa", "agenda_eventos", "eventos", "usuarios"].includes(col)) return;
+          if (col === "config_escola") {
+            sincronizarAnoLetivoComServidor().then(() => {
+              try {
+                sessionStorage.removeItem("clovis_home_cache");
+                window.smartCache?.clear?.();
+              } catch (_) {}
+              window.__clovisHomeCache = null;
+              window.__clovisHomeAlunosResumo = null;
+            }).catch(() => {});
+          }
+          if (!["alunos", "busca_ativa", "agenda_eventos", "eventos", "usuarios", "config_escola"].includes(col)) return;
 
           pendingLegacyCols.add(col);
           if (legacyRealtimeTimer) clearTimeout(legacyRealtimeTimer);
@@ -23819,7 +24060,14 @@ Yasmin Seline`;
             pendingLegacyCols.clear();
 
             try {
-              if (cols.includes("alunos")) {
+              if (cols.includes("alunos") || cols.includes("config_escola")) {
+                try {
+                  localStorage.removeItem("alunos_cache");
+                  sessionStorage.removeItem("clovis_home_cache");
+                } catch (_) {}
+                window.__clovisHomeCache = null;
+                window.__clovisHomeAlunosResumo = null;
+
                 const snap = await getDocs(collection(db, "alunos"), { bypassCache: true });
                 const lista = [];
                 snap.forEach((docSnap) => {
@@ -23829,22 +24077,23 @@ Yasmin Seline`;
                   if (!aluno.id) aluno.id = docSnap.id;
                   lista.push(aluno);
                 });
-                if (lista.length > 0) {
-                  window.allStudentsData = lista;
-                  try {
-                    if (window.smartCache) window.smartCache.set("alunos_cache", lista);
-                  } catch (_) {}
-                  if (typeof populateFilterSelects === "function") populateFilterSelects(lista);
-                  if (typeof applyStudentFilters === "function") applyStudentFilters();
-                  if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
-                  if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
-                  window.dispatchEvent(new CustomEvent("student-data-updated", { detail: { total: lista.length, remote: true } }));
-                }
+                window.allStudentsData = lista;
+                window.alunosCache = lista;
+                try {
+                  if (window.smartCache) window.smartCache.set("alunos_cache", lista);
+                  localStorage.setItem("alunos_cache", JSON.stringify(lista));
+                } catch (_) {}
+                if (typeof populateFilterSelects === "function") populateFilterSelects(lista);
+                if (typeof applyStudentFilters === "function") applyStudentFilters();
+                if (typeof atualizarDashboardGraficos === "function") atualizarDashboardGraficos();
+                if (typeof renderBuscaAtiva === "function") renderBuscaAtiva();
+                window.dispatchEvent(new CustomEvent("studentsdataupdated"));
+                window.dispatchEvent(new CustomEvent("student-data-updated", { detail: { total: lista.length, remote: true } }));
               }
               if (cols.includes("busca_ativa") && typeof renderBuscaAtiva === "function") {
                 renderBuscaAtiva();
               }
-              if ((cols.includes("agenda_eventos") || cols.includes("eventos")) && typeof window.carregarEventosGeral === "function") {
+              if ((cols.includes("agenda_eventos") || cols.includes("eventos") || cols.includes("config_escola")) && typeof window.carregarEventosGeral === "function") {
                 window.carregarEventosGeral(true);
               }
             } catch (syncErr) {
@@ -26625,6 +26874,8 @@ Yasmin Seline`;
           }
           localStorage.removeItem("usuarioLogado");
           localStorage.removeItem("clovis_auth_token");
+          try { sessionStorage.removeItem("clovis_simulated_user"); } catch (e) {}
+          window.__clovisSimulatedUser = null;
           window.realUserRole = null;
           await signOut(auth).catch(() => {});
 
@@ -27540,7 +27791,7 @@ Yasmin Seline`;
           const btnSalvar = document.getElementById("btn-salvar-tutor-rapido");
 
           if (!ra || !tutorVal) {
-            window.showToast?.("Informe o nome do Tutor 2026 para salvar.", "warning", 3500);
+            window.showToast?.(`Informe o nome do Tutor ${obterAnoLetivoVigente()} para salvar.`, "warning", 3500);
             return;
           }
 
@@ -27572,7 +27823,7 @@ Yasmin Seline`;
             } catch (_) {}
 
             window.fecharModalAtribuirTutorRapido();
-            window.showToast?.(`Tutor 2026 "${tutorVal}" atribuído com sucesso!`, "success", 4000);
+            window.showToast?.(`Tutor ${obterAnoLetivoVigente()} "${tutorVal}" atribuído com sucesso!`, "success", 4000);
 
             window.dispatchEvent(new CustomEvent("studentsdataupdated"));
             if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
@@ -27594,7 +27845,7 @@ Yasmin Seline`;
           } finally {
             if (btnSalvar) {
               btnSalvar.disabled = false;
-              btnSalvar.innerHTML = `<i class="fa-solid fa-user-check text-xs"></i><span>Salvar Tutor 2026</span>`;
+              btnSalvar.innerHTML = `<i class="fa-solid fa-user-check text-xs"></i><span>Salvar Tutor ${obterAnoLetivoVigente()}</span>`;
             }
           }
         });
@@ -27654,7 +27905,7 @@ Yasmin Seline`;
                 raAction: raDb,
                 nome: dbMatch.nome || nv.nome,
                 turma: dbMatch.turma || nv.turma || "—",
-                motivo: "Sem TUTOR 2026 atribuído"
+                motivo: `Sem TUTOR ${obterAnoLetivoVigente()} atribuído`
               });
             }
           }
@@ -27696,7 +27947,7 @@ Yasmin Seline`;
                 raAction: raDb,
                 nome: dbMatch.nome || a.nome || "ESTUDANTE",
                 turma: dbMatch.turma || a.turma || a.turmaOrigem || "—",
-                motivo: "Sem TUTOR 2026 atribuído"
+                motivo: `Sem TUTOR ${obterAnoLetivoVigente()} atribuído`
               });
             }
           }
@@ -27780,16 +28031,16 @@ Yasmin Seline`;
             ${totalDivergencias === 0 ? `
               <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2">
                 <i class="fa-solid fa-circle-check text-emerald-600"></i>
-                <span>Todos os estudantes da SED estão cadastrados com Tutor 2026 atribuído e sem divergências de transferência/enturmação.</span>
+                <span>Todos os estudantes da SED estão cadastrados com Tutor ${obterAnoLetivoVigente()} atribuído e sem divergências de transferência/enturmação.</span>
               </div>
             ` : `
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <!-- Bloco 1: Ativos na SED sem cadastro ou sem Tutor 2026 -->
+                <!-- Bloco 1: Ativos na SED sem cadastro ou sem Tutor vigente -->
                 <div class="bg-white rounded-xl border border-amber-200 p-3 space-y-2.5">
                   <div class="flex items-center justify-between border-b border-slate-100 pb-2">
                     <span class="text-[11px] font-black text-amber-900 uppercase flex items-center gap-1.5">
                       <i class="fa-solid fa-user-tag text-amber-600"></i>
-                      <span>Ativos na SED sem Cadastro ou sem Tutor 2026</span>
+                      <span>Ativos na SED sem Cadastro ou sem Tutor ${obterAnoLetivoVigente()}</span>
                     </span>
                     <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-black text-[10px]">${pendentesCadastroOuTutor.length}</span>
                   </div>
@@ -27976,7 +28227,7 @@ Yasmin Seline`;
 
         const tituloPainel = turmaAtiva === "TODAS"
           ? `Consolidado de Todas as Turmas (${turmas.length} Turmas Auditadas)`
-          : `${dadosExibicao.turmaNormalizada} · ${dadosExibicao.mes || 'Mês'} / ${dadosExibicao.anoLetivo || '2026'}`;
+          : `${dadosExibicao.turmaNormalizada} · ${dadosExibicao.mes || 'Mês'} / ${dadosExibicao.anoLetivo || obterAnoLetivoVigente()}`;
 
         container.innerHTML = `
           <!-- CABEÇALHO DE RESULTADO E KPIS GERAIS -->
@@ -28457,7 +28708,7 @@ Yasmin Seline`;
             <div class="quebra-pagina">
               <div class="header">
                 <h1>EE PROF. CLÓVIS DE LUCCA · AUDITORIA DE FREQUÊNCIA</h1>
-                <p><strong>TURMA: ${t.turmaNormalizada}</strong> · Mês: ${t.mes || 'Mês'}/${t.anoLetivo || '2026'} · Disciplina: ${t.disciplina || 'Geral'}</p>
+                <p><strong>TURMA: ${t.turmaNormalizada}</strong> · Mês: ${t.mes || 'Mês'}/${t.anoLetivo || obterAnoLetivoVigente()} · Disciplina: ${t.disciplina || 'Geral'}</p>
               </div>
 
               <div class="resumo-executivo">

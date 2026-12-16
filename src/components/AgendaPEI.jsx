@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db, collection, getDocs, addDoc, updateDoc, doc, deleteDoc, onSnapshot } from '../lib/database';
-import { ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
+import { ehRegistroDoAnoVigente, obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
 import {
   CATEGORIAS_AGENDA,
   TURMAS_ESCOLARES,
@@ -9,9 +9,9 @@ import {
   checkDayStatus
 } from './agendaConstants';
 import {
-  BIMESTRES_OFICIAIS_2026,
   formatarDataCurtaBr,
-  normalizarBimestres2026,
+  normalizarBimestresDoAno,
+  obterBimestresPadraoPorAno,
   obterBimestreDaData
 } from '../modules/calendarioEscolar2026';
 
@@ -69,10 +69,11 @@ export default function AgendaPEI() {
   // Modal Guia de Regras Operacionais
   const [isRegrasModalOpen, setIsRegrasModalOpen] = useState(false);
 
-  // Bimestres Letivos 2026 (SEDUC-SP — carregados do servidor com fallback imediato para datas oficiais)
-  const [bimestres2026, setBimestres2026] = useState(() => normalizarBimestres2026());
+  // Bimestres Letivos do Ano Vigente (SEDUC-SP — carregados do servidor com fallback imediato)
+  const [anoLetivoVigente, setAnoLetivoVigente] = useState(() => obterAnoLetivoVigente());
+  const [bimestres2026, setBimestres2026] = useState(() => normalizarBimestresDoAno(null, obterAnoLetivoVigente()));
   const [editandoBimestres, setEditandoBimestres] = useState(false);
-  const [bimestresForm, setBimestresForm] = useState(() => normalizarBimestres2026());
+  const [bimestresForm, setBimestresForm] = useState(() => normalizarBimestresDoAno(null, obterAnoLetivoVigente()));
   const [salvandoBimestres, setSalvandoBimestres] = useState(false);
   const [sincronizandoCalendario2026, setSincronizandoCalendario2026] = useState(false);
 
@@ -247,23 +248,42 @@ export default function AgendaPEI() {
     };
   }, []);
 
-  // Carrega vigência dos 4 bimestres de 2026 do servidor (com fallback automático para datas oficiais SEDUC-SP)
+  // Carrega vigência dos 4 bimestres do ano vigente do servidor (e recarrega ao virar o ano letivo)
   useEffect(() => {
     let ativo = true;
-    const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
-    fetch('/api/calendario/bimestres', {
-      headers: token ? { Authorization: `Bearer ${token}` } : {}
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!ativo || !data?.bimestres) return;
-        const norm = normalizarBimestres2026(data.bimestres);
-        setBimestres2026(norm);
-        setBimestresForm(norm);
+    const carregarBimestresAno = (anoAlvo) => {
+      const anoRef = Number(anoAlvo) || obterAnoLetivoVigente();
+      const token = typeof window !== 'undefined' ? localStorage.getItem('clovis_auth_token') : '';
+      fetch(`/api/calendario/bimestres?ano=${anoRef}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
       })
-      .catch(() => {});
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!ativo) return;
+          const anoResp = Number(data?.anoLetivo) || anoRef;
+          setAnoLetivoVigente(anoResp);
+          const norm = normalizarBimestresDoAno(data?.bimestres, anoResp);
+          setBimestres2026(norm);
+          setBimestresForm(norm);
+        })
+        .catch(() => {
+          if (!ativo) return;
+          const norm = normalizarBimestresDoAno(null, anoRef);
+          setBimestres2026(norm);
+          setBimestresForm(norm);
+        });
+    };
+
+    carregarBimestresAno(obterAnoLetivoVigente());
+    const onAnoChanged = (e) => {
+      const novo = Number(e?.detail) || obterAnoLetivoVigente();
+      setAnoLetivoVigente(novo);
+      carregarBimestresAno(novo);
+    };
+    window.addEventListener('clovis_ano_letivo_changed', onAnoChanged);
     return () => {
       ativo = false;
+      window.removeEventListener('clovis_ano_letivo_changed', onAnoChanged);
     };
   }, []);
 
@@ -278,19 +298,20 @@ export default function AgendaPEI() {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ bimestres: bimestresForm })
+        body: JSON.stringify({ anoLetivo: anoLetivoVigente, bimestres: bimestresForm })
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         throw new Error(data?.error || 'Não foi possível salvar os bimestres.');
       }
-      const norm = normalizarBimestres2026(data.bimestres || bimestresForm);
+      const anoResp = Number(data?.anoLetivo) || anoLetivoVigente;
+      const norm = normalizarBimestresDoAno(data.bimestres || bimestresForm, anoResp);
       setBimestres2026(norm);
       setBimestresForm(norm);
       setEditandoBimestres(false);
-      notify('Datas dos bimestres de 2026 atualizadas no Calendário Escolar.', 'success');
+      notify(`Datas dos bimestres de ${anoResp} atualizadas no Calendário Escolar.`, 'success');
     } catch (err) {
-      notify(err?.message || 'Erro ao salvar bimestres de 2026.', 'error');
+      notify(err?.message || `Erro ao salvar bimestres de ${anoLetivoVigente}.`, 'error');
     } finally {
       setSalvandoBimestres(false);
     }
@@ -306,22 +327,24 @@ export default function AgendaPEI() {
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
+        },
+        body: JSON.stringify({ anoLetivo: anoLetivoVigente })
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        throw new Error(data?.error || 'Não foi possível sincronizar o calendário 2026.');
+        throw new Error(data?.error || `Não foi possível sincronizar o calendário ${anoLetivoVigente}.`);
       }
       await carregarEventosAgenda();
       const qtd = Number(data?.adicionados || 0);
+      const anoSync = Number(data?.anoLetivo) || anoLetivoVigente;
       notify(
         qtd > 0
-          ? `${qtd} marco(s) e feriado(s) oficiais SEDUC-SP 2026 adicionados ao calendário.`
-          : 'O calendário escolar já contém todos os bimestres e feriados oficiais de 2026.',
+          ? `${qtd} marco(s) e feriado(s) oficiais SEDUC-SP ${anoSync} adicionados ao calendário.`
+          : `O calendário escolar já contém todos os bimestres e feriados oficiais de ${anoSync}.`,
         'success'
       );
     } catch (err) {
-      notify(err?.message || 'Erro ao sincronizar calendário 2026.', 'error');
+      notify(err?.message || `Erro ao sincronizar calendário ${anoLetivoVigente}.`, 'error');
     } finally {
       setSincronizandoCalendario2026(false);
     }
@@ -1443,15 +1466,15 @@ export default function AgendaPEI() {
           </div>
         </section>
 
-        {/* BIMESTRES OFICIAIS 2026 (SEDUC-SP) */}
+        {/* BIMESTRES OFICIAIS (SEDUC-SP) */}
         <section
-          aria-label="Bimestres Letivos 2026"
+          aria-label={`Bimestres Letivos ${anoLetivoVigente}`}
           className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_2px_15px_-3px_rgba(15,23,42,0.04)] p-4 space-y-3"
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                Bimestres Letivos 2026 · Calendário Oficial SEDUC-SP
+                Bimestres Letivos {anoLetivoVigente} · Calendário Oficial SEDUC-SP
               </h2>
               <p className="text-xs text-slate-500">
                 Vigências oficiais usadas no Calendário Escolar e no cruzamento automático de datas do Guia de Aprendizagem. Clique em um bimestre para navegar até seu início.
@@ -1466,7 +1489,7 @@ export default function AgendaPEI() {
                   disabled={sincronizandoCalendario2026}
                   className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                 >
-                  {sincronizandoCalendario2026 ? 'Sincronizando...' : 'Lançar Feriados e Marcos 2026'}
+                  {sincronizandoCalendario2026 ? 'Sincronizando...' : `Lançar Feriados e Marcos ${anoLetivoVigente}`}
                 </button>
                 <button
                   type="button"
@@ -1512,10 +1535,10 @@ export default function AgendaPEI() {
                       ativoNoMes ? 'text-slate-300' : 'text-slate-500'
                     }`}
                   >
-                    {b.key === '1B' && 'Início das aulas · 1º Semestre'}
-                    {b.key === '2B' && 'Encerra 1º Semestre · Recesso 07/07'}
-                    {b.key === '3B' && 'Retorno 2º Semestre · 24/07'}
-                    {b.key === '4B' && 'Fechamento Ano Letivo · 18/12'}
+                    {b.key === '1B' && `Início das aulas · ${formatarDataCurtaBr(b.inicio)}`}
+                    {b.key === '2B' && `Encerra 1º Semestre · ${formatarDataCurtaBr(b.fim)}`}
+                    {b.key === '3B' && `Retorno 2º Semestre · ${formatarDataCurtaBr(b.inicio)}`}
+                    {b.key === '4B' && `Fechamento Ano Letivo · ${formatarDataCurtaBr(b.fim)}`}
                   </p>
                 </button>
               );
@@ -1564,10 +1587,10 @@ export default function AgendaPEI() {
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setBimestresForm(BIMESTRES_OFICIAIS_2026.map((b) => ({ ...b })))}
+                  onClick={() => setBimestresForm(obterBimestresPadraoPorAno(anoLetivoVigente))}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
                 >
-                  Restaurar Padrão SEDUC 2026
+                  Restaurar Padrão SEDUC {anoLetivoVigente}
                 </button>
                 <button
                   type="button"

@@ -305,6 +305,246 @@ export const MARCOS_OFICIAIS_CALENDARIO_2026: MarcoCalendarioOficial2026[] = [
   }
 ];
 
+export const BIMESTRES_OFICIAIS_2027: BimestrePeriodo[] = [
+  {
+    key: '1B',
+    numero: 1,
+    label: '1º Bimestre',
+    labelCurto: '1º BIM',
+    inicio: '2027-02-01',
+    fim: '2027-04-23',
+    descricao: 'Início do ano letivo (01/02/2027) até encerramento do 1º Bimestre (23/04/2027)'
+  },
+  {
+    key: '2B',
+    numero: 2,
+    label: '2º Bimestre',
+    labelCurto: '2º BIM',
+    inicio: '2027-04-26',
+    fim: '2027-07-02',
+    descricao: 'Início do 2º Bimestre (26/04/2027) até encerramento do 1º Semestre (02/07/2027)'
+  },
+  {
+    key: '3B',
+    numero: 3,
+    label: '3º Bimestre',
+    labelCurto: '3º BIM',
+    inicio: '2027-07-26',
+    fim: '2027-10-01',
+    descricao: 'Retorno do 2º Semestre (26/07/2027) até encerramento do 3º Bimestre (01/10/2027)'
+  },
+  {
+    key: '4B',
+    numero: 4,
+    label: '4º Bimestre',
+    labelCurto: '4º BIM',
+    inicio: '2027-10-04',
+    fim: '2027-12-17',
+    descricao: 'Início do 4º Bimestre (04/10/2027) até encerramento do Ano Letivo (17/12/2027)'
+  }
+];
+
+export const MARCOS_OFICIAIS_CALENDARIO_2027: MarcoCalendarioOficial2026[] = [
+  {
+    titulo: 'Início do 1º Bimestre / Ano Letivo 2027 (Acolhimento)',
+    categoria: 'Acolhimento PEI',
+    dataInicio: '2027-02-01',
+    dataFim: '2027-02-01',
+    descricao: 'Início previsto das aulas do 1º Bimestre (SEDUC-SP 2027) e acolhimento dos estudantes.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Carnaval 2027 (Ponto Facultativo)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-02-08',
+    dataFim: '2027-02-09',
+    descricao: 'Recesso/ponto facultativo de Carnaval 2027 (sem aulas regulares).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Quarta-feira de Cinzas / Planejamento Escolar 2027',
+    categoria: 'Planejamento Escolar',
+    dataInicio: '2027-02-10',
+    dataFim: '2027-02-12',
+    descricao: 'Planejamento Escolar 2027 da equipe pedagógica.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Paixão de Cristo (Sexta-feira Santa)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-03-26',
+    dataFim: '2027-03-26',
+    descricao: 'Feriado Nacional — Paixão de Cristo (2027).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Tiradentes',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-04-21',
+    dataFim: '2027-04-21',
+    descricao: 'Feriado Nacional — Dia de Tiradentes.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Encerramento do 1º Bimestre 2027',
+    categoria: 'Conselho de Classe & Série',
+    dataInicio: '2027-04-23',
+    dataFim: '2027-04-23',
+    descricao: 'Encerramento do 1º Bimestre (Calendário Base 2027).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Início do 2º Bimestre 2027',
+    categoria: 'Evento Escolar Geral',
+    dataInicio: '2027-04-26',
+    dataFim: '2027-04-26',
+    descricao: 'Início do 2º Bimestre Letivo 2027.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Dia Mundial do Trabalho',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-05-01',
+    dataFim: '2027-05-01',
+    descricao: 'Feriado Nacional — Dia do Trabalho.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Corpus Christi',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-05-27',
+    dataFim: '2027-05-27',
+    descricao: 'Feriado / Ponto Facultativo — Corpus Christi (2027).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Encerramento do 2º Bimestre e 1º Semestre 2027',
+    categoria: 'Conselho de Classe & Série',
+    dataInicio: '2027-07-02',
+    dataFim: '2027-07-02',
+    descricao: 'Encerramento do 2º Bimestre e do 1º Semestre Letivo 2027.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Recesso Escolar e Férias de Meio de Ano 2027',
+    categoria: 'Recesso Escolar / Sem Aulas',
+    dataInicio: '2027-07-05',
+    dataFim: '2027-07-23',
+    descricao: 'Recesso escolar de meio de ano (inclui 09/07 — Revolução Constitucionalista) e replanejamento de 2º semestre.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Início do 3º Bimestre / 2º Semestre 2027 (Acolhimento)',
+    categoria: 'Acolhimento PEI',
+    dataInicio: '2027-07-26',
+    dataFim: '2027-07-26',
+    descricao: 'Retorno às aulas do 2º semestre 2027 e Acolhimento PEI.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Aniversário de São Bernardo do Campo (Feriado Municipal)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-08-20',
+    dataFim: '2027-08-20',
+    descricao: 'Feriado Municipal — Aniversário de São Bernardo do Campo.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Independência do Brasil',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-09-07',
+    dataFim: '2027-09-07',
+    descricao: 'Feriado Nacional — Independência do Brasil.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Encerramento do 3º Bimestre 2027',
+    categoria: 'Conselho de Classe & Série',
+    dataInicio: '2027-10-01',
+    dataFim: '2027-10-01',
+    descricao: 'Encerramento do 3º Bimestre Letivo 2027.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Início do 4º Bimestre 2027',
+    categoria: 'Evento Escolar Geral',
+    dataInicio: '2027-10-04',
+    dataFim: '2027-10-04',
+    descricao: 'Início do 4º Bimestre Letivo 2027.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Nossa Senhora Aparecida',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-10-12',
+    dataFim: '2027-10-12',
+    descricao: 'Feriado Nacional — Padroeira do Brasil.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Dia de Finados',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-11-02',
+    dataFim: '2027-11-02',
+    descricao: 'Feriado Nacional — Finados.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Proclamação da República',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-11-15',
+    dataFim: '2027-11-15',
+    descricao: 'Feriado Nacional — Proclamação da República.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Dia da Consciência Negra',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-11-20',
+    dataFim: '2027-11-20',
+    descricao: 'Feriado Nacional e Municipal — Dia Nacional de Zumbi e da Consciência Negra.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Encerramento do 4º Bimestre e Ano Letivo 2027',
+    categoria: 'Conselho de Classe & Série',
+    dataInicio: '2027-12-17',
+    dataFim: '2027-12-17',
+    descricao: 'Encerramento previsto do 4º Bimestre e do Ano Letivo de 2027.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Recesso Escolar de Fim de Ano 2027',
+    categoria: 'Recesso Escolar / Sem Aulas',
+    dataInicio: '2027-12-18',
+    dataFim: '2027-12-31',
+    descricao: 'Recesso escolar de final de ano 2027.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  }
+];
+
 export const DIAS_SEMANA_LABELS: Record<DiaSemanaChave, string> = {
   segunda: 'Segunda-feira',
   terca: 'Terça-feira',
@@ -321,11 +561,42 @@ export const DIAS_SEMANA_CURTOS: Record<DiaSemanaChave, string> = {
   sexta: 'Sex'
 };
 
-export function normalizarBimestres2026(custom?: Partial<BimestrePeriodo>[] | null): BimestrePeriodo[] {
+export function obterBimestresPadraoPorAno(ano = 2026): BimestrePeriodo[] {
+  const y = Number(ano) || 2026;
+  if (y === 2026) return BIMESTRES_OFICIAIS_2026.map((b) => ({ ...b }));
+  if (y === 2027) return BIMESTRES_OFICIAIS_2027.map((b) => ({ ...b }));
+  const yStr = String(y);
+  return BIMESTRES_OFICIAIS_2027.map((b) => ({
+    ...b,
+    inicio: b.inicio.replace(/^2027-/, `${yStr}-`),
+    fim: b.fim.replace(/^2027-/, `${yStr}-`),
+    descricao: String(b.descricao || '').replace(/2027/g, yStr)
+  }));
+}
+
+export function obterMarcosCalendarioPorAno(ano = 2026): MarcoCalendarioOficial2026[] {
+  const y = Number(ano) || 2026;
+  if (y === 2026) return MARCOS_OFICIAIS_CALENDARIO_2026.map((m) => ({ ...m }));
+  if (y === 2027) return MARCOS_OFICIAIS_CALENDARIO_2027.map((m) => ({ ...m }));
+  const yStr = String(y);
+  return MARCOS_OFICIAIS_CALENDARIO_2027.map((m) => ({
+    ...m,
+    titulo: m.titulo.replace(/2027/g, yStr),
+    dataInicio: m.dataInicio.replace(/^2027-/, `${yStr}-`),
+    dataFim: m.dataFim.replace(/^2027-/, `${yStr}-`),
+    descricao: m.descricao.replace(/2027/g, yStr)
+  }));
+}
+
+export function normalizarBimestresDoAno(
+  custom?: Partial<BimestrePeriodo>[] | null,
+  ano = 2026
+): BimestrePeriodo[] {
+  const base = obterBimestresPadraoPorAno(ano);
   if (!Array.isArray(custom) || custom.length === 0) {
-    return BIMESTRES_OFICIAIS_2026.map((b) => ({ ...b }));
+    return base;
   }
-  return BIMESTRES_OFICIAIS_2026.map((def) => {
+  return base.map((def) => {
     const found = custom.find((c) => c && String(c.key || '').toUpperCase() === def.key);
     const inicio = found?.inicio && /^\d{4}-\d{2}-\d{2}$/.test(found.inicio) ? found.inicio : def.inicio;
     const fim = found?.fim && /^\d{4}-\d{2}-\d{2}$/.test(found.fim) ? found.fim : def.fim;
@@ -336,6 +607,10 @@ export function normalizarBimestres2026(custom?: Partial<BimestrePeriodo>[] | nu
       descricao: found?.descricao || def.descricao
     };
   });
+}
+
+export function normalizarBimestres2026(custom?: Partial<BimestrePeriodo>[] | null): BimestrePeriodo[] {
+  return normalizarBimestresDoAno(custom, 2026);
 }
 
 export function obterBimestreDaData(
@@ -500,9 +775,12 @@ export function gerarCronogramaAulasBimestre(params: {
 } {
   const { bimestre, aulasPorDia, eventosAgenda, incluirMarcosCalendario = true } = params;
 
-  // Mescla eventos da agenda da escola com os feriados/recessos oficiais de 2026 (evitando duplicata por data+título)
+  const anoRefBimestre = Number(String(bimestre?.inicio || '').slice(0, 4)) || 2026;
+  const marcosAno = obterMarcosCalendarioPorAno(anoRefBimestre);
+
+  // Mescla eventos da agenda da escola com os feriados/recessos oficiais do ano do bimestre (evitando duplicata por data+título)
   const eventosCombinados: EventoCalendarioSimplificado[] = [...(eventosAgenda || [])];
-  for (const m of MARCOS_OFICIAIS_CALENDARIO_2026) {
+  for (const m of marcosAno) {
     if (!m.naoLetivo && !m.titulo.toLowerCase().includes('acolhimento')) continue;
     const jaExiste = eventosCombinados.some(
       (ev) =>

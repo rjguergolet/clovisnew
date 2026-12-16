@@ -25,7 +25,6 @@ import {
 import { isDiretorReal, obterUsuarioSimulado } from '../modules/authHelper';
 import {
   AulasPorDiaSemana,
-  BIMESTRES_OFICIAIS_2026,
   BimestreChave,
   BimestrePeriodo,
   DIAS_SEMANA_CURTOS,
@@ -33,8 +32,10 @@ import {
   formatarDataCompletaBr,
   formatarDataCurtaBr,
   gerarCronogramaAulasBimestre,
-  obterBimestreDaData
+  obterBimestreDaData,
+  obterBimestresPadraoPorAno
 } from '../modules/calendarioEscolar2026';
+import { obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
 import {
   CABECALHO_GUIA_PADRAO,
   ContextoDocumentosResponse,
@@ -89,6 +90,7 @@ function resumirGradeSemanal(aulasPorDia: AulasPorDiaSemana): string {
 }
 
 function criarGuiaInicial(params: {
+  anoLetivo?: number;
   bimestre: BimestreChave;
   professorNome: string;
   professorEmail: string;
@@ -98,10 +100,11 @@ function criarGuiaInicial(params: {
   turmasChaves?: string[];
   validadorPadrao?: string;
 }): GuiaAprendizagemDocumento {
+  const anoVig = Number(params.anoLetivo) || obterAnoLetivoVigente();
   const temasIds = TEMAS_TRANSVERSAIS_PCN_PADRAO.map((t) => t.id);
   return {
     chaveDocumento: '',
-    anoLetivo: 2026,
+    anoLetivo: anoVig,
     bimestre: params.bimestre,
     professorNome: params.professorNome,
     professorEmail: params.professorEmail,
@@ -111,7 +114,7 @@ function criarGuiaInicial(params: {
     turmasChaves: params.turmasChaves || [],
     cabecalhoEscola: CABECALHO_GUIA_PADRAO.escola,
     cabecalhoEndereco: CABECALHO_GUIA_PADRAO.endereco,
-    tituloGuia: 'GUIA DE APRENDIZAGEM 2026',
+    tituloGuia: `GUIA DE APRENDIZAGEM ${anoVig}`,
     subtituloEscola: CABECALHO_GUIA_PADRAO.subtituloEscola,
     temaTransversalIntro: TEXTO_TEMA_TRANSVERSAL_INTRO,
     temasTransversaisSelecionados: temasIds,
@@ -193,9 +196,11 @@ export default function GuiaAprendizagemEditor() {
     marcos: number;
   } | null>(null);
 
+  const [anoLetivoSistema, setAnoLetivoSistema] = useState<number>(() => obterAnoLetivoVigente());
   const [form, setForm] = useState<GuiaAprendizagemDocumento>(() =>
     criarGuiaInicial({
-      bimestre: detectarBimestreAtual(BIMESTRES_OFICIAIS_2026),
+      anoLetivo: obterAnoLetivoVigente(),
+      bimestre: detectarBimestreAtual(obterBimestresPadraoPorAno(obterAnoLetivoVigente())),
       professorNome: '',
       professorEmail: ''
     })
@@ -238,9 +243,13 @@ export default function GuiaAprendizagemEditor() {
     return Boolean(contexto?.podeVerTodosProfessores) && isPerfilGestaoDocumentos(usuarioAtual.roleNorm);
   }, [contexto?.podeVerTodosProfessores, usuarioAtual.roleNorm]);
 
+  const anoVigente = Number(contexto?.anoLetivo || anoLetivoSistema) || obterAnoLetivoVigente();
   const bimestres = useMemo(
-    () => (contexto?.bimestres && contexto.bimestres.length > 0 ? contexto.bimestres : BIMESTRES_OFICIAIS_2026),
-    [contexto?.bimestres]
+    () =>
+      contexto?.bimestres && contexto.bimestres.length > 0
+        ? contexto.bimestres
+        : obterBimestresPadraoPorAno(anoVigente),
+    [contexto?.bimestres, anoVigente]
   );
 
   const bimestreAtivoObj = useMemo(
@@ -287,8 +296,10 @@ export default function GuiaAprendizagemEditor() {
       }
       const ctx = data as ContextoDocumentosResponse;
       setContexto(ctx);
+      const anoCtx = Number(ctx.anoLetivo) || obterAnoLetivoVigente();
+      setAnoLetivoSistema(anoCtx);
 
-      const bimInicial = detectarBimestreAtual(ctx.bimestres || BIMESTRES_OFICIAIS_2026);
+      const bimInicial = detectarBimestreAtual(ctx.bimestres || obterBimestresPadraoPorAno(anoCtx));
       const profInicialNome = ctx.usuarioAtual?.professorGradeNome || ctx.usuarioAtual?.nome || '';
       const profObj =
         ctx.professoresGrade.find((p) => normalizarComp(p.nome) === normalizarComp(profInicialNome)) ||
@@ -297,18 +308,20 @@ export default function GuiaAprendizagemEditor() {
 
       setProfessorSelecionadoNome(profObj?.nome || profInicialNome);
 
-      // Se já houver guia salvo do próprio professor no bimestre atual ou mais recente, abre o mais recente; senão inicia novo preenchido pela 1ª turma da grade
+      // Se já houver guia salvo do próprio professor no ano vigente, abre o mais recente; senão inicia novo preenchido pela 1ª turma da grade
       const meusGuias = (ctx.guiasSalvos || []).filter(
         (g) =>
-          (ctx.usuarioAtual?.email &&
+          (Number(g.anoLetivo) || anoCtx) === anoCtx &&
+          ((ctx.usuarioAtual?.email &&
             String(g.professorEmail || '').toLowerCase() === ctx.usuarioAtual.email.toLowerCase()) ||
-          (profObj?.nome && normalizarComp(g.professorNome) === normalizarComp(profObj.nome))
+            (profObj?.nome && normalizarComp(g.professorNome) === normalizarComp(profObj.nome)))
       );
 
       if (meusGuias.length > 0) {
         const doc = meusGuias[0];
         setForm({
           ...criarGuiaInicial({
+            anoLetivo: doc.anoLetivo || anoCtx,
             bimestre: doc.bimestre || bimInicial,
             professorNome: doc.professorNome,
             professorEmail: doc.professorEmail
@@ -339,6 +352,7 @@ export default function GuiaAprendizagemEditor() {
         const validadorPadrao = ctx.validadores?.[0]?.nome || '';
         setForm(
           criarGuiaInicial({
+            anoLetivo: anoCtx,
             bimestre: bimInicial,
             professorNome: profObj?.nome || profInicialNome,
             professorEmail: profObj?.email || ctx.usuarioAtual?.email || '',
@@ -367,9 +381,15 @@ export default function GuiaAprendizagemEditor() {
     const onSimChanged = () => {
       carregarContexto();
     };
+    const onAnoChanged = () => {
+      setAnoLetivoSistema(obterAnoLetivoVigente());
+      carregarContexto();
+    };
     window.addEventListener('clovis_simulated_user_changed', onSimChanged);
+    window.addEventListener('clovis_ano_letivo_changed', onAnoChanged);
     return () => {
       window.removeEventListener('clovis_simulated_user_changed', onSimChanged);
+      window.removeEventListener('clovis_ano_letivo_changed', onAnoChanged);
     };
   }, [carregarContexto]);
 
@@ -506,6 +526,7 @@ export default function GuiaAprendizagemEditor() {
     const primeiraComb = profObj?.turmasDisciplinas?.[0];
     setForm(
       criarGuiaInicial({
+        anoLetivo: anoVigente,
         bimestre: form.bimestre,
         professorNome: profObj?.nome || usuarioAtual.nome,
         professorEmail: profObj?.email || usuarioAtual.email,
@@ -756,7 +777,7 @@ export default function GuiaAprendizagemEditor() {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-10 flex flex-col items-center justify-center gap-3 text-slate-600">
         <Loader2 className="w-7 h-7 animate-spin text-blue-700" />
-        <p className="text-sm font-semibold">Carregando horário docente e calendário escolar 2026...</p>
+        <p className="text-sm font-semibold">Carregando horário docente e calendário escolar {anoVigente}...</p>
       </div>
     );
   }
@@ -908,7 +929,7 @@ export default function GuiaAprendizagemEditor() {
               <div className="flex items-center gap-2 text-xs text-slate-500 font-semibold">
                 <span>EE Prof. Clóvis de Lucca</span>
                 <span>·</span>
-                <span>Modelo Oficial PEI 2026</span>
+                <span>Modelo Oficial PEI {form.anoLetivo || anoVigente}</span>
                 {temAlteracoes && (
                   <>
                     <span>·</span>
@@ -917,7 +938,7 @@ export default function GuiaAprendizagemEditor() {
                 )}
               </div>
               <h2 className="text-lg font-extrabold text-slate-900 mt-0.5">
-                Guia de Aprendizagem — {bimestreAtivoObj.label} 2026
+                Guia de Aprendizagem — {bimestreAtivoObj.label} {form.anoLetivo || anoVigente}
               </h2>
             </div>
 
@@ -1066,12 +1087,12 @@ export default function GuiaAprendizagemEditor() {
               </div>
             </div>
 
-            {/* Seletor de Bimestre 2026 com datas reais SEDUC-SP */}
+            {/* Seletor de Bimestre com datas reais SEDUC-SP */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-blue-800" />
-                  Bimestre do Calendário Escolar 2026 (SEDUC-SP)
+                  Bimestre do Calendário Escolar {anoVigente} (SEDUC-SP)
                 </span>
                 <span className="text-[11px] text-slate-500 tabular-nums">
                   {contexto?.eventosCalendario?.length || 0} eventos sincronizados do Calendário PEI
@@ -1207,7 +1228,7 @@ export default function GuiaAprendizagemEditor() {
                     className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-900 text-white text-xs font-extrabold hover:bg-blue-800 transition cursor-pointer shrink-0"
                   >
                     <CalendarCheck2 className="w-4 h-4" />
-                    Gerar Datas (Horário + Calendário 2026)
+                    Gerar Datas (Horário + Calendário {anoVigente})
                   </button>
                 </div>
               </div>
@@ -1347,7 +1368,7 @@ export default function GuiaAprendizagemEditor() {
                   Nenhuma data de aula gerada ainda para o {bimestreAtivoObj.label}.
                 </p>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Clique em <strong>Gerar Datas (Horário + Calendário 2026)</strong> acima para preencher automaticamente todos os dias letivos das suas aulas, já pulando feriados e recessos.
+                  Clique em <strong>Gerar Datas (Horário + Calendário {anoVigente})</strong> acima para preencher automaticamente todos os dias letivos das suas aulas, já pulando feriados e recessos.
                 </p>
                 <button
                   type="button"

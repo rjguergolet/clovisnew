@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BookOpen, FileText, GraduationCap } from 'lucide-react';
 import GuiaAprendizagemEditor from './GuiaAprendizagemEditor';
 import PeiDocumentosPanel from './PeiDocumentosPanel';
+import { obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
 
 type SubAbaDocumentos = 'guia' | 'pei';
 
@@ -22,6 +23,7 @@ export default function ModuloDocumentos() {
 
   const [subAba, setSubAba] = useState<SubAbaDocumentos>(lerSubAbaInicial);
   const [initialPeiRa, setInitialPeiRa] = useState<string>(lerRaInicial);
+  const [anoLetivo, setAnoLetivo] = useState<number>(() => obterAnoLetivoVigente());
 
   useEffect(() => {
     // Limpa flags iniciais após consumo para navegações futuras abrirem no padrão
@@ -44,9 +46,15 @@ export default function ModuloDocumentos() {
       }
     };
 
+    const handleAnoChanged = () => {
+      setAnoLetivo(obterAnoLetivoVigente());
+    };
+
     window.addEventListener('clovis-documentos-subtab', handleSubtabEvent as EventListener);
+    window.addEventListener('clovis_ano_letivo_changed', handleAnoChanged);
     return () => {
       window.removeEventListener('clovis-documentos-subtab', handleSubtabEvent as EventListener);
+      window.removeEventListener('clovis_ano_letivo_changed', handleAnoChanged);
     };
   }, []);
 
@@ -63,7 +71,7 @@ export default function ModuloDocumentos() {
               Documentos Pedagógicos
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              EE Prof. Clóvis de Lucca · Guia de Aprendizagem integrado ao Horário e Calendário 2026 e PEI dos professores regentes
+              EE Prof. Clóvis de Lucca · Guia de Aprendizagem integrado ao Horário e Calendário {anoLetivo} e PEI dos professores regentes
             </p>
           </div>
         </div>
