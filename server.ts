@@ -8486,6 +8486,417 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
   });
 
+  // GET: Lista consolidada de estudantes RETIDOS no ano com base nos Conselhos Finais
+  app.get('/api/bi/retidos-conselho-final', async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: 'Autenticação obrigatória para consultar a lista de retidos.' });
+      }
+
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+
+      const db = await getDatabase();
+      const cfg = await obterAnoLetivoConfigServer(db);
+      const anoQuery = req.query.anoLetivo ? parseInt(String(req.query.anoLetivo), 10) : NaN;
+      const anoAlvo = !Number.isNaN(anoQuery) && anoQuery >= 2024 && anoQuery <= 2100 ? anoQuery : cfg.anoLetivo;
+
+      const [todosConselhosFinal, todosAlunos] = await Promise.all([
+        db
+          .collection('conselhos_bimestre')
+          .find({ 'metadata.bimestreKey': 'FINAL' })
+          .toArray(),
+        getDocs<any>('alunos')
+      ]);
+
+      const anosSet = new Set<number>([cfg.anoLetivo]);
+      if (cfg.anoAnterior && Number.isFinite(cfg.anoAnterior)) {
+        anosSet.add(cfg.anoAnterior);
+      }
+      for (const cDoc of todosConselhosFinal) {
+        const anoDoc = Number(cDoc?.metadata?.anoLetivo);
+        if (Number.isFinite(anoDoc) && anoDoc >= 2024 && anoDoc <= 2100) {
+          anosSet.add(anoDoc);
+        }
+      }
+      for (const al of todosAlunos) {
+        if (al?.conselhos_finais_historico && typeof al.conselhos_finais_historico === 'object') {
+          Object.keys(al.conselhos_finais_historico).forEach((k) => {
+            const n = parseInt(k, 10);
+            if (!Number.isNaN(n) && n >= 2024 && n <= 2100) anosSet.add(n);
+          });
+        }
+        const anoCf = Number(al?.conselho_final?.anoLetivo);
+        if (Number.isFinite(anoCf) && anoCf >= 2024 && anoCf <= 2100) {
+          anosSet.add(anoCf);
+        }
+      }
+      const anosDisponiveis = Array.from(anosSet).sort((a, b) => b - a);
+
+      const conselhosDoAno = todosConselhosFinal.filter(
+        (cDoc: any) => Number(cDoc?.metadata?.anoLetivo) === anoAlvo
+      );
+
+      // Mapear deliberações e dados brutos do Mapão Final por RA, Turma+Nome e Nome
+      interface EntradaConselhoFinal {
+        entryKey: string;
+        nome: string;
+        ra: string;
+        turmaOrigem: string;
+        resultadoFinal: string;
+        turmaAnoSeguinte: string;
+        parecer: string;
+        statusEncaminhamento: string;
+        atualizadoPor: string;
+        atualizadoEm: string;
+        freqAnualStr: string;
+        freqAnualNum: number | null;
+        mediaGlobal: number | null;
+        disciplinasVermelhas: string[];
+      }
+
+      const entradasConselho: EntradaConselhoFinal[] = [];
+      const byRa = new Map<string, EntradaConselhoFinal>();
+      const byTurmaNome = new Map<string, EntradaConselhoFinal>();
+      const byNome = new Map<string, EntradaConselhoFinal>();
+
+      for (const cDoc of conselhosDoAno) {
+        const delibs = cDoc?.deliberacoes && typeof cDoc.deliberacoes === 'object' ? cDoc.deliberacoes : {};
+        const alunosRaw = Array.isArray(cDoc?.alunosRaw) ? cDoc.alunosRaw : [];
+        const turmaOrig = String(cDoc?.metadata?.turmaNormalizada || cDoc?.metadata?.turmaOriginal || '').trim();
+        const normTurma = normalizarTextoComparacao(turmaOrig);
+
+        const rawMap = new Map<string, any>();
+        alunosRaw.forEach((al: any) => {
+          if (al?.nome) {
+            rawMap.set(gerarChaveAlunoConselho(Number(al.numChamada) || 0, String(al.nome)), al);
+          }
+        });
+
+        for (const [chave, delib] of Object.entries<any>(delibs)) {
+          if (!delib || typeof delib !== 'object') continue;
+          const alRaw = rawMap.get(chave);
+          const nomeFallback = chave.replace(/^n\d+_/, '').replace(/_/g, ' ');
+          const nomeAlvo = String(alRaw?.nome || nomeFallback || '').trim();
+          if (!nomeAlvo) continue;
+
+          const normNome = normalizarTextoComparacao(nomeAlvo);
+          const raClean = String(alRaw?.ra || delib?.ra || '').replace(/\D/g, '');
+          const notasVermelhasArr: string[] = Array.isArray(alRaw?.notasVermelhas)
+            ? alRaw.notasVermelhas
+                .map((nv: any) => {
+                  const nm = String(nv?.nomeCurto || nv?.nome || '').trim();
+                  const nt =
+                    nv?.notaNum !== null && nv?.notaNum !== undefined && !Number.isNaN(Number(nv.notaNum))
+                      ? Number(nv.notaNum).toFixed(1)
+                      : String(nv?.mencao || '').trim();
+                  return nm ? (nt ? `${nm} (${nt})` : nm) : '';
+                })
+                .filter(Boolean)
+            : [];
+
+          const entry: EntradaConselhoFinal = {
+            entryKey: `${normTurma}|${chave}`,
+            nome: nomeAlvo,
+            ra: raClean,
+            turmaOrigem: turmaOrig,
+            resultadoFinal: String(delib.resultadoFinal || 'PENDENTE').trim().toUpperCase(),
+            turmaAnoSeguinte: String(delib.turmaAnoSeguinte || '').trim(),
+            parecer: String(delib.parecer || '').trim(),
+            statusEncaminhamento: String(delib.status || 'PENDENTE').trim().toUpperCase(),
+            atualizadoPor: String(delib.atualizadoPor || ''),
+            atualizadoEm: String(delib.atualizadoEm || ''),
+            freqAnualStr: String(alRaw?.freqAnualStr || '').trim(),
+            freqAnualNum:
+              alRaw?.freqAnualNum !== null && alRaw?.freqAnualNum !== undefined && !Number.isNaN(Number(alRaw.freqAnualNum))
+                ? Number(alRaw.freqAnualNum)
+                : null,
+            mediaGlobal:
+              alRaw?.mediaGlobalNotas !== null && alRaw?.mediaGlobalNotas !== undefined && !Number.isNaN(Number(alRaw.mediaGlobalNotas))
+                ? Number(alRaw.mediaGlobalNotas)
+                : null,
+            disciplinasVermelhas: notasVermelhasArr
+          };
+
+          entradasConselho.push(entry);
+          if (raClean) byRa.set(raClean, entry);
+          if (normTurma && normNome) byTurmaNome.set(`${normTurma}|${normNome}`, entry);
+          if (normNome) byNome.set(normNome, entry);
+        }
+      }
+
+      const isResultadoRetido = (resCode: string): boolean => {
+        const up = String(resCode || '').toUpperCase().trim();
+        if (!up || up === 'PENDENTE' || up.startsWith('APROV') || up.includes('TRANSFER')) return false;
+        return (
+          up === 'REPROVADO_NOTA' ||
+          up === 'REPROVADO_FALTA' ||
+          up === 'REPROVADO_AMBOS' ||
+          up.includes('REPROV') ||
+          up.includes('RETID')
+        );
+      };
+
+      const classificarTipoRetencao = (resCode: string): 'REPROVADO_NOTA' | 'REPROVADO_FALTA' | 'REPROVADO_AMBOS' => {
+        const up = String(resCode || '').toUpperCase().trim();
+        if (up === 'REPROVADO_AMBOS' || (up.includes('NOTA') && up.includes('FALT'))) return 'REPROVADO_AMBOS';
+        if (up === 'REPROVADO_FALTA' || up.includes('FALT') || up.includes('FREQ')) return 'REPROVADO_FALTA';
+        return 'REPROVADO_NOTA';
+      };
+
+      const motivoCurtoMap: Record<'REPROVADO_NOTA' | 'REPROVADO_FALTA' | 'REPROVADO_AMBOS', string> = {
+        REPROVADO_NOTA: 'Rendimento',
+        REPROVADO_FALTA: 'Faltas',
+        REPROVADO_AMBOS: 'Nota e Faltas'
+      };
+
+      const extrairFreqAlunoDoc = (al: any): string => {
+        const raw =
+          al?.presenca_anual ??
+          al?.presenca ??
+          al?.frequencia_atual?.valor ??
+          al?.frequencia_atual ??
+          al?.frequencia ??
+          '';
+        const str = String(raw || '').trim();
+        if (!str) return '';
+        return str.includes('%') ? str : `${str}%`;
+      };
+
+      const extrairDiscsVermelhasAlunoDoc = (al: any): string[] => {
+        const fn = al?.fechamento_notas;
+        if (!fn || typeof fn !== 'object') return [];
+        const periodoObj = fn.FINAL || fn['4B'] || fn['3B'] || null;
+        const discs = periodoObj?.disciplinas;
+        if (!discs || typeof discs !== 'object') return [];
+        const out: string[] = [];
+        Object.entries<any>(discs).forEach(([nomeDisc, info]) => {
+          const nota = info?.nota ?? info?.media ?? info?.valor;
+          const num = nota !== null && nota !== undefined && nota !== '' ? Number(String(nota).replace(',', '.')) : NaN;
+          if ((!Number.isNaN(num) && num < 5) || info?.abaixoBasico === true) {
+            out.push(!Number.isNaN(num) ? `${nomeDisc} (${num.toFixed(1)})` : `${nomeDisc} (I)`);
+          }
+        });
+        return out;
+      };
+
+      const matchedEntryKeys = new Set<string>();
+      const retidos: any[] = [];
+      let totalComDecisaoFinal = 0;
+      let totalAprovadosFinal = 0;
+      let totalTransferidosFinal = 0;
+      let totalPendentesFinal = 0;
+
+      for (const al of todosAlunos) {
+        const raStr = String(al?.ra || al?.id || '').trim();
+        const raClean = raStr.replace(/\D/g, '');
+        const normNome = normalizarTextoComparacao(al?.nome || '');
+        const normTurma = normalizarTextoComparacao(al?.turma || '');
+
+        const histAno =
+          al?.conselhos_finais_historico &&
+          typeof al.conselhos_finais_historico === 'object' &&
+          (al.conselhos_finais_historico[String(anoAlvo)] || al.conselhos_finais_historico[anoAlvo]);
+
+        const directCf =
+          al?.conselho_final && Number(al.conselho_final.anoLetivo) === anoAlvo ? al.conselho_final : null;
+
+        const fromDb =
+          (raClean ? byRa.get(raClean) : null) ||
+          (normTurma && normNome ? byTurmaNome.get(`${normTurma}|${normNome}`) : null) ||
+          (normNome ? byNome.get(normNome) : null);
+
+        if (fromDb) {
+          matchedEntryKeys.add(fromDb.entryKey);
+        }
+
+        const candidate: any =
+          [fromDb, histAno, directCf].find(
+            (c) => c && c.resultadoFinal && String(c.resultadoFinal).toUpperCase() !== 'PENDENTE'
+          ) ||
+          fromDb ||
+          histAno ||
+          directCf ||
+          null;
+
+        if (!candidate) continue;
+
+        const resFinal = String(candidate.resultadoFinal || 'PENDENTE').toUpperCase().trim();
+        if (resFinal === 'PENDENTE') {
+          totalPendentesFinal++;
+          continue;
+        }
+
+        totalComDecisaoFinal++;
+        if (resFinal === 'APROVADO' || resFinal === 'APROVADO_CONSELHO') {
+          totalAprovadosFinal++;
+          continue;
+        }
+        if (resFinal === 'TRANSFERIDO_BAIXA') {
+          totalTransferidosFinal++;
+          continue;
+        }
+
+        if (!isResultadoRetido(resFinal)) continue;
+
+        const tipoRetencao = classificarTipoRetencao(resFinal);
+        const turmaOrigem = String(
+          candidate.turmaOrigem || fromDb?.turmaOrigem || al?.turma || 'SEM TURMA'
+        ).trim();
+        const segInferido =
+          inferirSegmentoPorTurmaBackend(turmaOrigem) || String(al?.segmento || '').trim() || '—';
+        const tutorAtual = String(
+          al?.tutor || al?.[`tutor_${anoAlvo}`] || al?.tutor_2027 || al?.tutor_2026 || ''
+        ).trim();
+        const freqFinal =
+          fromDb?.freqAnualStr ||
+          (fromDb?.freqAnualNum !== null && fromDb?.freqAnualNum !== undefined
+            ? `${fromDb.freqAnualNum.toFixed(1)}%`
+            : '') ||
+          extrairFreqAlunoDoc(al);
+        const discsVerm =
+          fromDb?.disciplinasVermelhas && fromDb.disciplinasVermelhas.length > 0
+            ? fromDb.disciplinasVermelhas
+            : extrairDiscsVermelhasAlunoDoc(al);
+
+        retidos.push({
+          ra: raStr,
+          nome: String(al?.nome || fromDb?.nome || 'ESTUDANTE').trim().toUpperCase(),
+          turmaOrigem,
+          segmento: segInferido,
+          tutor: tutorAtual || 'Sem Tutor',
+          resultadoFinal: tipoRetencao,
+          resultadoFinalLabel:
+            (RESULTADO_FINAL_LABELS as Record<string, string>)[tipoRetencao] || tipoRetencao,
+          motivoCurto: motivoCurtoMap[tipoRetencao],
+          turmaAnoSeguinte: String(candidate.turmaAnoSeguinte || al?.turma_ano_seguinte || '').trim(),
+          parecer: String(candidate.parecer || '').trim(),
+          frequencia: freqFinal || '—',
+          mediaGlobal: fromDb?.mediaGlobal ?? null,
+          disciplinasVermelhas: discsVerm,
+          statusAtual: String(al?.status || 'ativo').trim(),
+          atualizadoPor: String(candidate.atualizadoPor || ''),
+          atualizadoEm: String(candidate.atualizadoEm || ''),
+          possuiDossie: Boolean(raStr)
+        });
+      }
+
+      // Incluir quaisquer retidos presentes nos documentos do Conselho Final que não estavam pareados em alunos
+      for (const entry of entradasConselho) {
+        if (matchedEntryKeys.has(entry.entryKey)) continue;
+        const resFinal = entry.resultadoFinal;
+        if (resFinal === 'PENDENTE') {
+          totalPendentesFinal++;
+          continue;
+        }
+        totalComDecisaoFinal++;
+        if (resFinal === 'APROVADO' || resFinal === 'APROVADO_CONSELHO') {
+          totalAprovadosFinal++;
+          continue;
+        }
+        if (resFinal === 'TRANSFERIDO_BAIXA') {
+          totalTransferidosFinal++;
+          continue;
+        }
+        if (!isResultadoRetido(resFinal)) continue;
+
+        const tipoRetencao = classificarTipoRetencao(resFinal);
+        retidos.push({
+          ra: entry.ra || '',
+          nome: entry.nome.toUpperCase(),
+          turmaOrigem: entry.turmaOrigem || 'SEM TURMA',
+          segmento: inferirSegmentoPorTurmaBackend(entry.turmaOrigem) || '—',
+          tutor: '—',
+          resultadoFinal: tipoRetencao,
+          resultadoFinalLabel:
+            (RESULTADO_FINAL_LABELS as Record<string, string>)[tipoRetencao] || tipoRetencao,
+          motivoCurto: motivoCurtoMap[tipoRetencao],
+          turmaAnoSeguinte: entry.turmaAnoSeguinte,
+          parecer: entry.parecer,
+          frequencia:
+            entry.freqAnualStr ||
+            (entry.freqAnualNum !== null ? `${entry.freqAnualNum.toFixed(1)}%` : '—'),
+          mediaGlobal: entry.mediaGlobal,
+          disciplinasVermelhas: entry.disciplinasVermelhas,
+          statusAtual: 'Conselho Final',
+          atualizadoPor: entry.atualizadoPor,
+          atualizadoEm: entry.atualizadoEm,
+          possuiDossie: Boolean(entry.ra)
+        });
+      }
+
+      // Ordenação pedagógica: 6º->9º EF, 1ª->3ª EM, depois nome A-Z
+      const pesoTurma = (t: string): [number, number, string] => {
+        const up = String(t || '').toUpperCase();
+        const m = up.match(/\b([1-9])\s*[ºª°O]?/);
+        const num = m ? parseInt(m[1], 10) : 99;
+        const isEf = num >= 6 && num <= 9;
+        const isEm = num >= 1 && num <= 3;
+        const grupo = isEf ? 1 : isEm ? 2 : 3;
+        return [grupo, num, up];
+      };
+
+      retidos.sort((a, b) => {
+        const pa = pesoTurma(a.turmaOrigem);
+        const pb = pesoTurma(b.turmaOrigem);
+        if (pa[0] !== pb[0]) return pa[0] - pb[0];
+        if (pa[1] !== pb[1]) return pa[1] - pb[1];
+        if (pa[2] !== pb[2]) return pa[2].localeCompare(pb[2], 'pt-BR');
+        return a.nome.localeCompare(b.nome, 'pt-BR');
+      });
+
+      let porNota = 0;
+      let porFalta = 0;
+      let porAmbos = 0;
+      const porTurmaMap = new Map<
+        string,
+        { turma: string; total: number; porNota: number; porFalta: number; porAmbos: number }
+      >();
+
+      for (const r of retidos) {
+        if (r.resultadoFinal === 'REPROVADO_NOTA') porNota++;
+        else if (r.resultadoFinal === 'REPROVADO_FALTA') porFalta++;
+        else porAmbos++;
+
+        const cur = porTurmaMap.get(r.turmaOrigem) || {
+          turma: r.turmaOrigem,
+          total: 0,
+          porNota: 0,
+          porFalta: 0,
+          porAmbos: 0
+        };
+        cur.total++;
+        if (r.resultadoFinal === 'REPROVADO_NOTA') cur.porNota++;
+        else if (r.resultadoFinal === 'REPROVADO_FALTA') cur.porFalta++;
+        else cur.porAmbos++;
+        porTurmaMap.set(r.turmaOrigem, cur);
+      }
+
+      res.json({
+        sucesso: true,
+        anoLetivo: anoAlvo,
+        anoLetivoVigente: cfg.anoLetivo,
+        anosDisponiveis,
+        totalTurmasConselhoFinal: conselhosDoAno.length,
+        totalComDecisaoFinal,
+        totalAprovadosFinal,
+        totalTransferidosFinal,
+        totalPendentesFinal,
+        resumo: {
+          totalRetidos: retidos.length,
+          porNota,
+          porFalta,
+          porAmbos,
+          porTurma: Array.from(porTurmaMap.values())
+        },
+        retidos
+      });
+    } catch (err: any) {
+      console.error('[API BI Retidos Conselho Final] Erro:', err);
+      res.status(500).json({ error: 'Erro ao gerar lista de retidos dos conselhos finais.', details: err.message });
+    }
+  });
+
   // GET: Prévia segura da Virada de Ano Letivo (somente DIRETOR)
   app.get('/api/admin/virada-ano-preview', async (req, res) => {
     try {

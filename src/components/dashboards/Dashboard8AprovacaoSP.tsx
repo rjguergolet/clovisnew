@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AlunoNormalizado } from '../../modules/inteligenciaDataEngine';
+import ListaRetidosConselhoFinalModal from './ListaRetidosConselhoFinalModal';
 
 interface Dashboard8AprovacaoSPProps {
   alunos: AlunoNormalizado[];
@@ -293,6 +294,7 @@ export default function Dashboard8AprovacaoSP({
   const [ordenacao, setOrdenacao] = useState<OrdenacaoRisco>('gravidade');
   const [expandidoRa, setExpandidoRa] = useState<string | null>(null);
   const [mostrarCriterios, setMostrarCriterios] = useState<boolean>(false);
+  const [modalRetidosAberto, setModalRetidosAberto] = useState<boolean>(false);
 
   const podeAcionarBuscaAtiva =
     userRoleNorm === 'DIRETOR' ||
@@ -497,6 +499,16 @@ export default function Dashboard8AprovacaoSP({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0 print:hidden">
+            <button
+              type="button"
+              onClick={() => setModalRetidosAberto(true)}
+              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
+              title="Gerar lista oficial de estudantes retidos no ano com base nos Conselhos Finais"
+            >
+              <i className="fa-solid fa-clipboard-list text-[11px]"></i>
+              <span>Lista de Retidos (Conselho Final)</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setMostrarCriterios((prev) => !prev)}
@@ -1029,6 +1041,12 @@ export default function Dashboard8AprovacaoSP({
           </div>
         )}
       </div>
+
+      <ListaRetidosConselhoFinalModal
+        isOpen={modalRetidosAberto}
+        onClose={() => setModalRetidosAberto(false)}
+        onAbrirDossie={(ra) => abrirDossie(ra, 'dossie')}
+      />
     </div>
   );
 }
