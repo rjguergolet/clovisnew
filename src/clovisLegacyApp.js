@@ -13809,6 +13809,11 @@ Yasmin Seline`;
             if (e1) e1.classList.remove("hidden");
             if (e2) e2.classList.add("hidden");
             if (inp) inp.value = "";
+            const chkJaSalveiInit = document.getElementById("chk-virada-ja-salvei-backup");
+            if (chkJaSalveiInit) {
+              const ultimoBkpTs = Number(sessionStorage.getItem("clovis_ultimo_backup_virada_ts") || 0);
+              chkJaSalveiInit.checked = ultimoBkpTs > 0 && Date.now() - ultimoBkpTs < 30 * 60 * 1000;
+            }
             if (previewBox) {
               previewBox.innerHTML = `<div class="flex items-center gap-2 text-slate-500"><i class="fa-solid fa-spinner animate-spin"></i><span>Calculando prévia do Conselho Final e registros a limpar...</span></div>`;
             }
@@ -13892,44 +13897,80 @@ Yasmin Seline`;
           }
 
           btnConfirmarViradaFinal.disabled = true;
-          btnConfirmarViradaFinal.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>1/2 Gerando Backup Completo...</span>`;
 
           try {
-            // PASSO 1 OBRIGATÓRIO: Gerar e baixar backup integral do banco exatamente como está ANTES de qualquer alteração
-            let backupOk = null;
-            try {
-              let backupFn = window.exportarBackupCompletoJSON;
-              if (typeof backupFn !== "function") {
-                const modBkp = await import("./modules/backupManager");
-                backupFn = modBkp.exportarBackupCompleto;
-              }
-              backupOk = await backupFn();
-            } catch (errBkp) {
-              console.error("[Virada de Ano] Falha ao gerar backup obrigatório:", errBkp);
-              window.showErrorToast?.("Falha ao gerar o backup obrigatório antes da Virada de Ano. Nenhuma alteração foi feita no banco.", errBkp);
-              return;
-            }
+            const chkJaSalvei = document.getElementById("chk-virada-ja-salvei-backup");
+            const pularDownloadBackup = Boolean(chkJaSalvei && chkJaSalvei.checked);
 
-            if (!backupOk) {
-              window.showToast?.("Backup obrigatório cancelado ou sem permissão. A Virada de Ano foi abortada para proteger os dados.", "error", 7000);
-              return;
+            // PASSO 1 OBRIGATÓRIO: Gerar e baixar backup integral do banco antes de alterar (ou pular se o diretor confirmou que acabou de salvar)
+            if (!pularDownloadBackup) {
+              btnConfirmarViradaFinal.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>1/2 Gerando Backup Completo...</span>`;
+              let backupOk = null;
+              try {
+                let backupFn = window.exportarBackupCompletoJSON;
+                if (typeof backupFn !== "function") {
+                  const modBkp = await import("./modules/backupManager");
+                  backupFn = modBkp.exportarBackupCompleto;
+                }
+                backupOk = await backupFn();
+              } catch (errBkp) {
+                console.error("[Virada de Ano] Falha ao gerar backup obrigatório:", errBkp);
+                window.showErrorToast?.("Falha ao gerar o backup obrigatório antes da Virada de Ano. Nenhuma alteração foi feita no banco.", errBkp);
+                return;
+              }
+
+              if (!backupOk) {
+                window.showToast?.("Backup obrigatório cancelado ou sem permissão. A Virada de Ano foi abortada para proteger os dados.", "error", 7000);
+                return;
+              }
+
+              // Marca automaticamente o checkbox caso precise tentar de novo sem baixar o backup duplicado
+              if (chkJaSalvei) chkJaSalvei.checked = true;
+
+              // Pausa breve após o download do backup integral para evitar pico de requisições (HTTP 429) no proxy
+              await new Promise((r) => setTimeout(r, 1500));
             }
 
             btnConfirmarViradaFinal.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>2/2 Consolidando Novo Ano Letivo...</span>`;
 
-            // PASSO 2: Executar consolidação atômica e corte anual no servidor
-            const response = await fetch("/api/admin/virada-ano-letivo", {
-              method: "POST",
-              headers: getAuthHeaders(),
-              body: JSON.stringify({
-                confirmacao: "VIRADA DE ANO",
-                backupConfirmado: true
-              })
-            });
+            // PASSO 2: Executar consolidação atômica e corte anual no servidor (com retentativa automática em HTTP 429/502/503/504)
+            let response = null;
+            let resJson = {};
+            const maxTentativasVirada = 5;
+            for (let tentativa = 1; tentativa <= maxTentativasVirada; tentativa++) {
+              response = await fetch("/api/admin/virada-ano-letivo", {
+                method: "POST",
+                headers: getAuthHeaders(),
+                body: JSON.stringify({
+                  confirmacao: "VIRADA DE ANO",
+                  backupConfirmado: true
+                })
+              });
 
-            const resJson = await response.json().catch(() => ({}));
-            if (!response.ok || !resJson?.sucesso) {
-              throw new Error(resJson?.error || `Erro HTTP ${response.status} ao consolidar Virada de Ano.`);
+              resJson = await response.json().catch(() => ({}));
+              if (response.ok && resJson?.sucesso) {
+                break;
+              }
+
+              const isTransitorio = [429, 502, 503, 504].includes(response.status);
+              if (isTransitorio && tentativa < maxTentativasVirada) {
+                const retryAfterSec = Number(response.headers.get("Retry-After") || 0);
+                const esperaMs = retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 15000) : tentativa * 3000;
+                btnConfirmarViradaFinal.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>Servidor ocupado (HTTP ${response.status}) • Tentativa ${tentativa + 1}/${maxTentativasVirada}...</span>`;
+                await new Promise((r) => setTimeout(r, esperaMs));
+                continue;
+              }
+
+              throw new Error(
+                resJson?.error ||
+                  (response.status === 429
+                    ? "Limite temporário de requisições do servidor atingido (HTTP 429). Seu backup já foi salvo — marque 'Já salvei o arquivo de backup agora' e aguarde 10 segundos para concluir a Virada."
+                    : `Erro HTTP ${response.status} ao consolidar Virada de Ano.`)
+              );
+            }
+
+            if (!response || !response.ok || !resJson?.sucesso) {
+              throw new Error(resJson?.error || `Erro HTTP ${response?.status || 500} ao consolidar Virada de Ano.`);
             }
 
             const anoNovo = Number(resJson.anoNovo) || (obterAnoLetivoVigente() + 1);

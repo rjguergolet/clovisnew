@@ -441,34 +441,46 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
   // 1. Preferência absoluta: varredura dinâmica direta no MongoDB Atlas (db.listCollections())
   let extracaoServidorOk = false;
   if (typeof fetch === 'function') {
-    try {
-      const resp = await fetch('/api/admin/backup-completo', {
-        method: 'GET',
-        headers: getAuthHeaders(),
-        cache: 'no-store'
-      });
-      if (resp.ok) {
-        const payload = await resp.json();
-        if (payload && payload.sucesso && payload.colecoes && typeof payload.colecoes === 'object') {
-          metadadosServidor = payload.metadados || {};
-          colecoesOmitidasPorPermissao = Array.isArray(metadadosServidor.colecoesOmitidasPorPermissao)
-            ? metadadosServidor.colecoesOmitidasPorPermissao
-            : [];
-          for (const [colName, docsRaw] of Object.entries(payload.colecoes)) {
-            if (!deveIncluirColecao(colName)) continue;
-            const docsNorm = Array.isArray(docsRaw) ? normalizarDadosParaJSON(docsRaw) : [];
-            colecoesData[colName] = docsNorm;
-            totalDocs += docsNorm.length;
+    for (let tentativa = 1; tentativa <= 3; tentativa++) {
+      try {
+        const resp = await fetch('/api/admin/backup-completo', {
+          method: 'GET',
+          headers: getAuthHeaders(),
+          cache: 'no-store'
+        });
+        if (resp.ok) {
+          const payload = await resp.json();
+          if (payload && payload.sucesso && payload.colecoes && typeof payload.colecoes === 'object') {
+            metadadosServidor = payload.metadados || {};
+            colecoesOmitidasPorPermissao = Array.isArray(metadadosServidor.colecoesOmitidasPorPermissao)
+              ? metadadosServidor.colecoesOmitidasPorPermissao
+              : [];
+            for (const [colName, docsRaw] of Object.entries(payload.colecoes)) {
+              if (!deveIncluirColecao(colName)) continue;
+              const docsNorm = Array.isArray(docsRaw) ? normalizarDadosParaJSON(docsRaw) : [];
+              colecoesData[colName] = docsNorm;
+              totalDocs += docsNorm.length;
+            }
+            extracaoServidorOk = true;
+            break;
           }
-          extracaoServidorOk = true;
         }
+        if ((resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504) && tentativa < 3) {
+          await new Promise((r) => setTimeout(r, tentativa * 2500));
+          continue;
+        }
+        break;
+      } catch (srvErr) {
+        if (tentativa < 3) {
+          await new Promise((r) => setTimeout(r, tentativa * 2000));
+          continue;
+        }
+        console.warn('[BackupManager] Fallback para extração por coleção:', srvErr?.message || srvErr);
       }
-    } catch (srvErr) {
-      console.warn('[BackupManager] Fallback para extração por coleção:', srvErr?.message || srvErr);
     }
   }
 
-  // 2. Fallback cliente se offline ou rota indisponível
+  // 2. Fallback cliente se offline ou rota indisponível (com espaçamento para evitar HTTP 429)
   if (!extracaoServidorOk) {
     origemExtracao = 'FALLBACK_CLIENTE';
     for (const colName of COLECOES_SISTEMA) {
@@ -481,6 +493,7 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
         console.warn(`[BackupManager] Aviso ao compilar coleção '${colName}':`, colErr);
         colecoesData[colName] = [];
       }
+      await new Promise((r) => setTimeout(r, 120));
     }
   }
 
@@ -642,6 +655,13 @@ export async function exportarBackupCompleto(opcoesParam = {}) {
         8000
       );
     }
+
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('clovis_ultimo_backup_virada_ts', String(Date.now()));
+        sessionStorage.setItem('clovis_ultimo_backup_virada_file', fileName);
+      }
+    } catch (_) {}
 
     return backupData;
   } catch (err) {

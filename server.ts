@@ -1816,7 +1816,11 @@ async function startServer() {
       const colecoesVazias: string[] = [];
       let totalDocumentos = 0;
 
+      const colecoesPermitidasParaLeitura: string[] = [];
       for (const colName of collectionNames) {
+        if (colName === 'audit_logs' || colName === 'logs_auditoria') {
+          continue;
+        }
         if (colName === 'conselhos_bimestre' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(realUser.realRole)) {
           colecoesOmitidasPorPermissao.push(colName);
           continue;
@@ -1836,27 +1840,39 @@ async function startServer() {
           colecoesOmitidasPorPermissao.push(colName);
           continue;
         }
+        colecoesPermitidasParaLeitura.push(colName);
+      }
 
-        const existsInDb = dbCollectionSet.has(colName);
-        const rawDocs = existsInDb ? await db.collection(colName).find({}, { batchSize: 5000 }).toArray() : [];
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < colecoesPermitidasParaLeitura.length; i += BATCH_SIZE) {
+        const slice = colecoesPermitidasParaLeitura.slice(i, i + BATCH_SIZE);
+        const batchResults = await Promise.all(
+          slice.map(async (colName) => {
+            const existsInDb = dbCollectionSet.has(colName);
+            const rawDocs = existsInDb ? await db.collection(colName).find({}, { batchSize: 5000 }).toArray() : [];
+            return { colName, rawDocs };
+          })
+        );
 
-        // Ignora coleções legadas/órfãs quando estão realmente vazias
-        if (ORPHAN_EMPTY_CACHE_COLLECTIONS.has(colName) && rawDocs.length === 0) {
-          continue;
+        for (const { colName, rawDocs } of batchResults) {
+          // Ignora coleções legadas/órfãs quando estão realmente vazias
+          if (ORPHAN_EMPTY_CACHE_COLLECTIONS.has(colName) && rawDocs.length === 0) {
+            continue;
+          }
+
+          let formattedDocs = rawDocs
+            .map((doc) => formatDocForLosslessBackup(doc, colName, isDiretor))
+            .filter(Boolean) as Record<string, any>[];
+
+          if (colName === 'professores_anotacoes' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realUser.realRole)) {
+            formattedDocs = formattedDocs.filter((d: any) => podeVerAnotacaoProfessorServer(realUser.realRole, d));
+          }
+
+          colecoes[colName] = formattedDocs;
+          resumoColecoes[colName] = formattedDocs.length;
+          if (formattedDocs.length === 0) colecoesVazias.push(colName);
+          totalDocumentos += formattedDocs.length;
         }
-
-        let formattedDocs = rawDocs
-          .map((doc) => formatDocForLosslessBackup(doc, colName, isDiretor))
-          .filter(Boolean) as Record<string, any>[];
-
-        if (colName === 'professores_anotacoes' && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realUser.realRole)) {
-          formattedDocs = formattedDocs.filter((d: any) => podeVerAnotacaoProfessorServer(realUser.realRole, d));
-        }
-
-        colecoes[colName] = formattedDocs;
-        resumoColecoes[colName] = formattedDocs.length;
-        if (formattedDocs.length === 0) colecoesVazias.push(colName);
-        totalDocumentos += formattedDocs.length;
       }
 
       const sha256Resumo = crypto
@@ -9343,6 +9359,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       };
       const cutoffFilter = {
         encerradoNaVirada: { $ne: true },
+        'mentoriaMetadata.ano': { $ne: String(anoNovo) },
         $or: [
           { anoLetivo: { $lte: anoAtual } },
           { anoLetivo: { $lte: String(anoAtual) } },
@@ -9366,16 +9383,18 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         'fechamento_notas'
       ];
 
-      let registrosOperacionaisEncerrados = 0;
-      for (const colNome of colecoesOperacionaisAno) {
-        try {
-          const targetCol = db.collection(resolveCollectionName(colNome));
-          const upRes = await targetCol.updateMany(cutoffFilter, cutoffSet);
-          registrosOperacionaisEncerrados += upRes.modifiedCount || 0;
-        } catch {
-          // ignora coleção vazia/inexistente
-        }
-      }
+      const opCounts = await Promise.all(
+        colecoesOperacionaisAno.map(async (colNome) => {
+          try {
+            const targetCol = db.collection(resolveCollectionName(colNome));
+            const upRes = await targetCol.updateMany(cutoffFilter, cutoffSet);
+            return upRes.modifiedCount || 0;
+          } catch {
+            return 0;
+          }
+        })
+      );
+      let registrosOperacionaisEncerrados = opCounts.reduce((acc, n) => acc + n, 0);
 
       // Encerrar recados restantes do mural de <= anoAtual e eventos/tarefas pontuais de <= anoAtual
       const upMural = await muralCol.updateMany(cutoffFilter, cutoffSet);
