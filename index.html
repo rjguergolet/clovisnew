@@ -855,7 +855,7 @@
                 aria-haspopup="true"
                 aria-expanded="false"
                 class="sidebar-group-btn group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-sm font-semibold text-blue-100 hover:bg-blue-900/80 hover:text-white border border-transparent transition-all cursor-pointer"
-                title="Passe o mouse ou clique para abrir Professores, Secretaria, Auditoria e Configurações"
+                title="Passe o mouse ou clique para abrir Professores, Secretaria e Configurações"
               >
                 <div class="nav-icon-tile bg-purple-400/20 border-purple-400/30 text-purple-300 group-hover:scale-110 transition-transform">
                   <i class="fa-solid fa-landmark text-xs"></i>
@@ -1028,7 +1028,7 @@
               <div class="nav-icon-tile bg-slate-400/20 border-slate-400/30 text-slate-200 group-hover:scale-110 transition-transform">
                 <i class="fa-solid fa-list-check text-xs"></i>
               </div>
-              <span class="truncate">7. Governança &amp; Auditoria</span>
+              <span class="truncate">7. Governança da Gestão</span>
             </button>
 
             <button 
@@ -1220,17 +1220,6 @@
             </button>
 
             <button 
-              onclick="switchTab('auditoria')" 
-              id="nav-auditoria" 
-              class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer hidden"
-            >
-              <div class="nav-icon-tile bg-cyan-400/20 border-cyan-400/30 text-cyan-300 group-hover:scale-110 transition-transform">
-                <i class="fa-solid fa-shield-halved text-xs"></i>
-              </div>
-              <span class="truncate">Auditoria</span>
-            </button>
-
-            <button 
               onclick="switchTab('admin')" 
               id="nav-admin" 
               class="tab-btn group w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold text-blue-200 hover:bg-blue-900/80 hover:text-white transition-all cursor-pointer"
@@ -1306,7 +1295,7 @@
             'dash-convivencia': '4. Clima & Conviva SP',
             'dash-pei': '5. Gestão PEI',
             'dash-docente': '6. Operacional Docente',
-            'dash-governanca': '7. Governança & Auditoria',
+            'dash-governanca': '7. Governança da Gestão',
             'dash-aprovacao': '8. Critérios de Aprovação',
             alunos: 'Alunos & Busca Ativa',
             registros: 'Registros & Ocorrências',
@@ -1320,7 +1309,6 @@
             documentos: 'Documentos (Guia & PEI)',
             professores: 'Professores',
             secretaria: 'Secretaria Escolar',
-            auditoria: 'Auditoria',
             admin: 'Configurações & Banco',
             'conselho-especial': 'Conselho de Bimestre',
             'gerador-horario-direcao': 'Gerador de Horários'
@@ -3387,10 +3375,6 @@
                     <span>Fechamento de Notas Bimestrais &amp; Conselhos de Classe</span>
                   </label>
                   <label class="flex items-center gap-2 text-xs font-bold text-slate-700 bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs cursor-pointer hover:bg-slate-50">
-                    <input type="checkbox" id="cfg-backup-logs" checked class="w-4 h-4 rounded text-blue-900 accent-blue-900 focus:ring-cyan-400">
-                    <span>Trilha de Auditoria &amp; Logs de Ações</span>
-                  </label>
-                  <label class="flex items-center gap-2 text-xs font-bold text-slate-700 bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs cursor-pointer hover:bg-slate-50">
                     <input type="checkbox" id="cfg-backup-formatado" checked class="w-4 h-4 rounded text-blue-900 accent-blue-900 focus:ring-cyan-400">
                     <span>Formatação JSON Indentada (desmarque para arquivo ~30% menor)</span>
                   </label>
@@ -4372,14 +4356,6 @@
                 <i class="fa-solid fa-building-columns"></i>
               </div>
               <span class="text-[11px] font-bold text-slate-700 truncate w-full">Secretaria</span>
-            </button>
-
-            <!-- Auditoria -->
-            <button type="button" onclick="window.switchTab('auditoria'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-auditoria">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-900 to-indigo-950 text-white flex items-center justify-center text-lg shadow-sm">
-                <i class="fa-solid fa-shield-halved"></i>
-              </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Auditoria</span>
             </button>
 
             <!-- Busca Ativa unificada no módulo Alunos & Dossiê -->
@@ -8111,56 +8087,6 @@
               Fechar
             </button>
           </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- MODAL DE AUDITORIA E LOGS DO SISTEMA -->
-    <div id="modal-auditoria-logs" class="hidden fixed inset-0 z-[9999] bg-slate-900/70  flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-      <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
-        <!-- Cabeçalho -->
-        <div class="bg-blue-950 p-5 text-white flex items-center justify-between border-b border-blue-800 shrink-0">
-          <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-cyan-100 text-cyan-300 flex items-center justify-center text-xl font-black border border-cyan-400">
-              <i class="fa-solid fa-shield-halved"></i>
-            </div>
-            <div>
-              <h3 class="font-extrabold text-base uppercase tracking-tight">Relatório de Auditoria & Alterações do Sistema</h3>
-              <p class="text-xs text-cyan-200 font-medium">Exibindo movimentações da equipe em tempo real (Coleção audit_logs)</p>
-            </div>
-          </div>
-          <button type="button" onclick="window.fecharRelatorioAuditoria()" class="text-slate-300 hover:text-white p-1.5 cursor-pointer">
-            <i class="fa-solid fa-xmark text-xl"></i>
-          </button>
-        </div>
-
-        <!-- Tabela de Logs -->
-        <div class="p-4 overflow-y-auto flex-1 custom-scrollbar">
-          <div class="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-            <table class="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr class="bg-blue-950 text-white uppercase text-[11px] font-black tracking-wider">
-                  <th class="p-3">Data / Hora</th>
-                  <th class="p-3">Módulo</th>
-                  <th class="p-3 text-center">Tipo</th>
-                  <th class="p-3">Descrição da Alteração</th>
-                  <th class="p-3">Usuário Responsável</th>
-                </tr>
-              </thead>
-              <tbody id="tabela-audit-logs-body" class="divide-y divide-slate-100 font-medium">
-                <tr>
-                  <td colspan="5" class="p-4 text-center font-bold text-slate-500">Carregando histórico em tempo real...</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Rodapé -->
-        <div class="p-4 bg-slate-100 border-t border-slate-200 flex justify-end shrink-0">
-          <button type="button" onclick="window.fecharRelatorioAuditoria()" class="px-6 py-2 bg-blue-950 hover:bg-blue-900 text-white text-xs font-black rounded-xl transition cursor-pointer">
-            Ciente / Fechar
-          </button>
         </div>
       </div>
     </div>

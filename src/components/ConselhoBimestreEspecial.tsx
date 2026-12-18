@@ -219,7 +219,7 @@ export default function ConselhoBimestreEspecial() {
     baseAlunosLoadingRef.current = true;
 
     try {
-      const snap = await getDocs(collection(db, 'alunos'), { bypassCache: forceRefresh });
+      const snap = await getDocs(collection(db, 'alunos'), { bypassCache: forceRefresh, include: 'notas' });
       const lista: any[] = [];
       snap.forEach(d => {
         const item = { id: d.id, ...d.data() };

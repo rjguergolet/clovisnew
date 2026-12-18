@@ -440,9 +440,13 @@ function buildQuerySnapshot<T = any>(colName: string, items: any[]): MongoQueryS
 
 export async function getDocs<T = any>(
   target: MongoCollectionRef | MongoQuery,
-  options?: { bypassCache?: boolean }
+  options?: { bypassCache?: boolean; include?: 'lite' | 'notas' | 'full' }
 ): Promise<MongoQuerySnapshot<T>> {
   const colName = target.type === 'collection' ? target.collection : target.collectionRef.collection;
+  const canonicalCol = resolveClientCollectionName(colName);
+  if (canonicalCol === 'audit_logs' || canonicalCol === 'logs_auditoria') {
+    return buildQuerySnapshot<T>(colName, []);
+  }
   const constraints = target.type === 'query' ? target.constraints : [];
 
   const params = new URLSearchParams();
@@ -474,10 +478,13 @@ export async function getDocs<T = any>(
       params.set('_limit', String(limitConstraint.value));
     }
   }
+  if (options?.include) {
+    params.set('_include', options.include);
+  }
 
   const queryStr = params.toString();
   const url = `/api/db/${encodeURIComponent(colName)}${queryStr ? `?${queryStr}` : ''}`;
-  const cacheKey = `${resolveClientCollectionName(colName)}::${url}`;
+  const cacheKey = `${canonicalCol}::${url}`;
 
   const bypass = Boolean(options?.bypassCache);
   if (!bypass) {

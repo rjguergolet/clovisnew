@@ -28,8 +28,6 @@ export const COLECOES_SISTEMA = [
   'configuracoes',
   'configuracoes_locais',
   'modelos',
-  'audit_logs',
-  'logs_auditoria',
   'professores_anotacoes',
   'turmas',
   'grades',
@@ -252,7 +250,10 @@ export async function obterDocumentosColecao(colName) {
 
   // 1. Tentar ler diretamente do servidor sem cache curto
   try {
-    const querySnap = await getDocs(collection(db, colName), { bypassCache: true });
+    const querySnap = await getDocs(
+      collection(db, colName),
+      colName === 'alunos' ? { bypassCache: true, include: 'full' } : { bypassCache: true }
+    );
     querySnap.forEach(docSnap => {
       const docData = normalizarDadosParaJSON(docSnap.data()) || {};
       const docId = docSnap.id;
@@ -347,14 +348,6 @@ export async function obterDocumentosColecao(colName) {
         if (raw) mesclarItens(JSON.parse(raw));
       } catch (e) {}
     }
-    // Audit Logs
-    if (colName === 'audit_logs') {
-      if (Array.isArray(window.allAuditLogsCache)) mesclarItens(window.allAuditLogsCache);
-      try {
-        const raw = localStorage.getItem('audit_logs_cache');
-        if (raw) mesclarItens(JSON.parse(raw));
-      } catch (e) {}
-    }
     // Horários & Grade
     if (colName === 'horarios') {
       if (Array.isArray(window.gradeCache)) mesclarItens(window.gradeCache);
@@ -439,7 +432,7 @@ export async function extrairTodosDadosSistema(opcoes = {}) {
     colName === 'fechamento_notas' || colName === 'conselhos_bimestre';
 
   const deveIncluirColecao = (colName) => {
-    if (isAuditCollection(colName)) return opts.incluirAuditLogs !== false;
+    if (isAuditCollection(colName)) return false;
     if (isConfigCollection(colName)) return opts.incluirConfigEscola !== false;
     if (isNotasCollection(colName)) return opts.incluirNotas !== false && opts.incluirColecoes !== false;
     return opts.incluirColecoes !== false;

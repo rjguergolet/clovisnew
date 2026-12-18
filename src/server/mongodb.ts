@@ -59,12 +59,16 @@ async function ensurePerformanceIndexes(db: Db): Promise<void> {
   indexesEnsured = true;
   try {
     const oc = db.collection('ocorrencias');
+    const alunosCol = db.collection('alunos');
     await Promise.allSettled([
       oc.createIndex({ criadoEm: -1 }, { background: true }),
       oc.createIndex({ data: -1 }, { background: true }),
       oc.createIndex({ notificarDirecao: 1, notificacaoAtendida: 1 }, { background: true }),
       oc.createIndex({ notificarGestao: 1, notificacaoAtendida: 1 }, { background: true }),
-      oc.createIndex({ notificar_direcao: 1, notificacaoAtendida: 1 }, { background: true })
+      oc.createIndex({ notificar_direcao: 1, notificacaoAtendida: 1 }, { background: true }),
+      alunosCol.createIndex({ ra: 1 }, { background: true }),
+      alunosCol.createIndex({ id: 1 }, { background: true }),
+      alunosCol.createIndex({ turma: 1 }, { background: true })
     ]);
   } catch (_) {}
 }
@@ -260,22 +264,87 @@ interface CacheEntry {
   timestamp: number;
 }
 
+const DISABLED_AUDIT_COLLECTIONS = new Set(['audit_logs', 'logs_auditoria']);
+const ALUNOS_NOTAS_CACHE_KEY = 'alunos__notas';
+
+// Projeção enxuta de alunos (~2.1 MB em vez de 22.6 MB — exclui ocorrências embutidas, fechamento_notas e fotos)
+const ALUNOS_LITE_PROJECTION: Record<string, 0> = {
+  ocorrencias: 0,
+  fechamento_notas: 0,
+  fechamentos: 0,
+  notas: 0,
+  foto: 0,
+  historico_ocorrencias: 0,
+  registros: 0
+};
+
+// Projeção intermediária de alunos com notas (~11.3 MB — inclui fechamento_notas para BI/Conselho, exclui ocorrências duplicadas e fotos)
+const ALUNOS_NOTAS_PROJECTION: Record<string, 0> = {
+  ocorrencias: 0,
+  foto: 0,
+  historico_ocorrencias: 0,
+  registros: 0
+};
+
+const ALUNOS_LITE_OMIT_KEYS = new Set(Object.keys(ALUNOS_LITE_PROJECTION));
+const ALUNOS_NOTAS_OMIT_KEYS = new Set(Object.keys(ALUNOS_NOTAS_PROJECTION));
+
 const collectionCache = new Map<string, CacheEntry>();
 const pendingFetches = new Map<string, Promise<any[]>>();
+const singleAlunoFullCache = new Map<string, { doc: Record<string, any>; timestamp: number }>();
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutos de TTL (com write-through imediato em toda escrita)
+const SINGLE_ALUNO_TTL_MS = 5 * 60 * 1000;
+
+function stripProjectedFields(doc: Record<string, any>, omitKeys: Set<string>, markLite: boolean): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(doc || {})) {
+    if (omitKeys.has(k)) continue;
+    out[k] = v;
+  }
+  if (markLite) {
+    out._isLite = true;
+  }
+  return out;
+}
+
+function stripDataForProjectedCache(data: Record<string, any>, omitKeys: Set<string>): Record<string, any> {
+  const filtered: Record<string, any> = {};
+  for (const [k, v] of Object.entries(data || {})) {
+    const rootKey = k.includes('.') ? k.split('.')[0] : k;
+    if (omitKeys.has(rootKey)) continue;
+    filtered[k] = v;
+  }
+  return filtered;
+}
 
 /**
- * Busca coleções volumosas (alunos) via _id projection + chunks paralelos
+ * Busca coleções volumosas (alunos / ocorrencias) via _id projection + chunks paralelos
  * para eliminar o gargalo de latência serial de cursor sobre WAN no MongoDB Atlas
  */
-async function fetchLargeCollectionChunked(realName: string, chunkSize: number, maxConcurrency = 6): Promise<any[]> {
+async function fetchLargeCollectionChunked(
+  realName: string,
+  chunkSize: number,
+  maxConcurrency = 6,
+  projection?: Record<string, 0 | 1>,
+  markLite = false
+): Promise<any[]> {
   const db = await getDatabase();
   const idDocs = await db.collection(realName).find({}, { projection: { _id: 1 }, batchSize: 5000 }).toArray();
   if (!idDocs || idDocs.length === 0) return [];
 
+  const findOpts: Record<string, any> = { batchSize: chunkSize };
+  if (projection) findOpts.projection = projection;
+
+  const formatItem = (doc: any) => {
+    const formatted = formatMongoDoc(doc);
+    if (!formatted) return null;
+    if (markLite) (formatted as any)._isLite = true;
+    return formatted;
+  };
+
   if (idDocs.length <= chunkSize) {
-    const rawDocs = await db.collection(realName).find({}, { batchSize: 5000 }).toArray();
-    return rawDocs.map(doc => formatMongoDoc(doc)!).filter(Boolean);
+    const rawDocs = await db.collection(realName).find({}, findOpts).toArray();
+    return rawDocs.map(formatItem).filter(Boolean);
   }
 
   const chunks: any[][] = [];
@@ -290,36 +359,65 @@ async function fetchLargeCollectionChunked(realName: string, chunkSize: number, 
     while (cursor < chunks.length) {
       const idx = cursor++;
       const cIds = chunks[idx];
-      results[idx] = await db.collection(realName).find({ _id: { $in: cIds } }, { batchSize: chunkSize }).toArray();
+      results[idx] = await db.collection(realName).find({ _id: { $in: cIds } }, findOpts).toArray();
     }
   });
 
   await Promise.all(workers);
-  return results.flat().map(doc => formatMongoDoc(doc)!).filter(Boolean);
+  return results.flat().map(formatItem).filter(Boolean);
 }
 
 /**
  * Verifica se uma coleção já está aquecida em RAM
  */
 export function isCollectionCached(collectionName: string): boolean {
-  const realName = resolveCollectionName(collectionName);
+  const realName = collectionName === ALUNOS_NOTAS_CACHE_KEY ? ALUNOS_NOTAS_CACHE_KEY : resolveCollectionName(collectionName);
   const entry = collectionCache.get(realName);
   return Boolean(entry && Array.isArray(entry.docs) && entry.docs.length > 0);
 }
 
 /**
- * Carrega uma coleção do banco com estratégia otimizada de batchSize/chunks
+ * Carrega uma coleção do banco com estratégia otimizada de batchSize/chunks e projeção
  */
-async function fetchCollectionFromDb(realName: string): Promise<any[]> {
-  if (realName === 'alunos') {
-    return fetchLargeCollectionChunked('alunos', 150, 5);
+async function fetchCollectionFromDb(cacheKey: string): Promise<any[]> {
+  if (DISABLED_AUDIT_COLLECTIONS.has(cacheKey)) {
+    return [];
   }
-  if (realName === 'ocorrencias') {
+  if (cacheKey === 'alunos') {
+    return fetchLargeCollectionChunked('alunos', 100, 7, ALUNOS_LITE_PROJECTION, true);
+  }
+  if (cacheKey === ALUNOS_NOTAS_CACHE_KEY) {
+    return fetchLargeCollectionChunked('alunos', 120, 6, ALUNOS_NOTAS_PROJECTION, true);
+  }
+  if (cacheKey === 'ocorrencias') {
     return fetchLargeCollectionChunked('ocorrencias', 500, 6);
   }
   const db = await getDatabase();
-  const rawDocs = await db.collection(realName).find({}, { batchSize: 5000 }).toArray();
+  const rawDocs = await db.collection(cacheKey).find({}, { batchSize: 5000 }).toArray();
   return rawDocs.map(doc => formatMongoDoc(doc)!).filter(Boolean);
+}
+
+function triggerBackgroundRefresh(cacheKey: string): Promise<any[]> {
+  if (pendingFetches.has(cacheKey)) {
+    return pendingFetches.get(cacheKey)!;
+  }
+  const fetchPromise = (async () => {
+    try {
+      const freshDocs = await fetchCollectionFromDb(cacheKey);
+      collectionCache.set(cacheKey, { docs: freshDocs, timestamp: Date.now() });
+      return freshDocs;
+    } catch (err: any) {
+      console.error(`[MongoDB Cache] Erro ao carregar ${cacheKey}:`, err?.message || err);
+      if (collectionCache.has(cacheKey)) {
+        return collectionCache.get(cacheKey)!.docs;
+      }
+      throw err;
+    } finally {
+      pendingFetches.delete(cacheKey);
+    }
+  })();
+  pendingFetches.set(cacheKey, fetchPromise);
+  return fetchPromise;
 }
 
 /**
@@ -361,10 +459,18 @@ function getNestedCacheValue(source: Record<string, any>, dottedKey: string): an
 }
 
 /**
- * Atualiza o item de cache local após operações de escrita (Write-Through)
+ * Aplica atualização write-through em um cacheKey específico
  */
-function updateCacheItem(realName: string, id: string, data: Record<string, any>, isMerge: boolean) {
-  const entry = collectionCache.get(realName);
+function applyWriteThroughToCacheKey(
+  cacheKey: string,
+  realName: string,
+  id: string,
+  data: Record<string, any>,
+  isMerge: boolean,
+  omitKeys?: Set<string>,
+  markLite = false
+) {
+  const entry = collectionCache.get(cacheKey);
   if (!entry || !Array.isArray(entry.docs)) return;
 
   const cleanId = String(id).trim();
@@ -377,8 +483,9 @@ function updateCacheItem(realName: string, id: string, data: Record<string, any>
 
   const existingDoc = idx >= 0 ? entry.docs[idx] : {};
   const nextDoc: Record<string, any> = isMerge ? { ...existingDoc } : {};
+  const filteredData = omitKeys ? stripDataForProjectedCache(data, omitKeys) : (data || {});
 
-  for (const [k, v] of Object.entries(data || {})) {
+  for (const [k, v] of Object.entries(filteredData)) {
     if (k === '_id') continue;
     if (v && typeof v === 'object' && v.__arrayUnion === true && Array.isArray(v.elements)) {
       const prevVal = getNestedCacheValue(existingDoc, k);
@@ -407,6 +514,9 @@ function updateCacheItem(realName: string, id: string, data: Record<string, any>
   if (realName === 'alunos' && !nextDoc.ra) {
     nextDoc.ra = cleanId;
   }
+  if (markLite) {
+    nextDoc._isLite = true;
+  }
   nextDoc.atualizadoEm = nextDoc.atualizadoEm || new Date().toISOString();
 
   if (idx >= 0) {
@@ -418,18 +528,40 @@ function updateCacheItem(realName: string, id: string, data: Record<string, any>
 }
 
 /**
+ * Atualiza o item de cache local após operações de escrita (Write-Through)
+ */
+function updateCacheItem(realName: string, id: string, data: Record<string, any>, isMerge: boolean) {
+  const cleanId = String(id).trim();
+  if (realName === 'alunos') {
+    applyWriteThroughToCacheKey('alunos', 'alunos', cleanId, data, isMerge, ALUNOS_LITE_OMIT_KEYS, true);
+    applyWriteThroughToCacheKey(ALUNOS_NOTAS_CACHE_KEY, 'alunos', cleanId, data, isMerge, ALUNOS_NOTAS_OMIT_KEYS, true);
+    // Invalida/atualiza cache de dossiê individual para garantir consistência imediata
+    singleAlunoFullCache.delete(cleanId);
+    if (data?.ra) singleAlunoFullCache.delete(String(data.ra).trim());
+    return;
+  }
+  applyWriteThroughToCacheKey(realName, realName, cleanId, data, isMerge);
+}
+
+/**
  * Remove o item do cache local após deleteDoc
  */
 function removeCacheItem(realName: string, id: string) {
-  const entry = collectionCache.get(realName);
-  if (!entry || !Array.isArray(entry.docs)) return;
   const cleanId = String(id).trim();
-  entry.docs = entry.docs.filter((d: any) => 
-    String(d.id || '') !== cleanId && 
-    String(d.ra || '') !== cleanId &&
-    String(d.docId || '') !== cleanId &&
-    String(d.chaveTurmaBimestre || '') !== cleanId
-  );
+  const keysToClean = realName === 'alunos' ? ['alunos', ALUNOS_NOTAS_CACHE_KEY] : [realName];
+  if (realName === 'alunos') {
+    singleAlunoFullCache.delete(cleanId);
+  }
+  for (const cacheKey of keysToClean) {
+    const entry = collectionCache.get(cacheKey);
+    if (!entry || !Array.isArray(entry.docs)) continue;
+    entry.docs = entry.docs.filter((d: any) =>
+      String(d.id || '') !== cleanId &&
+      String(d.ra || '') !== cleanId &&
+      String(d.docId || '') !== cleanId &&
+      String(d.chaveTurmaBimestre || '') !== cleanId
+    );
+  }
 }
 
 /**
@@ -454,12 +586,29 @@ export function removeCollectionCacheItem(collectionName: string, id: string) {
 }
 
 /**
- * Invalida o cache de uma coleção
+ * Invalida o cache de uma coleção sem causar "apagão" (Stale-While-Revalidate):
+ * mantém os dados em RAM servindo imediatamente enquanto renova em segundo plano.
  */
-export function invalidateCollectionCache(collectionName: string) {
+export function invalidateCollectionCache(collectionName: string, hard = false) {
   const realName = resolveCollectionName(collectionName);
-  collectionCache.delete(realName);
-  pendingFetches.delete(realName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return;
+
+  const keysToRefresh = realName === 'alunos' ? ['alunos', ALUNOS_NOTAS_CACHE_KEY] : [realName];
+  if (realName === 'alunos') {
+    singleAlunoFullCache.clear();
+  }
+
+  for (const cacheKey of keysToRefresh) {
+    const existing = collectionCache.get(cacheKey);
+    if (hard || !existing) {
+      collectionCache.delete(cacheKey);
+      pendingFetches.delete(cacheKey);
+    } else {
+      // Marca como expirado e dispara renovação silenciosa em segundo plano (0ms de bloqueio para o usuário)
+      existing.timestamp = 0;
+      triggerBackgroundRefresh(cacheKey).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -490,14 +639,27 @@ export async function prewarmCache(): Promise<void> {
     })
   );
 
-  // Em seguida, aquece coleções volumosas (alunos e ocorrencias) de forma escalonada para não saturar IOPS no Atlas
-  for (const col of ['alunos', 'ocorrencias']) {
-    try {
-      const docs = await getDocs(col);
-      console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
-    } catch (err: any) {
-      console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
-    }
+  // 1º: alunos enxuto (~2.1 MB, ~8s) para desbloquear todas as telas imediatamente
+  try {
+    const docs = await getDocs('alunos');
+    console.log(`[MongoDB Prewarm] 'alunos (lite)': ${docs.length} registros em RAM.`);
+  } catch (err: any) {
+    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'alunos (lite)':`, err?.message || err);
+  }
+
+  // 2º: ocorrencias e alunos com notas (BI/Conselho) de forma escalonada em segundo plano sem saturar o Atlas M0
+  try {
+    const docsOc = await getDocs('ocorrencias');
+    console.log(`[MongoDB Prewarm] 'ocorrencias': ${docsOc.length} registros em RAM.`);
+  } catch (err: any) {
+    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'ocorrencias':`, err?.message || err);
+  }
+
+  try {
+    const docsNotas = await getDocs('alunos', {}, { include: 'notas' });
+    console.log(`[MongoDB Prewarm] 'alunos (notas)': ${docsNotas.length} registros em RAM.`);
+  } catch (err: any) {
+    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'alunos (notas)':`, err?.message || err);
   }
 }
 
@@ -507,43 +669,40 @@ export async function prewarmCache(): Promise<void> {
 export async function getDocs<T = Record<string, any>>(
   collectionName: string, 
   filter: Record<string, any> = {},
-  options: { sort?: Record<string, any>; limit?: number } = {}
+  options: { sort?: Record<string, any>; limit?: number; include?: 'lite' | 'notas' | 'full' } = {}
 ): Promise<T[]> {
   const realName = resolveCollectionName(collectionName);
-  const now = Date.now();
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) {
+    return [];
+  }
 
+  // Consulta integral de alunos (uso exclusivo para backup completo)
+  if (realName === 'alunos' && options.include === 'full') {
+    const fullDocs = await fetchLargeCollectionChunked('alunos', 150, 5);
+    return fullDocs as T[];
+  }
+
+  const cacheKey =
+    realName === 'alunos' && options.include === 'notas'
+      ? ALUNOS_NOTAS_CACHE_KEY
+      : realName;
+
+  const now = Date.now();
   const filterKeys = Object.keys(filter).filter(k => filter[k] !== undefined && filter[k] !== null && filter[k] !== '');
   const hasFilter = filterKeys.length > 0;
 
-  let cachedEntry = collectionCache.get(realName);
+  let cachedEntry = collectionCache.get(cacheKey);
 
   // Se o cache não existe ou expirou
   if (!cachedEntry || (now - cachedEntry.timestamp > CACHE_TTL_MS)) {
-    if (!pendingFetches.has(realName)) {
-      const fetchPromise = (async () => {
-        try {
-          const freshDocs = await fetchCollectionFromDb(realName);
-          collectionCache.set(realName, { docs: freshDocs, timestamp: Date.now() });
-          return freshDocs;
-        } catch (err: any) {
-          console.error(`[MongoDB Cache] Erro ao carregar ${realName}:`, err.message);
-          if (collectionCache.has(realName)) {
-            return collectionCache.get(realName)!.docs;
-          }
-          throw err;
-        } finally {
-          pendingFetches.delete(realName);
-        }
-      })();
-      pendingFetches.set(realName, fetchPromise);
-    }
+    const fetchPromise = triggerBackgroundRefresh(cacheKey);
 
     if (cachedEntry) {
       // Stale-while-revalidate: usa os dados atuais em RAM sem bloquear a requisição
     } else {
       // Espera a carga inicial
-      await pendingFetches.get(realName);
-      cachedEntry = collectionCache.get(realName);
+      await fetchPromise;
+      cachedEntry = collectionCache.get(cacheKey);
     }
   }
 
@@ -734,13 +893,34 @@ export async function countDocs(
 
 /**
  * Busca um único documento pelo seu identificador (id, ra ou _id)
+ * Para 'alunos', garante sempre documento completo (foto, ocorrências, fechamento_notas)
  */
 export async function getDoc<T = Record<string, any>>(
   collectionName: string, 
   id: string
 ): Promise<T | null> {
   const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return null;
   const cleanId = String(id).trim();
+
+  if (realName === 'alunos') {
+    const cachedSingle = singleAlunoFullCache.get(cleanId);
+    if (cachedSingle && (Date.now() - cachedSingle.timestamp) < SINGLE_ALUNO_TTL_MS) {
+      return cachedSingle.doc as T;
+    }
+    const db = await getDatabase();
+    const doc = await db.collection('alunos').findOne(buildDocumentQuery(cleanId));
+    const formatted = formatMongoDoc<T>(doc);
+    if (formatted) {
+      const rec = formatted as Record<string, any>;
+      rec._isLite = false;
+      singleAlunoFullCache.set(cleanId, { doc: rec, timestamp: Date.now() });
+      if (rec.ra && String(rec.ra) !== cleanId) {
+        singleAlunoFullCache.set(String(rec.ra), { doc: rec, timestamp: Date.now() });
+      }
+    }
+    return formatted;
+  }
 
   // Consulta imediata em memória se a coleção estiver em cache
   const cachedEntry = collectionCache.get(realName);
@@ -773,6 +953,7 @@ export async function getDocFresh<T = Record<string, any>>(
   id: string
 ): Promise<T | null> {
   const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return null;
   const cleanId = String(id).trim();
   const db = await getDatabase();
   const col = db.collection(realName);
@@ -782,6 +963,14 @@ export async function getDocFresh<T = Record<string, any>>(
 
   if (formatted) {
     updateCacheItem(realName, cleanId, formatted as Record<string, any>, false);
+    if (realName === 'alunos') {
+      const rec = formatted as Record<string, any>;
+      rec._isLite = false;
+      singleAlunoFullCache.set(cleanId, { doc: rec, timestamp: Date.now() });
+      if (rec.ra && String(rec.ra) !== cleanId) {
+        singleAlunoFullCache.set(String(rec.ra), { doc: rec, timestamp: Date.now() });
+      }
+    }
   } else {
     removeCacheItem(realName, cleanId);
   }

@@ -6,11 +6,9 @@ import AgendaPEI from './components/AgendaPEI';
 import Horarios from './components/Horarios';
 import SubstituicaoPEI from './components/SubstituicaoPEI';
 import Professores from './components/Professores';
-import Auditoria from './components/Auditoria';
 import GeradorAtas from './components/GeradorAtas';
 import PresencaDiariaIA from './components/PresencaDiariaIA';
 import CentralInteligenciaDashboards from './components/dashboards/CentralInteligenciaDashboards';
-import RelatorioAlteracoesModal from './components/RelatorioAlteracoesModal';
 import ModalImportarBoletimPDF from './components/ModalImportarBoletimPDF';
 import ConselhoBimestreEspecial from './components/ConselhoBimestreEspecial';
 import GeradorHorarioDirecao from './components/GeradorHorarioDirecao';
@@ -33,7 +31,6 @@ export default function App() {
     typeof window !== 'undefined' && (window as any).currentActiveTab ? (window as any).currentActiveTab : 'inicio'
   );
   const [userRole, setUserRole] = useState('PROFESSOR');
-  const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
   const [isDbHealthModalOpen, setIsDbHealthModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [alunoBoletimGlobal, setAlunoBoletimGlobal] = useState<any | null>(null);
@@ -52,9 +49,6 @@ export default function App() {
 
     syncState();
 
-    (window as any).abrirRelatorioAuditoria = () => {
-      setIsAuditModalOpen(true);
-    };
     (window as any).abrirModalManutencaoBanco = () => {
       setIsDbHealthModalOpen(true);
     };
@@ -100,9 +94,6 @@ export default function App() {
       window.removeEventListener('clovis_role_changed', syncState);
       window.removeEventListener('popstate', syncState);
       window.removeEventListener('storage', syncState);
-      if ((window as any).abrirRelatorioAuditoria) {
-        delete (window as any).abrirRelatorioAuditoria;
-      }
       if ((window as any).abrirModalManutencaoBanco) {
         delete (window as any).abrirModalManutencaoBanco;
       }
@@ -135,7 +126,6 @@ export default function App() {
     ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG'].includes(roleNorm) ||
     roleNorm.includes('VICE')
   ));
-  const isAuthorizedAuditoria = isSupervisorReadOnly || roleNorm === 'DIRETOR' || roleNorm === 'SENIOR_GOE' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
   const isAuthorizedGeradorHorarioDirecao = roleNorm === 'DIRETOR' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
   const isAuthorizedAEE =
     isSupervisorReadOnly ||
@@ -163,15 +153,6 @@ export default function App() {
               }
             }}
           />
-        );
-      case 'auditoria':
-        return isAuthorizedAuditoria ? (
-          <Auditoria />
-        ) : (
-          <div className="p-8 text-center text-red-600 font-bold bg-white rounded-2xl border border-red-200 m-4 shadow-sm">
-            <i className="fa-solid fa-lock text-2xl mb-2 block"></i>
-            Acesso Restrito: O módulo de Auditoria é exclusivo para Direção e Vice-Direção.
-          </div>
         );
       case 'professores':
         return isAuthorizedProfessores ? (
@@ -345,11 +326,6 @@ export default function App() {
         <ErrorBoundary fallbackTitle="Erro ao carregar o módulo selecionado">
           {renderizarConteudoDaAba()}
         </ErrorBoundary>
-
-        <RelatorioAlteracoesModal
-          isOpen={isAuditModalOpen}
-          onClose={() => setIsAuditModalOpen(false)}
-        />
 
         <ModalImportarBoletimPDF
           aluno={alunoBoletimGlobal}

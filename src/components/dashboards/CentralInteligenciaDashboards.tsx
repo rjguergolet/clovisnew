@@ -92,7 +92,7 @@ const DASHBOARD_TABS: TabMeta[] = [
   {
     id: 'dash-governanca',
     numero: '7',
-    titulo: 'Governança & Auditoria',
+    titulo: 'Governança da Gestão',
     subtitulo: 'PDCA, Agenda & Saúde da Base',
     icon: 'fa-solid fa-list-check',
     rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'SUPERVISOR_ENSINO']
@@ -180,7 +180,6 @@ export default function CentralInteligenciaDashboards({
   const [rotinaPdca, setRotinaPdca] = useState<any[]>([]);
   const [tarefas, setTarefas] = useState<any[]>([]);
   const [eventosAgenda, setEventosAgenda] = useState<any[]>([]);
-  const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [capacidadesPEI, setCapacidadesPEI] = useState<Record<string, any>>({});
   const [regrasTutoriaPEI, setRegrasTutoriaPEI] = useState<Record<string, any>>({});
   const [indisponibilidade, setIndisponibilidade] = useState<Record<string, any>>({});
@@ -193,9 +192,9 @@ export default function CentralInteligenciaDashboards({
   const carregarDados = useCallback(async (forceRefresh = false) => {
     setCarregando(true);
     try {
-      const safeGetDocs = async (colName: string): Promise<any[]> => {
+      const safeGetDocs = async (colName: string, opts?: { bypassCache?: boolean; include?: 'lite' | 'notas' | 'full' }): Promise<any[]> => {
         try {
-          const snap = await getDocs(collection(db, colName));
+          const snap = await getDocs(collection(db, colName), opts);
           return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         } catch {
           return [];
@@ -216,7 +215,8 @@ export default function CentralInteligenciaDashboards({
         !forceRefresh &&
         Array.isArray(rawAlunosMem) &&
         rawAlunosMem.length > 0 &&
-        !rawAlunosMem.some((a: any) => a && a._isResumo === true)
+        !rawAlunosMem.some((a: any) => a && a._isResumo === true) &&
+        rawAlunosMem.some((a: any) => a && (a.fechamento_notas || a.fechamentos || a.notas))
           ? rawAlunosMem
           : null;
 
@@ -233,14 +233,13 @@ export default function CentralInteligenciaDashboards({
         pdcaDb,
         tarefasDb,
         eventosDb,
-        auditDb,
         capDoc,
         indispDoc,
         cadastroProfsDoc,
         gradeCustomDoc,
         regrasTutoriaDoc
       ] = await Promise.all([
-        alunosCache ? Promise.resolve(alunosCache) : safeGetDocs('alunos'),
+        alunosCache ? Promise.resolve(alunosCache) : safeGetDocs('alunos', { include: 'notas' }),
         safeGetDocs('ocorrencias'),
         safeGetDocs('busca_ativa'),
         safeGetDocs('frequencia_diaria'),
@@ -252,7 +251,6 @@ export default function CentralInteligenciaDashboards({
         safeGetDocs('rotina_pdca'),
         safeGetDocs('tarefas'),
         safeGetDocs('eventos'),
-        safeGetDocs('audit_logs'),
         safeGetDoc('configuracoes', 'capacidadesPEI'),
         safeGetDoc('config_escola', 'indisponibilidade_professores'),
         safeGetDoc('config_escola', 'cadastro_professores'),
@@ -343,7 +341,6 @@ export default function CentralInteligenciaDashboards({
       setRotinaPdca(pdcaDbVig);
       setTarefas(tarefasDbVig);
       setEventosAgenda(eventosDbVig);
-      setAuditLogs(auditDb);
       setCapacidadesPEI(capFinal);
       setRegrasTutoriaPEI(regrasTutoriaDoc || {});
       setIndisponibilidade(indispDoc?.matriz || indispDoc || {});
@@ -729,7 +726,6 @@ export default function CentralInteligenciaDashboards({
           rotinaPdca={rotinaPdca}
           tarefas={tarefas}
           eventosAgenda={eventosAgenda}
-          auditLogs={auditLogs}
         />
       )}
 

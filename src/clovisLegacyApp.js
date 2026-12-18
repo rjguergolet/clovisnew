@@ -3517,143 +3517,19 @@
 
       window.obterUsuarioLogadoMural = window.obterIdentificacaoUsuarioCompleta;
 
-      // SISTEMA DE TRILHA DE AUDITORIA & LOGS (GLOBAL)
-      window.registrarLogAuditoria = async function(param1, acaoArg, descArg, detalhesArg) {
-        let modulo, acao, descricao, detalhes;
-        if (param1 && typeof param1 === 'object') {
-          ({ modulo, acao, descricao, detalhes = {} } = param1);
-        } else {
-          modulo = param1;
-          acao = acaoArg;
-          descricao = descArg;
-          detalhes = detalhesArg || {};
-        }
-
-        try {
-          const userDetails = (typeof window.obterIdentificacaoUsuarioCompleta === "function") 
-            ? window.obterIdentificacaoUsuarioCompleta() 
-            : { nome: "Usuário", email: "usuario@escola.sp.gov.br", cargo: "PROFESSOR", textoCompleto: "Usuário do Sistema" };
-
-          const nomeUser = userDetails.nome || "Usuário";
-          const emailUser = userDetails.email || "";
-          const cargoUser = userDetails.cargo || "PROFESSOR";
-          const textoComp = userDetails.textoCompleto || userDetails.formatoCompleto || `${nomeUser} (${emailUser} - ${cargoUser})`;
-
-          const novoLog = {
-            id: "log-" + Date.now(),
-            timestamp: new Date().toISOString(),
-            modulo: modulo || "Geral",
-            acao: acao || "ATUALIZAR",
-            descricao: descricao || "",
-            usuarioNome: nomeUser,
-            usuarioEmail: emailUser,
-            usuarioRole: cargoUser,
-            usuarioCompleto: textoComp,
-            detalhes: detalhes || {}
-          };
-
-          try {
-            await addDoc(collection(db, "audit_logs"), novoLog);
-          } catch (errDb) {
-            console.warn("Log de auditoria armazenado localmente:", errDb?.message || errDb);
-          }
-
-          // Mantém no cache em memória e localStorage
-          window.allAuditLogsCache = [novoLog, ...(window.allAuditLogsCache || [])].slice(0, 400);
-          try {
-            localStorage.setItem("audit_logs_cache", JSON.stringify(window.allAuditLogsCache));
-          } catch (e) {}
-        } catch (err) {
-          console.warn("Aviso ao registrar log de auditoria:", err?.message || err);
-        }
+      // Trilha de auditoria desativada (no-op seguro para compatibilidade com chamadores legados)
+      window.registrarLogAuditoria = async function() {
+        return null;
       };
 
-      window.abrirRelatorioAuditoria = function() {
-        if (typeof window.switchTab === "function") {
-          window.switchTab("auditoria");
-        } else {
-          const modal = document.getElementById("modal-auditoria-logs");
-          if (modal) modal.classList.remove("hidden");
-          window.carregarLogsAuditoria();
-        }
-      };
+      window.abrirRelatorioAuditoria = function() {};
 
-      window.fecharRelatorioAuditoria = function() {
-        const modal = document.getElementById("modal-auditoria-logs");
-        if (modal) modal.classList.add("hidden");
-      };
+      window.fecharRelatorioAuditoria = function() {};
 
       window.allAuditLogsCache = [];
 
       window.carregarLogsAuditoria = async function() {
-        const tbodyPage = document.getElementById("tabela-audit-page-body");
-        const tbodyModal = document.getElementById("tabela-audit-logs-body");
-        if (!tbodyPage && !tbodyModal) return;
-
-        if (tbodyPage) tbodyPage.innerHTML = '<tr><td colspan="5" class="p-6 text-center font-bold text-slate-500">Carregando histórico...</td></tr>';
-        if (tbodyModal) tbodyModal.innerHTML = '<tr><td colspan="5" class="p-4 text-center font-bold text-slate-500">Carregando histórico...</td></tr>';
-
-        try {
-          // Consulta sob demanda com getDocs (sem listener onSnapshot aberto para poupar reads)
-          const q = query(collection(db, "audit_logs"), orderBy("timestamp", "desc"), limit(400));
-          const snapshot = await getDocs(q);
-
-          const logs = [];
-          snapshot.forEach(docSnap => {
-            logs.push({ id: docSnap.id, ...docSnap.data() });
-          });
-
-          // Garantir ordenação cronológica rigorosa (mais recente no topo)
-          const getTimeMs = (ts) => {
-            if (!ts) return 0;
-            if (typeof ts === "string") return new Date(ts).getTime() || 0;
-            if (ts.toDate) return ts.toDate().getTime() || 0;
-            if (ts.seconds) return ts.seconds * 1000;
-            if (typeof ts === "number") return ts;
-            return new Date(ts).getTime() || 0;
-          };
-
-          logs.sort((a, b) => getTimeMs(b.timestamp) - getTimeMs(a.timestamp));
-          window.allAuditLogsCache = logs.slice(0, 400);
-          try {
-            localStorage.setItem("audit_logs_cache", JSON.stringify(window.allAuditLogsCache));
-          } catch (e) {}
-          window.filtrarEExibirLogsAuditoria();
-        } catch (err) {
-          const isPerm = err && (err.code === "permission-denied" || (err.message && err.message.includes("permission")));
-          if (isPerm) {
-            console.warn("Audit logs operando em modo de cache local resiliente.");
-          } else {
-            console.error("Erro ao carregar audit_logs:", err);
-          }
-
-          let localLogs = [];
-          try {
-            const raw = localStorage.getItem("audit_logs_cache");
-            if (raw) localLogs = JSON.parse(raw);
-          } catch (e) {}
-
-          if (!localLogs || localLogs.length === 0) {
-            localLogs = [
-              {
-                id: "log-init-1",
-                timestamp: new Date().toISOString(),
-                modulo: "Sistema",
-                acao: "INICIALIZAÇÃO",
-                descricao: "Módulos de gestão escolar e segurança carregados com sucesso.",
-                usuarioNome: "Gestão Escolar",
-                usuarioEmail: "diretor@clovis.com",
-                cargo: "DIRETOR"
-              }
-            ];
-            try {
-              localStorage.setItem("audit_logs_cache", JSON.stringify(localLogs));
-            } catch (e) {}
-          }
-
-          window.allAuditLogsCache = localLogs;
-          window.filtrarEExibirLogsAuditoria();
-        }
+        return [];
       };
 
       window.filtrarEExibirLogsAuditoria = function() {
@@ -20022,9 +19898,9 @@ Yasmin Seline`;
           const cleanTarget = String(ra || "").replace(/\D/g, "").substring(0, 12);
           aluno = (window.allStudentsData || []).find(s => String(s.ra || "").replace(/\D/g, "").substring(0, 12) === cleanTarget);
         }
-        if (!aluno || aluno._isResumo) {
-          // Busca rápida sob demanda de um único estudante (~20ms) sem precisar baixar todos os 755 antes
-          if (ra && !window.__buscandoFichaRa) {
+        if (!aluno || aluno._isResumo || aluno._isLite) {
+          // Busca rápida sob demanda de um único estudante (~150ms) para hidratar foto, ocorrências e fechamento_notas completos
+          if (ra && window.__buscandoFichaRa !== String(ra)) {
             window.__buscandoFichaRa = String(ra);
             fetch(`/api/db/alunos/${encodeURIComponent(String(ra))}`, { headers: getAuthHeaders() })
               .then(r => (r.ok ? r.json() : null))
@@ -20035,6 +19911,7 @@ Yasmin Seline`;
                 if (!docFull.id) docFull.id = String(docFull.ra);
                 docFull.docId = docFull.id;
                 docFull._isResumo = false;
+                docFull._isLite = false;
                 if (!Array.isArray(window.allStudentsData)) window.allStudentsData = [];
                 const idxExist = window.allStudentsData.findIndex(s => String(s.ra || s.id) === String(docFull.ra));
                 if (idxExist >= 0) window.allStudentsData[idxExist] = docFull;
@@ -26851,11 +26728,10 @@ Yasmin Seline`;
           "dash-convivencia": "Central BI · 4. Clima Escolar & Conviva SP",
           "dash-pei": "Central BI · 5. Gestão Pedagógica PEI",
           "dash-docente": "Central BI · 6. Operacional Docente & Janelas",
-          "dash-governanca": "Central BI · 7. Governança da Gestão & Auditoria",
+          "dash-governanca": "Central BI · 7. Governança da Gestão",
           "dash-aprovacao": "Central BI · 8. Critérios de Aprovação SP & Risco de Retenção",
           registros: "Registros Acadêmicos & Ocorrências",
           secretaria: "Secretaria & Documentação",
-          auditoria: "Auditoria do Sistema (Direção e Vice-Direção)",
           agenda: "Agenda & Eventos Escolares PEI",
           horarios: "Grade Horária Escolar PEI",
           "substituicao-pei": "Gestão de Substituição PEI & Eventuais",
@@ -26881,7 +26757,6 @@ Yasmin Seline`;
           agenda: "Agenda PEI",
           secretaria: "Secretaria",
           professores: "Professores",
-          auditoria: "Auditoria",
           admin: "Configurações",
           "substituicao-pei": "Substituição PEI",
           "gerador-atas": "Gerador de Atas",

@@ -2120,26 +2120,6 @@ async function startServer() {
         emitRealtimeChange(canonical, undefined, 'batch');
       }
 
-      const db = await getDatabase();
-      const userNome = user.nome || user.email || 'DIRETOR';
-      await db.collection('audit_logs').insertOne({
-        modulo: 'Backup e Restauração',
-        acao: modo === 'substituir' ? 'RESTAURAR_BACKUP_INTEGRAL_EXATO' : 'RESTAURAR_BACKUP_GLOBAL_MESCLADO',
-        descricao: `Restauração (${modo === 'substituir' ? 'Substituição Integral' : 'Mesclagem'}) concluída por ${userNome}: ${totalDocumentos} documento(s) em ${colecoesRestauradas.length} coleção(ões) (${totalErros} erro(s)).`,
-        usuario: userNome,
-        role: user.realRole,
-        data: new Date().toISOString(),
-        detalhes: {
-          modo,
-          totalDocumentos,
-          totalErros,
-          colecoes: colecoesRestauradas
-        }
-      });
-
-      invalidateCollectionCache('audit_logs');
-      emitRealtimeChange('audit_logs', undefined, 'add');
-
       res.json({ sucesso: true, colecoesSincronizadas: colecoesRestauradas.length });
     } catch (err: any) {
       console.error('[API Admin Finalizar Restauração] Erro:', err);
@@ -2541,19 +2521,6 @@ async function startServer() {
         }
       }
 
-      const userNome = user.nome || user.email || 'DIRETOR';
-      await db.collection('audit_logs').insertOne({
-        modulo: 'Manutenção do Banco de Dados',
-        acao: 'LIMPEZA_SEGURA_MONGODB',
-        descricao: `Limpeza segura executada por ${userNome} (retenção ${diasRetencao}d): ${totalRemovidos} item(ns)/coleção(ões) limpo(s).`,
-        usuario: userNome,
-        role: user.realRole,
-        data: new Date().toISOString(),
-        detalhes: { acoes, diasRetencao, resultados }
-      });
-      invalidateCollectionCache('audit_logs');
-      emitRealtimeChange('audit_logs', undefined, 'add');
-
       const diagnosticoAtualizado = await diagnosticarSaudeBanco(diasRetencao);
       res.json({
         sucesso: true,
@@ -2699,6 +2666,10 @@ async function startServer() {
   // GET: Quantidade de documentos na coleção
   app.get('/api/db/:collection/count', async (req, res) => {
     const { collection } = req.params;
+    const realColCount = resolveCollectionName(collection);
+    if (realColCount === 'audit_logs' || realColCount === 'logs_auditoria') {
+      return res.json({ count: 0 });
+    }
     try {
       const count = await countDocs(collection, req.query);
       res.json({ count });
@@ -2730,9 +2701,16 @@ async function startServer() {
     const { collection } = req.params;
     const queryParams = { ...req.query };
 
-    // Extrair parâmetros especiais de paginação e ordenação
+    // Extrair parâmetros especiais de paginação, projeção e ordenação
     const limit = queryParams._limit ? parseInt(String(queryParams._limit), 10) : undefined;
     delete queryParams._limit;
+
+    const rawInclude = String(queryParams._include || '').toLowerCase().trim();
+    const include: 'lite' | 'notas' | 'full' | undefined =
+      rawInclude === 'notas' || rawInclude === 'full' || rawInclude === 'lite'
+        ? (rawInclude as 'lite' | 'notas' | 'full')
+        : undefined;
+    delete queryParams._include;
 
     let sort: Record<string, any> | undefined;
     if (queryParams._sort) {
@@ -2745,6 +2723,9 @@ async function startServer() {
 
     try {
       const realColGet = resolveCollectionName(collection);
+      if (realColGet === 'audit_logs' || realColGet === 'logs_auditoria') {
+        return res.json([]);
+      }
       if (realColGet === 'conselhos_bimestre') {
         const realUserGet = await resolveRealAuthenticatedUser(req);
         if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SUPERVISOR_ENSINO'].includes(realUserGet.realRole)) {
@@ -2808,7 +2789,7 @@ async function startServer() {
         }
       }
 
-      let docs = await getDocs(collection, queryParams, { limit, sort });
+      let docs = await getDocs(collection, queryParams, { limit, sort, include });
 
       if (realColGet === 'usuarios') {
         const realUserUsuariosGet = await resolveRealAuthenticatedUser(req);
@@ -3103,8 +3084,12 @@ async function startServer() {
         return { list: projectedList, total: projectedList.length, parcial: true };
       };
 
-      // Busca alunos sem bloquear em 17.8MB caso o cache frio ainda esteja aquecendo no Modo Foco
+      // Busca alunos de forma ultra-leve (~2.1 MB em RAM ou com notas se já aquecido)
       const carregarAlunosParaModo = async (): Promise<any[]> => {
+        if (isCollectionCached('alunos__notas')) {
+          const todosNotas = await getDocs('alunos', {}, { include: 'notas' });
+          return todosNotas.map(projetarAlunoLeve);
+        }
         if (mode === 'analitico' || isCollectionCached('alunos')) {
           const todos = await getDocs('alunos');
           return todos.map(projetarAlunoLeve);
@@ -3328,6 +3313,10 @@ async function startServer() {
   // POST: Adicionar novo documento
   app.post('/api/db/:collection', async (req, res) => {
     const { collection } = req.params;
+    const realColPost = resolveCollectionName(collection);
+    if (realColPost === 'audit_logs' || realColPost === 'logs_auditoria') {
+      return res.status(200).json({ success: true, disabled: true, id: 'audit-disabled' });
+    }
 
     // Bloqueia categoricamente a duplicação ou inserção de mensagens de boas-vindas ao ano letivo
     if (['mural_recados', 'mural_recados_memoria', 'mural'].includes(collection) && isBoasVindasRecado(req.body)) {
@@ -9395,30 +9384,6 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         );
       }
 
-      // 8. Gravar trilha de auditoria (estritamente sem id ou _id)
-      await db.collection('audit_logs').insertOne({
-        modulo: 'Virada de Ano Letivo',
-        acao: 'VIRADA_ANO_LETIVO_AUTOMATICA',
-        descricao: `Virada de Ano Letivo ${anoAtual} → ${anoNovo} executada por ${userNome}: ${alunosNaoAtivosDeletados} não-ativos removidos (${fotosInativosRemovidas} fotos e ${registrosVinculadosInativosRemovidos} vínculos), ${muralArquivadasDeletadas} recados arquivados removidos, ${tarefasCumpridasDeletadas} tarefas cumpridas removidas, ${bulkAlunosOps.length} alunos ativos consolidados (${alunosPromovidosConselho} via Conselho Final, ${alunosPromovidosFallback} via regra lógica).`,
-        usuario: userNome,
-        role: user.realRole,
-        data: nowIso,
-        detalhes: {
-          anoAtual,
-          anoNovo,
-          alunosNaoAtivosDeletados,
-          fotosInativosRemovidas,
-          registrosVinculadosInativosRemovidos,
-          alunosAtivosConsolidados: bulkAlunosOps.length,
-          alunosPromovidosConselho,
-          alunosPromovidosFallback,
-          alunosEgressos,
-          muralArquivadasDeletadas,
-          tarefasCumpridasDeletadas,
-          registrosOperacionaisEncerrados
-        }
-      });
-
       const colecoesVirada = [
         'alunos',
         'mural_recados',
@@ -9430,8 +9395,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         'frequencia_diaria',
         'notificacoes_tutor',
         'substituicoes_diarias',
-        'config_escola',
-        'audit_logs'
+        'config_escola'
       ];
       colecoesVirada.forEach((col) => {
         invalidateCollectionCache(col);
@@ -9639,30 +9603,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         registrosVinculadosRemovidos = limpRes.registrosVinculadosRemovidos;
       }
 
-      const nowIso = new Date().toISOString();
-      const userNome = user.nome || user.email || 'DIRETOR';
-
-      // Grava trilha de auditoria (estritamente sem id ou _id)
-      await db.collection('audit_logs').insertOne({
-        modulo: 'Configurações',
-        acao: 'EXCLUIR_ALUNOS_NAO_ATIVOS',
-        descricao: `Exclusão integral de ${excluidos} aluno(s) não ativo(s), ${fotosRemovidas} foto(s) e ${registrosVinculadosRemovidos} registro(s) vinculado(s) executada por ${userNome} (${ativosMantidos} aluno(s) ativo(s) mantidos).`,
-        usuario: userNome,
-        role: user.realRole,
-        data: nowIso,
-        detalhes: {
-          excluidos,
-          fotosRemovidas,
-          registrosVinculadosRemovidos,
-          ativosMantidos,
-          porStatus
-        }
-      });
-
       invalidateCollectionCache('alunos');
-      invalidateCollectionCache('audit_logs');
       emitRealtimeChange('alunos', undefined, 'batch');
-      emitRealtimeChange('audit_logs', undefined, 'add');
 
       res.json({
         sucesso: true,
@@ -11386,19 +11328,6 @@ ${String(notasBrutas).trim()}`;
           }
         }
       }
-
-      // Log de Auditoria
-      try {
-        await addDoc('logs_auditoria', {
-          modulo: 'Gerador de Atas',
-          acao: 'CRIAR',
-          descricao: `Ata de ${tipoAta} lavrada em ${dataBR} (${alunosAtualizados.length} estudante(s) e ${funcionariosAtualizados.length} funcionário(s) integrados ao dossiê).`,
-          usuarioNome: realUser.nome || realUser.email,
-          usuarioEmail: realUser.email,
-          usuarioCargo: realUser.realRole,
-          dataHora: nowIso
-        });
-      } catch {}
 
       if (alunosAtualizados.length > 0) {
         invalidateCollectionCache('alunos');
