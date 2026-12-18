@@ -13,6 +13,15 @@ export function normalizarCargo(cargoStr) {
   const str = String(cargoStr).toUpperCase().trim();
   const strSemAcento = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   if (
+    strSemAcento === 'SUPERVISOR_ENSINO' ||
+    strSemAcento === 'SUPERVISOR DE ENSINO' ||
+    strSemAcento === 'SUPERVISOR' ||
+    strSemAcento.includes('SUPERVISOR') ||
+    strSemAcento.includes('SUPERVISAO')
+  ) {
+    return 'SUPERVISOR_ENSINO';
+  }
+  if (
     str === 'SENIOR_GOE' ||
     str === 'SÊNIOR/GOE' ||
     str === 'SENIOR/GOE' ||
@@ -73,9 +82,31 @@ export function obterRotuloCargoAmigavel(roleNorm) {
       return 'Prof. Recomposição';
     case 'SECRETARIA':
       return 'Secretaria';
+    case 'SUPERVISOR_ENSINO':
+      return 'Supervisor de Ensino (Somente Leitura)';
     default:
       return 'Professor(a)';
   }
+}
+
+export function isPerfilSomenteLeitura(roleOverride) {
+  if (roleOverride !== undefined && roleOverride !== null && String(roleOverride).trim() !== '') {
+    return normalizarCargo(roleOverride) === 'SUPERVISOR_ENSINO';
+  }
+  const realUser = obterUsuarioRealLogado();
+  if (realUser.realRole === 'SUPERVISOR_ENSINO') return true;
+  const simulado = obterUsuarioSimulado();
+  if (simulado && normalizarCargo(simulado.roleNorm || simulado.cargo) === 'SUPERVISOR_ENSINO') {
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.obterRoleAtual === 'function') {
+    try {
+      return normalizarCargo(window.obterRoleAtual()) === 'SUPERVISOR_ENSINO';
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function obterUsuarioRealLogado() {
@@ -279,6 +310,8 @@ export function definirUsuarioSimulado(emp) {
         ? 'PROF AEE'
         : targetRole === 'PROF_RECOMPOSICAO'
         ? 'PROF RECOMPOSIÇÃO'
+        : targetRole === 'SUPERVISOR_ENSINO'
+        ? 'SUPERVISOR DE ENSINO (SOMENTE LEITURA)'
         : targetRole;
     userRoleDisplay.textContent = nextSim ? `${labelRole} (Simulado)` : labelRole;
   }
@@ -352,6 +385,7 @@ if (typeof window !== 'undefined') {
   window.obterUsuarioSimulado = obterUsuarioSimulado;
   window.definirUsuarioSimulado = definirUsuarioSimulado;
   window.obterRotuloCargoAmigavel = obterRotuloCargoAmigavel;
+  window.isPerfilSomenteLeitura = isPerfilSomenteLeitura;
   window.obterUsuarioAtivoCompleto = obterUsuarioAtivoCompleto;
   window.obterUsuarioLogadoCompleto = obterUsuarioLogadoCompleto;
   window.obterIdentificacaoUsuarioCompleta = obterIdentificacaoUsuarioCompleta;
@@ -363,6 +397,7 @@ export default {
   obterUsuarioSimulado,
   definirUsuarioSimulado,
   obterRotuloCargoAmigavel,
+  isPerfilSomenteLeitura,
   obterUsuarioAtivoCompleto,
   obterUsuarioLogadoCompleto,
   obterIdentificacaoUsuarioCompleta,

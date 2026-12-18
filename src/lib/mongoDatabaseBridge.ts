@@ -616,7 +616,31 @@ function stripIdentityKeys(obj: any): any {
   return clean;
 }
 
+function assertWriteAllowedClient(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const isReadOnly =
+      typeof (window as any).isPerfilSomenteLeitura === 'function'
+        ? Boolean((window as any).isPerfilSomenteLeitura())
+        : String((window as any).obterRoleAtual?.() || (window as any).currentUserRole || '')
+            .toUpperCase()
+            .includes('SUPERVISOR');
+    if (isReadOnly) {
+      const msg = 'Modo Somente Leitura (Supervisor de Ensino): alterações, cadastros e exclusões não são permitidos.';
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast(msg, 'warning');
+      }
+      throw new Error(msg);
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('Somente Leitura')) {
+      throw err;
+    }
+  }
+}
+
 export async function setDoc(docRef: MongoDocRef, data: any, _options?: { merge?: boolean }): Promise<void> {
+  assertWriteAllowedClient();
   const { collection: colName, id } = docRef;
   const url = `/api/db/${encodeURIComponent(colName)}/${encodeURIComponent(id)}`;
   const cleanPayload = stripIdentityKeys(data);
@@ -636,6 +660,7 @@ export async function setDoc(docRef: MongoDocRef, data: any, _options?: { merge?
 }
 
 export async function addDoc(colRef: MongoCollectionRef, data: any): Promise<MongoDocRef> {
+  assertWriteAllowedClient();
   const colName = colRef.collection;
   const url = `/api/db/${encodeURIComponent(colName)}`;
   const cleanPayload = stripIdentityKeys(data);
@@ -669,6 +694,7 @@ export async function updateDoc(docRef: MongoDocRef, data: any): Promise<void> {
 }
 
 export async function deleteDoc(docRef: MongoDocRef): Promise<void> {
+  assertWriteAllowedClient();
   const { collection: colName, id } = docRef;
   const url = `/api/db/${encodeURIComponent(colName)}/${encodeURIComponent(id)}`;
 
@@ -700,6 +726,7 @@ export function writeBatch(_db?: any) {
       return this;
     },
     async commit(): Promise<void> {
+      assertWriteAllowedClient();
       if (operations.length === 0) return;
       const res = await fetch('/api/db/batch', {
         method: 'POST',

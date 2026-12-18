@@ -194,13 +194,23 @@ const MOCK_FALLBACK_USERS: Record<string, any> = {
   'cgpg@clovis.com': { id: 'usr-cgpg', nome: 'Coordenador CGPG', email: 'cgpg@clovis.com', cargo: 'CGPG', nivel: 'CGPG', nivelAcesso: 'CGPG', acesso_total: false },
   'paac@clovis.com': { id: 'usr-paac', nome: 'Professor PAAC', email: 'paac@clovis.com', cargo: 'PAAC', nivel: 'PAAC', nivelAcesso: 'PAAC', acesso_total: false },
   'secretaria@clovis.com': { id: 'usr-sec', nome: 'Secretaria Escolar', email: 'secretaria@clovis.com', cargo: 'SECRETARIA', nivel: 'SECRETARIA', nivelAcesso: 'SECRETARIA', acesso_total: false },
-  'professor@clovis.com': { id: 'usr-prof', nome: 'Professor Docente', email: 'professor@clovis.com', cargo: 'PROFESSOR', nivel: 'PROFESSOR', nivelAcesso: 'PROFESSOR', acesso_total: false }
+  'professor@clovis.com': { id: 'usr-prof', nome: 'Professor Docente', email: 'professor@clovis.com', cargo: 'PROFESSOR', nivel: 'PROFESSOR', nivelAcesso: 'PROFESSOR', acesso_total: false },
+  'supervisor@clovis.com': { id: 'usr-supervisor', nome: 'Supervisor de Ensino', email: 'supervisor@clovis.com', cargo: 'SUPERVISOR_ENSINO', nivel: 'SUPERVISOR_ENSINO', nivelAcesso: 'SUPERVISOR_ENSINO', acesso_total: false, somenteLeitura: true }
 };
 
 function normalizarRoleBackend(rawRole?: any): string {
   if (!rawRole) return 'PROFESSOR';
   const str = String(rawRole).trim().toUpperCase();
   const strSemAcento = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (
+    strSemAcento === 'SUPERVISOR_ENSINO' ||
+    strSemAcento === 'SUPERVISOR DE ENSINO' ||
+    strSemAcento === 'SUPERVISOR' ||
+    strSemAcento.includes('SUPERVISOR') ||
+    strSemAcento.includes('SUPERVISAO')
+  ) {
+    return 'SUPERVISOR_ENSINO';
+  }
   if (str === 'SENIOR_GOE' || str === 'SÊNIOR/GOE' || str === 'SENIOR/GOE' || str === 'GOE' || str === 'SÊNIOR' || str === 'SENIOR' || str.includes('SENIOR') || str.includes('SÊNIOR') || /\bGOE\b/.test(str) || str === 'EXTENDIDO' || str === 'ESTENDIDO' || str.includes('EXTENDIDO') || str.includes('ESTENDIDO')) return 'SENIOR_GOE';
   if (str === 'DIRETOR' || str === 'DIREÇÃO' || str === 'DIRECAO' || str === 'ADMIN') return 'DIRETOR';
   if (str.includes('VICE') || str === 'VICE_DIRETOR' || str === 'VICE-DIRETOR') return 'VICE_DIRETOR';
@@ -1033,6 +1043,14 @@ async function authorizeDbOperation(
   const realCol = resolveCollectionName(op.collection);
   const role = realUser ? normalizarRoleBackend(realUser.realRole) : '';
 
+  if (role === 'SUPERVISOR_ENSINO') {
+    return {
+      allowed: false,
+      status: 403,
+      message: 'Acesso somente leitura: o perfil Supervisor de Ensino não pode criar, editar ou excluir registros.'
+    };
+  }
+
   const ADMIN_ONLY_COLLECTIONS = new Set(['regras_acesso_rbac', 'config_sistema', 'configuracoes']);
   const isSensitiveAdminCol = ADMIN_ONLY_COLLECTIONS.has(realCol) || realCol === 'usuarios';
   const isConfigEscolaPermissionDoc =
@@ -1371,6 +1389,31 @@ async function startServer() {
   app.use(express.json({ limit: '15mb' }));
 
   // ==========================================
+  // BLINDAGEM GLOBAL SOMENTE LEITURA: SUPERVISOR DE ENSINO
+  // ==========================================
+  app.use('/api', async (req, res, next) => {
+    try {
+      const method = String(req.method || 'GET').toUpperCase();
+      if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+        return next();
+      }
+      if (req.path === '/auth/login') {
+        return next();
+      }
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (realUser && normalizarRoleBackend(realUser.realRole) === 'SUPERVISOR_ENSINO') {
+        return res.status(403).json({
+          error: 'Acesso somente leitura: o perfil Supervisor de Ensino não pode criar, editar ou excluir dados no sistema.',
+          code: 'READ_ONLY_SUPERVISOR'
+        });
+      }
+      return next();
+    } catch {
+      return res.status(500).json({ error: 'Falha ao validar permissões de escrita.' });
+    }
+  });
+
+  // ==========================================
   // HUB DE SINCRONIZAÇÃO EM TEMPO REAL (SSE + VERSÕES POR COLEÇÃO)
   // ==========================================
   const requestClientContext = new AsyncLocalStorage<{ clientId?: string }>();
@@ -1523,7 +1566,7 @@ async function startServer() {
   });
 
   const podeVerAnotacaoProfessorServer = (realRole: string, item: any): boolean => {
-    if (['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realRole)) {
+    if (['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'SUPERVISOR_ENSINO'].includes(realRole)) {
       return true;
     }
     const nivelPorCargo: Record<string, number> = {
@@ -2704,9 +2747,9 @@ async function startServer() {
       const realColGet = resolveCollectionName(collection);
       if (realColGet === 'conselhos_bimestre') {
         const realUserGet = await resolveRealAuthenticatedUser(req);
-        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(realUserGet.realRole)) {
+        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SUPERVISOR_ENSINO'].includes(realUserGet.realRole)) {
           return res.status(403).json({
-            error: 'Acesso restrito: apenas Direção, Vice-Direção e CGPG podem consultar dados do Conselho de Bimestre Especial.'
+            error: 'Acesso restrito: apenas Direção, Vice-Direção, CGPG e Supervisão de Ensino podem consultar dados do Conselho de Bimestre Especial.'
           });
         }
       }
@@ -2718,9 +2761,9 @@ async function startServer() {
         realColGet === 'aee_estudo_caso'
       ) {
         const realUserGet = await resolveRealAuthenticatedUser(req);
-        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE'].includes(realUserGet.realRole)) {
+        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'SUPERVISOR_ENSINO'].includes(realUserGet.realRole)) {
           return res.status(403).json({
-            error: 'Acesso restrito: apenas Prof AEE, CGPG, Vice-Direção, Direção e GOE podem consultar documentos do módulo AEE.'
+            error: 'Acesso restrito: apenas Prof AEE, CGPG, Vice-Direção, Direção, GOE e Supervisão de Ensino podem consultar documentos do módulo AEE.'
           });
         }
       }
@@ -2729,26 +2772,26 @@ async function startServer() {
         const realUserGet = await resolveRealAuthenticatedUser(req);
         if (
           !realUserGet ||
-          !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC'].includes(
+          !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PROF_AEE', 'PROFESSOR', 'PROF_RECOMPOSICAO', 'PAAC', 'SUPERVISOR_ENSINO'].includes(
             realUserGet.realRole
           )
         ) {
           return res.status(403).json({
-            error: 'Acesso restrito: apenas Professores Regentes, Prof AEE, CGPG, Vice-Direção, Direção e GOE podem consultar PEIs.'
+            error: 'Acesso restrito: apenas Professores Regentes, Prof AEE, CGPG, Vice-Direção, Direção, GOE e Supervisão podem consultar PEIs.'
           });
         }
       }
 
       if (realColGet === 'atas_escolares') {
         const realUserGet = await resolveRealAuthenticatedUser(req);
-        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(realUserGet.realRole)) {
+        if (!realUserGet || !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SUPERVISOR_ENSINO'].includes(realUserGet.realRole)) {
           return res.status(403).json({
-            error: 'Acesso restrito: apenas Direção, Vice-Direção, CGPG, PAAC e GOE podem consultar atas escolares.'
+            error: 'Acesso restrito: apenas Direção, Vice-Direção, CGPG, PAAC, GOE e Supervisão podem consultar atas escolares.'
           });
         }
       }
 
-      const ROLES_MODULO_PROFESSORES = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'];
+      const ROLES_MODULO_PROFESSORES = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA', 'SUPERVISOR_ENSINO'];
 
       let realUserProfessoresGet: { id: string; email: string; realRole: string; nome?: string } | null = null;
       if (realColGet === 'professores_anotacoes') {
@@ -2766,6 +2809,21 @@ async function startServer() {
       }
 
       let docs = await getDocs(collection, queryParams, { limit, sort });
+
+      if (realColGet === 'usuarios') {
+        const realUserUsuariosGet = await resolveRealAuthenticatedUser(req);
+        const isDiretorCaller = realUserUsuariosGet?.realRole === 'DIRETOR';
+        if (!isDiretorCaller) {
+          docs = docs.map((u: any) => {
+            if (!u || typeof u !== 'object') return u;
+            const { senha, password, passwordHash, salt, resetToken, token, ...safeUser } = u;
+            return {
+              ...safeUser,
+              acesso_login: Boolean(senha || safeUser.acesso_login)
+            };
+          });
+        }
+      }
 
       if (realColGet === 'professores_anotacoes' && realUserProfessoresGet) {
         docs = docs.filter((d: any) => podeVerAnotacaoProfessorServer(realUserProfessoresGet!.realRole, d));
@@ -3112,10 +3170,21 @@ async function startServer() {
         .filter(ehDoAno)
         .sort((a: any, b: any) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime());
 
+      const usuariosSeguros = realUser.realRole === 'DIRETOR'
+        ? usuariosRaw
+        : usuariosRaw.map((u: any) => {
+            if (!u || typeof u !== 'object') return u;
+            const { senha, password, passwordHash, salt, resetToken, token, ...safeUser } = u;
+            return {
+              ...safeUser,
+              acesso_login: Boolean(senha || safeUser.acesso_login)
+            };
+          });
+
       res.json({
         mode,
         ano: anoParam,
-        usuarios: usuariosRaw,
+        usuarios: usuariosSeguros,
         recados: recadosFiltrados,
         tarefas: tarefasFiltradas,
         eventos: eventosFiltrados,
@@ -3200,12 +3269,12 @@ async function startServer() {
             error: 'Autenticação obrigatória para consultar anotações do módulo Professores.'
           });
         }
-        if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'].includes(realUserDocGet.realRole)) {
+        if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA', 'SUPERVISOR_ENSINO'].includes(realUserDocGet.realRole)) {
           return res.status(403).json({
             error: `Acesso restrito: o perfil "${realUserDocGet.realRole}" não possui permissão no módulo Professores.`
           });
         }
-        if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(realUserDocGet.realRole)) {
+        if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'SUPERVISOR_ENSINO'].includes(realUserDocGet.realRole)) {
           const nivelPorCargo: Record<string, number> = {
             DIRETOR: 1,
             SENIOR_GOE: 1,
@@ -3229,6 +3298,16 @@ async function startServer() {
               error: 'Acesso negado: esta anotação está acima do seu nível de visibilidade no módulo Professores.'
             });
           }
+        }
+      }
+      if (resolveCollectionName(collection) === 'usuarios' && doc && typeof doc === 'object') {
+        const realUserDocGet = await resolveRealAuthenticatedUser(req);
+        if (realUserDocGet?.realRole !== 'DIRETOR') {
+          const { senha, password, passwordHash, salt, resetToken, token, ...safeUser } = doc as Record<string, any>;
+          doc = {
+            ...safeUser,
+            acesso_login: Boolean(senha || safeUser.acesso_login)
+          };
         }
       }
       if (['mural_recados', 'mural_recados_memoria', 'mural'].includes(collection) && isBoasVindasRecado(doc)) {
@@ -3802,7 +3881,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       res.status(401).json({ error: 'Autenticação obrigatória para acessar o Módulo Especial do Conselho de Bimestre.' });
       return null;
     }
-    if (!ROLES_CONSELHO_ESPECIAL.has(realUser.realRole)) {
+    const isReadOnlySupervisor = req.method === 'GET' && realUser.realRole === 'SUPERVISOR_ENSINO';
+    if (!ROLES_CONSELHO_ESPECIAL.has(realUser.realRole) && !isReadOnlySupervisor) {
       res.status(403).json({
         error: `Acesso restrito: apenas Direção, Vice-Direção e CGPG podem acessar o Módulo Especial (perfil: ${realUser.realRole}).`
       });
@@ -5580,7 +5660,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       res.status(401).json({ error: 'Autenticação obrigatória para acessar o módulo AEE.' });
       return null;
     }
-    if (!ROLES_MODULO_AEE.has(realUser.realRole)) {
+    const isReadOnlySupervisor = req.method === 'GET' && realUser.realRole === 'SUPERVISOR_ENSINO';
+    if (!ROLES_MODULO_AEE.has(realUser.realRole) && !isReadOnlySupervisor) {
       res.status(403).json({
         error: `Acesso restrito: este documento do módulo AEE é exclusivo para Prof AEE, CGPG, Vice-Direção, Direção e GOE (perfil: ${realUser.realRole}).`
       });
@@ -5595,7 +5676,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       res.status(401).json({ error: 'Autenticação obrigatória para acessar o PEI / módulo AEE.' });
       return null;
     }
-    if (!ROLES_PEI_AEE.has(realUser.realRole)) {
+    const isReadOnlySupervisor = req.method === 'GET' && realUser.realRole === 'SUPERVISOR_ENSINO';
+    if (!ROLES_PEI_AEE.has(realUser.realRole) && !isReadOnlySupervisor) {
       res.status(403).json({
         error: `Acesso restrito: o PEI é exclusivo para Professores Regentes, Prof AEE, CGPG, Vice-Direção, Direção e GOE (perfil: ${realUser.realRole}).`
       });
@@ -7144,7 +7226,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         getDocs<any>('guias_aprendizagem')
       ]);
 
-      const podeVerTodosProfessores = ROLES_GESTAO_DOCUMENTOS.has(user.realRole);
+      const podeVerTodosProfessores =
+        ROLES_GESTAO_DOCUMENTOS.has(user.realRole) || user.realRole === 'SUPERVISOR_ENSINO';
 
       const isDisciplinaNaoRegenciaDoc = (disc: string, turma: string): boolean => {
         const d = normalizarTextoComparacao(disc);

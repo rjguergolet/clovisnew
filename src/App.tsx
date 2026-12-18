@@ -114,29 +114,31 @@ export default function App() {
 
   const roleUpper = String(userRole || 'PROFESSOR').toUpperCase().trim();
   const roleNorm = normalizarCargo(roleUpper);
+  const isSupervisorReadOnly = roleNorm === 'SUPERVISOR_ENSINO';
   const isProfessorComum = roleNorm === 'PROFESSOR' || roleNorm === 'PROF_AEE' || roleNorm === 'PROF_RECOMPOSICAO';
-  const isAuthorizedPDCA = !isProfessorComum && roleNorm !== 'SECRETARIA' && [
+  const isAuthorizedPDCA = isSupervisorReadOnly || (!isProfessorComum && roleNorm !== 'SECRETARIA' && [
     'DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC'
-  ].some((r) => roleNorm === r || roleNorm.includes('VICE') || roleNorm.includes('DIRETOR') || roleNorm.includes('CGPG') || roleNorm.includes('PAAC'));
-  const isAuthorizedProfessores = !isProfessorComum && (
+  ].some((r) => roleNorm === r || roleNorm.includes('VICE') || roleNorm.includes('DIRETOR') || roleNorm.includes('CGPG') || roleNorm.includes('PAAC')));
+  const isAuthorizedProfessores = isSupervisorReadOnly || (!isProfessorComum && (
     ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'SECRETARIA'].includes(roleNorm) ||
     roleNorm.includes('VICE')
-  );
+  ));
   const isAuthorizedSubstituicaoPEI = !isProfessorComum;
   const isAuthorizedPresencaDiaria = !isProfessorComum;
-  const isAuthorizedGeradorAtas = !isProfessorComum && (
+  const isAuthorizedGeradorAtas = isSupervisorReadOnly || (!isProfessorComum && (
     ['DIRETOR', 'SENIOR_GOE', 'GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC'].includes(roleNorm) ||
     roleNorm.includes('VICE') ||
     roleNorm.includes('GOE') ||
     roleNorm.includes('PAAC')
-  );
-  const isAuthorizedConselhoEspecial = !isProfessorComum && (
+  ));
+  const isAuthorizedConselhoEspecial = isSupervisorReadOnly || (!isProfessorComum && (
     ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG'].includes(roleNorm) ||
     roleNorm.includes('VICE')
-  );
-  const isAuthorizedAuditoria = roleNorm === 'DIRETOR' || roleNorm === 'SENIOR_GOE' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
+  ));
+  const isAuthorizedAuditoria = isSupervisorReadOnly || roleNorm === 'DIRETOR' || roleNorm === 'SENIOR_GOE' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
   const isAuthorizedGeradorHorarioDirecao = roleNorm === 'DIRETOR' || roleNorm === 'VICE_DIRETOR' || roleNorm.includes('VICE');
   const isAuthorizedAEE =
+    isSupervisorReadOnly ||
     roleNorm === 'DIRETOR' ||
     roleNorm === 'SENIOR_GOE' ||
     roleNorm === 'GOE' ||
@@ -323,6 +325,15 @@ export default function App() {
 
   return (
     <div className="w-full h-full min-h-screen bg-transparent text-slate-800 font-sans">
+      {isSupervisorReadOnly && (
+        <div className="bg-slate-900 text-slate-100 border-b border-slate-700/80 px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 print:hidden">
+          <i className="fa-solid fa-eye text-cyan-400"></i>
+          <span>
+            <strong className="font-bold text-white">Supervisor de Ensino · Modo Somente Leitura</strong>
+            <span className="hidden sm:inline text-slate-300"> — Consulta liberada nos módulos escolares; cadastros, edições e exclusões estão desativados.</span>
+          </span>
+        </div>
+      )}
       {!isOnline && (
         <div className="bg-amber-500 text-amber-950 px-4 py-2 text-xs font-bold flex items-center justify-center gap-2 shadow-md sticky top-0 z-50">
           <i className="fa-solid fa-triangle-exclamation"></i>

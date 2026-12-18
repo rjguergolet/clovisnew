@@ -402,18 +402,22 @@ export default function SubstituicaoPEI() {
     window.addEventListener('storage', syncRole);
     window.addEventListener('taborrolechange', syncRole);
     window.addEventListener('clovis_role_changed', syncRole);
+    window.addEventListener('clovis_simulated_user_changed', syncRole);
     return () => {
       window.removeEventListener('storage', syncRole);
       window.removeEventListener('taborrolechange', syncRole);
       window.removeEventListener('clovis_role_changed', syncRole);
+      window.removeEventListener('clovis_simulated_user_changed', syncRole);
     };
   }, []);
 
   const roleNorm = String(userRole || 'PROFESSOR').toUpperCase().trim().replace(/-/g, '_');
-  const temAcessoSubstituicao = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG'].some(
+  const isSupervisorSomenteLeitura = roleNorm === 'SUPERVISOR_ENSINO' || roleNorm.includes('SUPERVISOR');
+  const podeGerirSubstituicao = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG'].some(
     r => roleNorm === r || roleNorm.includes(r)
   );
-  const podeEditar = temAcessoSubstituicao;
+  const temAcessoSubstituicao = isSupervisorSomenteLeitura || podeGerirSubstituicao;
+  const podeEditar = !isSupervisorSomenteLeitura && podeGerirSubstituicao;
 
   // Carregar collection 'substituicoes_diarias' com Cache Agressivo (Zero Reads desnecessários)
   const carregarSubstituicoes = useCallback(async (forceServer = false) => {

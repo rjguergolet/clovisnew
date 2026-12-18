@@ -47,7 +47,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Evasão & Tripla Frequência',
     subtitulo: 'SED × Mapão × Diária + Busca Ativa',
     icon: 'fa-solid fa-heart-pulse',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA', 'SUPERVISOR_ENSINO']
   },
   {
     id: 'dash-academico',
@@ -55,7 +55,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Desempenho Acadêmico',
     subtitulo: 'Conselho, Heatmap & Dispersão',
     icon: 'fa-solid fa-graduation-cap',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA', 'SUPERVISOR_ENSINO']
   },
   {
     id: 'dash-pontualidade',
@@ -63,7 +63,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Pontualidade & Atrasos',
     subtitulo: 'Reincidência, Horários & Saídas',
     icon: 'fa-solid fa-clock',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA', 'SUPERVISOR_ENSINO']
   },
   {
     id: 'dash-convivencia',
@@ -71,7 +71,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Clima & Conviva SP',
     subtitulo: 'Ocorrências & Conformidade',
     icon: 'fa-solid fa-shield-halved',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SUPERVISOR_ENSINO']
   },
   {
     id: 'dash-pei',
@@ -79,7 +79,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Gestão Pedagógica PEI',
     subtitulo: 'Tutoria, Clubes, Eletivas & PV',
     icon: 'fa-solid fa-compass',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SUPERVISOR_ENSINO']
   },
   {
     id: 'dash-docente',
@@ -87,7 +87,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Operacional Docente',
     subtitulo: 'Janelas, Grade & Substituições',
     icon: 'fa-solid fa-chalkboard-user',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'SECRETARIA', 'SUPERVISOR_ENSINO']
   },
   {
     id: 'dash-governanca',
@@ -95,7 +95,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Governança & Auditoria',
     subtitulo: 'PDCA, Agenda & Saúde da Base',
     icon: 'fa-solid fa-list-check',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'SUPERVISOR_ENSINO']
   },
   {
     id: 'dash-aprovacao',
@@ -103,7 +103,7 @@ const DASHBOARD_TABS: TabMeta[] = [
     titulo: 'Aprovação & Retenção SP',
     subtitulo: 'LDB 75% · Nota 5,0 · Risco Iminente',
     icon: 'fa-solid fa-scale-balanced',
-    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA']
+    rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SECRETARIA', 'SUPERVISOR_ENSINO']
   }
 ];
 
@@ -182,6 +182,7 @@ export default function CentralInteligenciaDashboards({
   const [eventosAgenda, setEventosAgenda] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [capacidadesPEI, setCapacidadesPEI] = useState<Record<string, any>>({});
+  const [regrasTutoriaPEI, setRegrasTutoriaPEI] = useState<Record<string, any>>({});
   const [indisponibilidade, setIndisponibilidade] = useState<Record<string, any>>({});
   const [ultimaSincronizacao, setUltimaSincronizacao] = useState<string>('');
 
@@ -236,7 +237,8 @@ export default function CentralInteligenciaDashboards({
         capDoc,
         indispDoc,
         cadastroProfsDoc,
-        gradeCustomDoc
+        gradeCustomDoc,
+        regrasTutoriaDoc
       ] = await Promise.all([
         alunosCache ? Promise.resolve(alunosCache) : safeGetDocs('alunos'),
         safeGetDocs('ocorrencias'),
@@ -254,7 +256,8 @@ export default function CentralInteligenciaDashboards({
         safeGetDoc('configuracoes', 'capacidadesPEI'),
         safeGetDoc('config_escola', 'indisponibilidade_professores'),
         safeGetDoc('config_escola', 'cadastro_professores'),
-        safeGetDoc('config_escola', 'grade_horarios_custom')
+        safeGetDoc('config_escola', 'grade_horarios_custom'),
+        safeGetDoc('config_escola', 'regras_tutoria_pei')
       ]);
 
       if (!alunosCache && Array.isArray(alunosDb) && alunosDb.length > 0) {
@@ -342,6 +345,7 @@ export default function CentralInteligenciaDashboards({
       setEventosAgenda(eventosDbVig);
       setAuditLogs(auditDb);
       setCapacidadesPEI(capFinal);
+      setRegrasTutoriaPEI(regrasTutoriaDoc || {});
       setIndisponibilidade(indispDoc?.matriz || indispDoc || {});
       setUltimaSincronizacao(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
     } catch (err) {
@@ -358,9 +362,11 @@ export default function CentralInteligenciaDashboards({
     };
     window.addEventListener('clovis_ano_letivo_changed', onReloadAno);
     window.addEventListener('studentsdataupdated', onReloadAno);
+    window.addEventListener('usuariosupdated', onReloadAno);
     return () => {
       window.removeEventListener('clovis_ano_letivo_changed', onReloadAno);
       window.removeEventListener('studentsdataupdated', onReloadAno);
+      window.removeEventListener('usuariosupdated', onReloadAno);
     };
   }, [carregarDados]);
 
@@ -649,8 +655,24 @@ export default function CentralInteligenciaDashboards({
           alunos={alunosFiltrados}
           buscaAtivaDocs={buscaAtivaDocs}
           userRoleNorm={roleNorm}
-          onAbrirBuscaAtiva={(al) => setAlunoBuscaAtivaModal(al)}
-          onAbrirChamadaDiaria={() => setChamadaModalAberta(true)}
+          onAbrirBuscaAtiva={(al) => {
+            if (roleNorm === 'SUPERVISOR_ENSINO') {
+              if (typeof (window as any).showToast === 'function') {
+                (window as any).showToast('Modo Somente Leitura (Supervisor de Ensino): não é permitido registrar ações de Busca Ativa.', 'warning');
+              }
+              return;
+            }
+            setAlunoBuscaAtivaModal(al);
+          }}
+          onAbrirChamadaDiaria={() => {
+            if (roleNorm === 'SUPERVISOR_ENSINO') {
+              if (typeof (window as any).showToast === 'function') {
+                (window as any).showToast('Modo Somente Leitura (Supervisor de Ensino): não é permitido alterar a chamada diária.', 'warning');
+              }
+              return;
+            }
+            setChamadaModalAberta(true);
+          }}
         />
       )}
 
@@ -677,8 +699,16 @@ export default function CentralInteligenciaDashboards({
       {tabAtivaValida === 'dash-pei' && (
         <Dashboard5PEI
           alunos={alunosFiltrados}
+          alunosBaseCompleta={alunosNormalizados}
+          horarios={horarios}
           professores={professores}
+          usuarios={usuarios}
           capacidadesPEI={capacidadesPEI}
+          regrasTutoria={regrasTutoriaPEI}
+          onRegrasTutoriaSaved={async (novas) => {
+            setRegrasTutoriaPEI(novas);
+            await carregarDados(true);
+          }}
         />
       )}
 
@@ -707,7 +737,15 @@ export default function CentralInteligenciaDashboards({
         <Dashboard8AprovacaoSP
           alunos={alunosFiltrados}
           userRoleNorm={roleNorm}
-          onAbrirBuscaAtiva={(al) => setAlunoBuscaAtivaModal(al)}
+          onAbrirBuscaAtiva={(al) => {
+            if (roleNorm === 'SUPERVISOR_ENSINO') {
+              if (typeof (window as any).showToast === 'function') {
+                (window as any).showToast('Modo Somente Leitura (Supervisor de Ensino): não é permitido registrar ações de Busca Ativa.', 'warning');
+              }
+              return;
+            }
+            setAlunoBuscaAtivaModal(al);
+          }}
         />
       )}
 

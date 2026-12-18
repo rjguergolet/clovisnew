@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { db, collection, getDocs, setDoc, doc, onSnapshot } from '../lib/database';
 import { getAuthHeaders } from '../lib/auth';
 import { notifyCollectionChanged } from '../lib/mongoDatabaseBridge';
-import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
+import { obterUsuarioAtivoCompleto, isPerfilSomenteLeitura } from '../modules/authHelper';
 import { isAlunoAtivo } from '../utils';
 import { checkDayStatus, DayStatusResult } from './agendaConstants';
 import { obterAnoLetivoVigente, ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
@@ -1383,7 +1383,23 @@ export default function PresencaDiariaIA() {
     };
   }, [alunosNoSegmento, turmaSelecionada]);
 
-  const podeEditarAgora = podeLancarNoDia && !carregandoDia && registrosDataCarregada === dataSelecionada;
+  const [isSupervisorReadOnly, setIsSupervisorReadOnly] = useState<boolean>(() => isPerfilSomenteLeitura());
+
+  useEffect(() => {
+    const syncReadOnly = () => setIsSupervisorReadOnly(isPerfilSomenteLeitura());
+    window.addEventListener('taborrolechange', syncReadOnly);
+    window.addEventListener('clovis_role_changed', syncReadOnly);
+    window.addEventListener('clovis_simulated_user_changed', syncReadOnly);
+    window.addEventListener('storage', syncReadOnly);
+    return () => {
+      window.removeEventListener('taborrolechange', syncReadOnly);
+      window.removeEventListener('clovis_role_changed', syncReadOnly);
+      window.removeEventListener('clovis_simulated_user_changed', syncReadOnly);
+      window.removeEventListener('storage', syncReadOnly);
+    };
+  }, []);
+
+  const podeEditarAgora = !isSupervisorReadOnly && podeLancarNoDia && !carregandoDia && registrosDataCarregada === dataSelecionada;
 
   // Ação: Alterar status individual
   const handleAlterarStatus = (
@@ -1391,6 +1407,12 @@ export default function PresencaDiariaIA() {
     novoStatus: StatusPresenca,
     extras?: { horarioAtraso?: string; motivoLicenca?: string }
   ) => {
+    if (isSupervisorReadOnly) {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Modo Somente Leitura (Supervisor de Ensino): não é permitido alterar a chamada diária.', 'warning');
+      }
+      return;
+    }
     if (carregandoDia || registrosDataCarregada !== dataSelecionada) {
       if (typeof (window as any).showToast === 'function') {
         (window as any).showToast('Aguarde carregar os dados desta data antes de lançar a chamada.', 'info');

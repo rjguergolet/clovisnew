@@ -909,6 +909,16 @@
         const cargoStr = String(cargoOuRole || "").toUpperCase();
         const nomeLower = String(nome || "").toLowerCase();
 
+        // 0. Supervisor de Ensino (Somente Leitura - Ardósia / Ciano)
+        if (roleNorm === "SUPERVISOR_ENSINO" || cargoStr.includes("SUPERVISOR") || cargoStr.includes("SUPERVISÃO") || cargoStr.includes("SUPERVISAO")) {
+          return {
+            role: "SUPERVISOR_ENSINO",
+            label: "Supervisor de Ensino",
+            badgeClass: "bg-slate-100 text-slate-900 border-slate-300 ring-1 ring-slate-400/30",
+            icon: '<i class="fa-solid fa-eye text-cyan-700 text-[10px]"></i>'
+          };
+        }
+
         // 1. Direção Escolar / Sênior/GOE (Âmbar / Dourado Real)
         if (roleNorm === "SENIOR_GOE" || cargoStr.includes("SENIOR") || cargoStr.includes("SÊNIOR") || /\bGOE\b/.test(cargoStr) || cargoStr.includes("EXTENDIDO") || cargoStr.includes("ESTENDIDO")) {
           return {
@@ -2010,6 +2020,7 @@
               "CGPG": "CGPG",
               "PAAC": "PAAC",
               "SECRETARIA": "Secretaria",
+              "SUPERVISOR_ENSINO": "Supervisor de Ensino",
               "COORDENACAO": "Coordenação"
             };
             rotuloAlvoCurto = r.destinatarios_cargos.map(c => mapCargos[c] || c).join(", ");
@@ -2348,6 +2359,7 @@
               "CGPG": "CGPG",
               "PAAC": "PAAC",
               "SECRETARIA": "Secretaria",
+              "SUPERVISOR_ENSINO": "Supervisor de Ensino",
               "COORDENACAO": "Coordenação"
             };
             const nomesCargos = cargosSelecionados.map(c => labelsMap[c] || c);
@@ -3371,7 +3383,8 @@
         PROFESSOR: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
         PROF_AEE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
         PROF_RECOMPOSICAO: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
-        SECRETARIA: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-docente", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "horarios", "substituicao-pei"]
+        SECRETARIA: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-docente", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "horarios", "substituicao-pei"],
+        SUPERVISOR_ENSINO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"]
       };
 
       // Normaliza qualquer string de cargo/nível para um dos perfis oficiais
@@ -3379,6 +3392,7 @@
         if (!rawRole) return "PROFESSOR";
         const str = String(rawRole).trim().toUpperCase();
         const strSemAcento = str.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        if (strSemAcento === "SUPERVISOR_ENSINO" || strSemAcento === "SUPERVISOR DE ENSINO" || strSemAcento === "SUPERVISOR" || strSemAcento.includes("SUPERVISOR") || strSemAcento.includes("SUPERVISAO")) return "SUPERVISOR_ENSINO";
         if (str === "SENIOR_GOE" || str === "SÊNIOR/GOE" || str === "SENIOR/GOE" || str === "GOE" || str === "SÊNIOR" || str === "SENIOR" || str.includes("SENIOR") || str.includes("SÊNIOR") || /\bGOE\b/.test(str) || str === "EXTENDIDO" || str === "ESTENDIDO" || str.includes("EXTENDIDO") || str.includes("ESTENDIDO")) return "SENIOR_GOE";
         if (str === "DIRETOR" || str === "DIREÇÃO" || str === "DIRECAO") return "DIRETOR";
         if (str.includes("VICE") || str === "VICE_DIRETOR" || str === "VICE-DIRETOR") return "VICE_DIRETOR";
@@ -4251,7 +4265,8 @@
       window.aplicarTravasEdicaoFichaAluno = function() {
         const role = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
         const roleNormLock = window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase();
-        const isProfessor = ["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(roleNormLock);
+        const isSupervisor = (roleNormLock === "SUPERVISOR_ENSINO");
+        const isProfessor = isSupervisor || ["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC"].includes(roleNormLock);
         const isCGPG = (roleNormLock === "CGPG");
 
         const elStatus = document.getElementById("modal-edit-status");
@@ -4389,6 +4404,20 @@
           const temFotoAtual = Boolean(validarFotoDossieDataUrl(window.currentAlunoModalData?.foto));
           btnRemoverFoto.classList.toggle("hidden", !(podeRemoverFoto && temFotoAtual));
         }
+
+        // Trava completa somente leitura no Dossiê para SUPERVISOR_ENSINO
+        const idsSomenteLeituraDossie = [
+          "btn-modal-foto-camera",
+          "btn-modal-foto-upload",
+          "box-dossie-registrar-nova-acao",
+          "form-dossie-busca-ativa-rapida",
+          "btn-abrir-importar-boletim-pdf-modal",
+          "btn-abrir-digitar-boletim-modal"
+        ];
+        idsSomenteLeituraDossie.forEach(idEl => {
+          const el = document.getElementById(idEl);
+          if (el) el.classList.toggle("hidden", isSupervisor);
+        });
       };
 
       // Função de Atualização Global de Permissões e Visibilidade de Abas (RBAC Estrito no DOM)
@@ -4548,7 +4577,11 @@
         const btnAtribuirLote = document.getElementById("btn-atribuir-lote");
 
         const roleNormAlunos = window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase();
-        if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC", "CGPG"].includes(roleNormAlunos)) {
+        const isSupervisorLeitura = roleNormAlunos === "SUPERVISOR_ENSINO";
+        if (typeof document !== "undefined" && document.body) {
+          document.body.classList.toggle("clovis-read-only-supervisor", isSupervisorLeitura);
+        }
+        if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "PROFESSOR_PAAC", "CGPG", "SUPERVISOR_ENSINO"].includes(roleNormAlunos)) {
           if (btnNovoAluno) btnNovoAluno.classList.add("hidden");
           if (btnImportarSed) btnImportarSed.classList.add("hidden");
           if (btnModoPlanilha) btnModoPlanilha.classList.add("hidden");
@@ -4557,6 +4590,22 @@
           if (btnImportarSed) btnImportarSed.classList.remove("hidden");
           if (btnModoPlanilha) btnModoPlanilha.classList.remove("hidden");
         }
+
+        // Ocultar controles de criação/importação nas abas legadas (Mural, Registros, Secretaria) quando Supervisor de Ensino
+        const idsBloqueadosSupervisor = [
+          "btn-novo-recado-mural",
+          "btn-tutoria-coletiva-massa",
+          "btn-ocorrencia-coletiva-massa",
+          "btn-lancar-atrasos-massa",
+          "card-novo-registro-ocorrencia",
+          "painel-frequencia-diaria-sed",
+          "btn-processar-freq",
+          "btn-processar-fechamento-notas"
+        ];
+        idsBloqueadosSupervisor.forEach(idEl => {
+          const el = document.getElementById(idEl);
+          if (el) el.classList.toggle("hidden", isSupervisorLeitura);
+        });
 
         // Controle de visibilidade para ações em massa (DIRETOR / SENIOR_GOE / VICE_DIRETOR)
         document.querySelectorAll(".secao-direcao-massa").forEach(el => {
@@ -4593,10 +4642,10 @@
           renderTableRows(window.lastFilteredStudentsData);
         }
 
-        // 4a. Visibilidade da Central Operacional de Prioridades — Busca Ativa (Exclusivo DIRETOR, SENIOR_GOE, VICE_DIRETOR e SECRETARIA)
+        // 4a. Visibilidade da Central Operacional de Prioridades — Busca Ativa (Exclusivo DIRETOR, SENIOR_GOE, VICE_DIRETOR, SECRETARIA e SUPERVISOR_ENSINO em leitura)
         const podeVerCentralBa = typeof window.podeAcessarCentralPrioridadesBa === "function"
           ? window.podeAcessarCentralPrioridadesBa()
-          : ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "SECRETARIA"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase());
+          : ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "SECRETARIA", "SUPERVISOR_ENSINO"].includes(window.normalizarUserRole ? window.normalizarUserRole(role) : String(role || "").toUpperCase());
         const btnCentralBa = document.getElementById("btn-central-prioridades-ba");
         const modalCentralBa = document.getElementById("modal-central-prioridades-ba");
         if (btnCentralBa) {
@@ -4652,10 +4701,10 @@
           navAdminLabel.textContent = podeVerConfigAdmin ? "Configurações & Banco" : "Alterar Minha Senha";
         }
 
-        // 7. Acesso ao Módulo de Auditoria (Exclusivo para DIRETOR / SENIOR_GOE)
+        // 7. Acesso ao Módulo de Auditoria (DIRETOR / SENIOR_GOE / VICE_DIRETOR / SUPERVISOR_ENSINO)
         const btnAuditoria = document.getElementById("container-btn-auditoria");
         if (btnAuditoria) {
-          if (role === "DIRETOR" || role === "SENIOR_GOE" || role === "VICE_DIRETOR") {
+          if (role === "DIRETOR" || role === "SENIOR_GOE" || role === "VICE_DIRETOR" || role === "SUPERVISOR_ENSINO") {
             btnAuditoria.classList.remove("hidden");
           } else {
             btnAuditoria.classList.add("hidden");
@@ -14650,6 +14699,25 @@ Yasmin Seline`;
                 </div>`;
             }
 
+            const tCfg = u.tutoriaConfig && typeof u.tutoriaConfig === "object" ? u.tutoriaConfig : null;
+            let tutoriaResumoHtml = "";
+            if (tCfg) {
+              if (!tCfg.podeSerTutor) {
+                tutoriaResumoHtml = `<div class="text-[10px] text-slate-400 mt-0.5">Tutoria PEI: Não habilitado</div>`;
+              } else {
+                const segsCurto = (Array.isArray(tCfg.segmentos) ? tCfg.segmentos : [])
+                  .map(s => String(s).toUpperCase().includes("MÉDIO") || String(s).toUpperCase().includes("MEDIO") ? "EM" : "EF")
+                  .join(" + ") || "EF";
+                if (tCfg.ehExcecao) {
+                  const limTxt = tCfg.limiteExcecao ? ` · máx. ${tCfg.limiteExcecao}` : "";
+                  tutoriaResumoHtml = `<div class="text-[10px] text-amber-700 font-semibold mt-0.5">Tutoria: Exceção (${tCfg.motivoExcecao || "Gestão"}${limTxt})</div>`;
+                } else {
+                  tutoriaResumoHtml = `<div class="text-[10px] text-emerald-700 font-semibold mt-0.5">Tutor PEI · ${segsCurto}</div>`;
+                }
+              }
+            }
+            vinculoHtml += tutoriaResumoHtml;
+
             // Botão Excluir renderizado apenas para DIRETOR
             const btnExcluirHtml = isDiretor ? `
               <button 
@@ -14744,14 +14812,49 @@ Yasmin Seline`;
         if (elNovaSenha) elNovaSenha.value = "";
         if (elConfirmarSenha) elConfirmarSenha.value = "";
 
+        const containerTutoria = document.getElementById("container-modal-user-tutoria");
+        const elPodeTutor = document.getElementById("modal-user-pode-tutor");
+        const boxTutorDetalhes = document.getElementById("modal-user-tutoria-detalhes");
+        const elTutorSeg = document.getElementById("modal-user-tutor-segmento");
+        const elTutorExcecao = document.getElementById("modal-user-tutor-excecao");
+        const boxTutorExcecao = document.getElementById("modal-user-tutoria-excecao-campos");
+        const elTutorMotivo = document.getElementById("modal-user-tutor-motivo");
+        const elTutorLimite = document.getElementById("modal-user-tutor-limite");
+
+        if (elPodeTutor) {
+          const cfg = user.tutoriaConfig && typeof user.tutoriaConfig === "object" ? user.tutoriaConfig : null;
+          const cargoUp = String(user.cargo || user.nivel || "").toUpperCase();
+          const ehGestaoPadrao = ["DIRETOR", "VICE_DIRETOR", "CGPG"].includes(cargoUp);
+          const podeVal = cfg ? Boolean(cfg.podeSerTutor) : (ehGestaoPadrao || cargoUp === "PROFESSOR" || cargoUp === "PROFESSOR_PAAC");
+          elPodeTutor.checked = podeVal;
+          if (boxTutorDetalhes) boxTutorDetalhes.classList.toggle("hidden", !podeVal);
+
+          const segs = Array.isArray(cfg?.segmentos) ? cfg.segmentos : [];
+          const temEF = segs.some(s => String(s).toUpperCase().includes("FUNDAMENTAL"));
+          const temEM = segs.some(s => String(s).toUpperCase().includes("MÉDIO") || String(s).toUpperCase().includes("MEDIO"));
+          if (elTutorSeg) {
+            elTutorSeg.value = temEF && temEM ? "AMBOS" : temEM ? "EM" : ehGestaoPadrao && !cfg ? "AMBOS" : "EF";
+          }
+
+          const ehExc = cfg ? Boolean(cfg.ehExcecao) : ehGestaoPadrao;
+          if (elTutorExcecao) elTutorExcecao.checked = ehExc;
+          if (boxTutorExcecao) boxTutorExcecao.classList.toggle("hidden", !ehExc);
+          if (elTutorMotivo) elTutorMotivo.value = cfg?.motivoExcecao || "Equipe Gestora";
+          if (elTutorLimite) {
+            elTutorLimite.value = cfg?.limiteExcecao ? String(cfg.limiteExcecao) : (ehExc && !cfg ? "8" : "");
+          }
+        }
+
         if (!isDiretor) {
           if (elEmail) elEmail.readOnly = true;
           if (containerNivel) containerNivel.classList.add("hidden");
           if (containerProfVinculado) containerProfVinculado.classList.add("hidden");
+          if (containerTutoria) containerTutoria.classList.add("hidden");
         } else {
           if (elEmail) elEmail.readOnly = false;
           if (containerNivel) containerNivel.classList.remove("hidden");
           if (containerProfVinculado) containerProfVinculado.classList.remove("hidden");
+          if (containerTutoria) containerTutoria.classList.remove("hidden");
         }
 
         if (modal) modal.classList.remove("hidden");
@@ -14875,6 +14978,34 @@ Yasmin Seline`;
           }
           if (isDiretor) {
             updateData.professorVinculado = profVinculadoSel;
+
+            const elPodeTutor = document.getElementById("modal-user-pode-tutor");
+            if (elPodeTutor) {
+              const podeSerTutor = Boolean(elPodeTutor.checked);
+              const segSel = document.getElementById("modal-user-tutor-segmento")?.value || "EF";
+              const segmentos = !podeSerTutor
+                ? []
+                : segSel === "AMBOS"
+                ? ["Ensino Fundamental", "Ensino Médio"]
+                : segSel === "EM"
+                ? ["Ensino Médio"]
+                : ["Ensino Fundamental"];
+              const ehExcecao = podeSerTutor && Boolean(document.getElementById("modal-user-tutor-excecao")?.checked);
+              const motivoExcecao = ehExcecao ? (document.getElementById("modal-user-tutor-motivo")?.value || "Equipe Gestora") : "";
+              const limRaw = document.getElementById("modal-user-tutor-limite")?.value;
+              const limiteExcecao = ehExcecao && limRaw && Number(limRaw) > 0 ? Number(limRaw) : null;
+              const prevTutoria = usuariosCacheMap[docId]?.tutoriaConfig || {};
+
+              updateData.tutoriaConfig = {
+                podeSerTutor,
+                segmentos,
+                ehExcecao,
+                limiteExcecao,
+                motivoExcecao,
+                ...(prevTutoria.nomeTutorVinculado ? { nomeTutorVinculado: prevTutoria.nomeTutorVinculado } : {}),
+                atualizadoEm: new Date().toISOString()
+              };
+            }
           }
 
           if (novaSenha) {
@@ -14882,6 +15013,7 @@ Yasmin Seline`;
           }
 
           await updateDoc(doc(db, "usuarios", docId), updateData);
+          window.dispatchEvent(new CustomEvent("usuariosupdated"));
 
           // Se for o próprio usuário, atualizar localStorage
           const usuarioSalvoStr = localStorage.getItem("usuarioLogado");
@@ -15219,7 +15351,9 @@ Yasmin Seline`;
           const cRawUpper = cargoRaw.toUpperCase().trim();
           const cSemAcento = cRawUpper.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
           const cUpper = cSemAcento.replace(/[^A-Z0-9_]/g, "_");
-          if (cRawUpper.includes("SENIOR") || cRawUpper.includes("SÊNIOR") || /\bGOE\b/.test(cRawUpper) || cUpper.includes("EXTENDIDO") || cUpper.includes("ESTENDIDO")) {
+          if (cSemAcento === "SUPERVISOR_ENSINO" || cSemAcento.includes("SUPERVISOR") || cSemAcento.includes("SUPERVISAO")) {
+            cargoFinal = "SUPERVISOR_ENSINO";
+          } else if (cRawUpper.includes("SENIOR") || cRawUpper.includes("SÊNIOR") || /\bGOE\b/.test(cRawUpper) || cUpper.includes("EXTENDIDO") || cUpper.includes("ESTENDIDO")) {
             cargoFinal = "SENIOR_GOE";
           } else if (cUpper.includes("DIRETOR") && !cUpper.includes("VICE")) {
             cargoFinal = "DIRETOR";
@@ -15237,7 +15371,7 @@ Yasmin Seline`;
             cargoFinal = "PROF_RECOMPOSICAO";
           } else if (cUpper.includes("PROFESSOR")) {
             cargoFinal = "PROFESSOR";
-          } else if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PROFESSOR_PAAC", "SECRETARIA"].includes(cUpper)) {
+          } else if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PROFESSOR_PAAC", "SECRETARIA", "SUPERVISOR_ENSINO"].includes(cUpper)) {
             cargoFinal = cUpper;
           }
 
@@ -20054,7 +20188,7 @@ Yasmin Seline`;
           const docsAee = aluno.documentosAee || null;
           const roleAeeRaw = window.obterRoleAtual ? window.obterRoleAtual() : "";
           const roleAeeDossie = window.normalizarUserRole ? window.normalizarUserRole(roleAeeRaw) : String(roleAeeRaw || "").toUpperCase().trim();
-          const podeAbrirModuloAee = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(roleAeeDossie);
+          const podeAbrirModuloAee = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE", "SUPERVISOR_ENSINO"].includes(roleAeeDossie);
           const podeAbrirPei = ["PROFESSOR", "PROF_RECOMPOSICAO", "PAAC"].includes(roleAeeDossie);
           const bimsLista = ["1B", "2B", "3B", "4B"];
 
@@ -20723,7 +20857,7 @@ Yasmin Seline`;
       window.podeAcessarCentralPrioridadesBa = function() {
         const roleRaw = typeof window.obterRoleAtual === "function" ? window.obterRoleAtual() : "PROFESSOR";
         const role = typeof window.normalizarUserRole === "function" ? window.normalizarUserRole(roleRaw) : String(roleRaw || "").toUpperCase().trim();
-        return role === "DIRETOR" || role === "SENIOR_GOE" || role === "VICE_DIRETOR" || role === "SECRETARIA";
+        return role === "DIRETOR" || role === "SENIOR_GOE" || role === "VICE_DIRETOR" || role === "SECRETARIA" || role === "SUPERVISOR_ENSINO";
       };
 
       function extrairWhatsAppLinkBuscaAtiva(aluno, item) {

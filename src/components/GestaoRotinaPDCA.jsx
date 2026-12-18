@@ -139,7 +139,7 @@ const FREQUENCIAS = [
   }
 ];
 
-const PERFIS_AUTORIZADOS_PDCA = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC'];
+const PERFIS_AUTORIZADOS_PDCA = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'SUPERVISOR_ENSINO'];
 
 const hierarquiaVisibilidade = {
   'DIRETOR': ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'TODA A EQUIPE'],
@@ -906,6 +906,8 @@ export default function GestaoRotinaPDCA() {
   const getNormalizedCargo = (raw) => {
     if (!raw) return 'PROFESSOR';
     const str = String(raw).toUpperCase().trim().replace(/-/g, '_');
+    const strSemAcento = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if (strSemAcento === 'SUPERVISOR_ENSINO' || strSemAcento.includes('SUPERVISOR') || strSemAcento.includes('SUPERVISAO')) return 'SUPERVISOR_ENSINO';
     if (str.includes('SENIOR') || str.includes('SÊNIOR') || /\bGOE\b/.test(str) || str.includes('EXTENDIDO') || str.includes('ESTENDIDO')) return 'SENIOR_GOE';
     if (str.includes('VICE')) return 'VICE_DIRETOR';
     if (str.includes('DIRETOR') || str.includes('DIRECAO') || str.includes('DIREÇÃO')) return 'DIRETOR';
@@ -918,15 +920,18 @@ export default function GestaoRotinaPDCA() {
 
   const cargoBruto = String(userRole || '').toUpperCase().trim();
   const cargoLogado = getNormalizedCargo(cargoBruto);
+  const isSomenteLeituraSupervisor = cargoLogado === 'SUPERVISOR_ENSINO';
 
   // CONTROLE ESTRITO DE ACESSO ("Só pra quem tem que ter acesso a isso")
   const isAuthorized = PERFIS_AUTORIZADOS_PDCA.includes(cargoLogado);
-  const podeGerenciarEquipe = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(cargoLogado);
-  const podeDuplicar = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(cargoLogado);
-  const podeRenovarCiclo = ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(cargoLogado);
-  const podeExcluirTarefa = typeof window !== 'undefined' && typeof window.podeExcluir === 'function'
-    ? window.podeExcluir()
-    : ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(cargoLogado);
+  const podeGerenciarEquipe = !isSomenteLeituraSupervisor && ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(cargoLogado);
+  const podeDuplicar = !isSomenteLeituraSupervisor && ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(cargoLogado);
+  const podeRenovarCiclo = !isSomenteLeituraSupervisor && ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG'].includes(cargoLogado);
+  const podeExcluirTarefa = !isSomenteLeituraSupervisor && (
+    typeof window !== 'undefined' && typeof window.podeExcluir === 'function'
+      ? window.podeExcluir()
+      : ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR'].includes(cargoLogado)
+  );
 
   // Carregar lista de usuários da equipe autorizada
   useEffect(() => {
@@ -1121,7 +1126,7 @@ export default function GestaoRotinaPDCA() {
     if (!targetRaw) return true;
     const target = String(targetRaw).toUpperCase().trim();
 
-    if (cargoLogado === 'DIRETOR' || cargoLogado === 'SENIOR_GOE') return true;
+    if (cargoLogado === 'DIRETOR' || cargoLogado === 'SENIOR_GOE' || cargoLogado === 'SUPERVISOR_ENSINO') return true;
 
     const userEmailLogado = getCurrentUserEmail();
     const userDetails =

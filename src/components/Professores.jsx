@@ -142,6 +142,10 @@ function lerArquivoComoDataURL(file) {
 
 export function getHierarchyInfo(cargoRaw) {
   const c = String(cargoRaw || '').toUpperCase().trim();
+  const cSemAcentoSup = c.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (cSemAcentoSup === 'SUPERVISOR_ENSINO' || cSemAcentoSup.includes('SUPERVISOR') || cSemAcentoSup.includes('SUPERVISAO')) {
+    return { nivel: 1, cargo: 'SUPERVISOR_ENSINO', rotulo: 'Supervisor de Ensino (Somente Leitura)', somenteLeitura: true };
+  }
   if (c === 'SENIOR_GOE' || c === 'SÊNIOR/GOE' || c === 'SENIOR/GOE' || c === 'GOE' || c === 'SÊNIOR' || c === 'SENIOR' || c.includes('SENIOR') || c.includes('SÊNIOR') || /\bGOE\b/.test(c) || c.includes('EXTENDIDO') || c.includes('ESTENDIDO')) {
     return { nivel: 1, cargo: 'SENIOR_GOE', rotulo: 'Sênior/GOE' };
   }
@@ -235,6 +239,7 @@ export default function Professores({ userRole }) {
   }, [currentRoleRaw]);
 
   const viewerNivel = hierarquiaAtual.nivel;
+  const isSomenteLeitura = hierarquiaAtual.cargo === 'SUPERVISOR_ENSINO' || Boolean(hierarquiaAtual.somenteLeitura);
   const isAuthorized = viewerNivel <= 5;
 
   // 1. Carregar Professores e Usuários da Coleção "usuarios"
@@ -1214,45 +1219,47 @@ export default function Professores({ userRole }) {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleAbrirImportarApoio()}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-              title="Enviar um ou mais PDFs de Apoio Presencial para resumir com IA e registrar"
-            >
-              <i className="fa-solid fa-file-pdf text-xs"></i>
-              <span>Importar Apoio (PDF + IA)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAbrirNovaAnotacao()}
-              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              <i className="fa-solid fa-plus text-xs"></i>
-              <span>Nova Anotação</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFormCadastro({
-                  id: '',
-                  nome: '',
-                  email: '',
-                  cargo: 'Professor PEI',
-                  disciplina: 'Língua Portuguesa',
-                  telefone: '',
-                  habilitarLogin: true,
-                  senha: ''
-                });
-                setModalCadastro(true);
-              }}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200/80 text-slate-800 font-semibold text-xs rounded-xl border border-slate-200/80 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              <i className="fa-solid fa-user-plus text-xs text-indigo-600"></i>
-              <span>Cadastrar / Vincular</span>
-            </button>
-          </div>
+          {!isSomenteLeitura && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleAbrirImportarApoio()}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                title="Enviar um ou mais PDFs de Apoio Presencial para resumir com IA e registrar"
+              >
+                <i className="fa-solid fa-file-pdf text-xs"></i>
+                <span>Importar Apoio (PDF + IA)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAbrirNovaAnotacao()}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <i className="fa-solid fa-plus text-xs"></i>
+                <span>Nova Anotação</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFormCadastro({
+                    id: '',
+                    nome: '',
+                    email: '',
+                    cargo: 'Professor PEI',
+                    disciplina: 'Língua Portuguesa',
+                    telefone: '',
+                    habilitarLogin: true,
+                    senha: ''
+                  });
+                  setModalCadastro(true);
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200/80 text-slate-800 font-semibold text-xs rounded-xl border border-slate-200/80 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <i className="fa-solid fa-user-plus text-xs text-indigo-600"></i>
+                <span>Cadastrar / Vincular</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Faixa de Regra de Visibilidade */}
@@ -1495,35 +1502,39 @@ export default function Professores({ userRole }) {
                         <span>Dossiê ({qtdAnotacoes})</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleAbrirNovaAnotacao(prof)}
-                        className="p-2 w-9 h-9 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 font-semibold text-xs rounded-xl transition-colors flex items-center justify-center cursor-pointer"
-                        title="Adicionar anotação para este professor"
-                      >
-                        <i className="fa-solid fa-plus"></i>
-                      </button>
+                      {!isSomenteLeitura && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleAbrirNovaAnotacao(prof)}
+                            className="p-2 w-9 h-9 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 font-semibold text-xs rounded-xl transition-colors flex items-center justify-center cursor-pointer"
+                            title="Adicionar anotação para este professor"
+                          >
+                            <i className="fa-solid fa-plus"></i>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFormCadastro({
-                            id: prof.id || '',
-                            nome: prof.nome || '',
-                            email: prof.email || '',
-                            cargo: prof.cargo || prof.nivel || 'Professor PEI',
-                            disciplina: prof.disciplina || 'Língua Portuguesa',
-                            telefone: prof.telefone || '',
-                            habilitarLogin: Boolean(prof.senha || prof.acesso_login),
-                            senha: prof.senha || ''
-                          });
-                          setModalCadastro(true);
-                        }}
-                        className="p-2 w-9 h-9 bg-slate-100 hover:bg-slate-200/80 text-slate-700 font-semibold text-xs rounded-xl transition-colors flex items-center justify-center cursor-pointer"
-                        title="Editar cadastro / Vincular login no sistema"
-                      >
-                        <i className="fa-solid fa-pen-to-square"></i>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormCadastro({
+                                id: prof.id || '',
+                                nome: prof.nome || '',
+                                email: prof.email || '',
+                                cargo: prof.cargo || prof.nivel || 'Professor PEI',
+                                disciplina: prof.disciplina || 'Língua Portuguesa',
+                                telefone: prof.telefone || '',
+                                habilitarLogin: Boolean(prof.senha || prof.acesso_login),
+                                senha: prof.senha || ''
+                              });
+                              setModalCadastro(true);
+                            }}
+                            className="p-2 w-9 h-9 bg-slate-100 hover:bg-slate-200/80 text-slate-700 font-semibold text-xs rounded-xl transition-colors flex items-center justify-center cursor-pointer"
+                            title="Editar cadastro / Vincular login no sistema"
+                          >
+                            <i className="fa-solid fa-pen-to-square"></i>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -2144,6 +2155,7 @@ export default function Professores({ userRole }) {
                     <option value="SENIOR_GOE">Sênior/GOE (Direção sem Config.)</option>
                     <option value="AOE">AOE (Organização Escolar)</option>
                     <option value="Secretaria">Secretaria Escolar</option>
+                    <option value="SUPERVISOR_ENSINO">Supervisor de Ensino (Somente Leitura)</option>
                     <option value="Outro">Outro Funcionário</option>
                   </select>
                 </div>

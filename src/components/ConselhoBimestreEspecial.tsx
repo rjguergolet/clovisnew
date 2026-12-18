@@ -56,6 +56,7 @@ import {
 import { exportarPautaConselhoTurmaPDF } from '../utils/conselhoEspecialPdfExport';
 import ConselhoAtaEditor from './ConselhoAtaEditor';
 import { obterAnoLetivoVigente, sincronizarAnoLetivoComServidor } from '../modules/anoLetivoHelper';
+import { isPerfilSomenteLeitura } from '../modules/authHelper';
 
 type FiltroConselho =
   | 'PAUTA'
@@ -107,6 +108,7 @@ function showFeedback(msg: string, type: 'success' | 'warning' | 'error' | 'info
 }
 
 export default function ConselhoBimestreEspecial() {
+  const [isSomenteLeitura, setIsSomenteLeitura] = useState<boolean>(() => isPerfilSomenteLeitura());
   const [anoLetivo, setAnoLetivo] = useState<number>(() => obterAnoLetivoVigente());
   const [anoVigenteSistema, setAnoVigenteSistema] = useState<number>(() => obterAnoLetivoVigente());
   const [bimestreAtivo, setBimestreAtivo] = useState<BimestreConselhoKey>('3B');
@@ -165,8 +167,19 @@ export default function ConselhoBimestreEspecial() {
         setAnoLetivo(novo);
       }
     };
+    const onRoleSync = () => setIsSomenteLeitura(isPerfilSomenteLeitura());
     window.addEventListener('clovis_ano_letivo_changed', onAnoChanged);
-    return () => window.removeEventListener('clovis_ano_letivo_changed', onAnoChanged);
+    window.addEventListener('taborrolechange', onRoleSync);
+    window.addEventListener('clovis_role_changed', onRoleSync);
+    window.addEventListener('clovis_simulated_user_changed', onRoleSync);
+    window.addEventListener('storage', onRoleSync);
+    return () => {
+      window.removeEventListener('clovis_ano_letivo_changed', onAnoChanged);
+      window.removeEventListener('taborrolechange', onRoleSync);
+      window.removeEventListener('clovis_role_changed', onRoleSync);
+      window.removeEventListener('clovis_simulated_user_changed', onRoleSync);
+      window.removeEventListener('storage', onRoleSync);
+    };
   }, []);
 
   const [baseAlunosCarregada, setBaseAlunosCarregada] = useState(false);
@@ -629,6 +642,10 @@ export default function ConselhoBimestreEspecial() {
   // Processar vários arquivos selecionados ou arrastados juntos (PDF e/ou Excel) com envio em lotes seguros
   const processarArquivosMapao = useCallback(
     async (fileList: FileList | File[]) => {
+      if (isSomenteLeitura || isPerfilSomenteLeitura()) {
+        showFeedback('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+        return;
+      }
       const files = Array.from(fileList || []);
       if (files.length === 0) return;
 
@@ -751,6 +768,10 @@ export default function ConselhoBimestreEspecial() {
       patch: Partial<DeliberacaoAlunoConselho>,
       silentToast = false
     ) => {
+      if (isSomenteLeitura || isPerfilSomenteLeitura()) {
+        showFeedback('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+        return;
+      }
       const docAlvo = turmasCombinadasRef.current.find(t => t.chaveTurmaBimestre === chaveTurma);
       if (!docAlvo) return;
 
@@ -853,6 +874,10 @@ export default function ConselhoBimestreEspecial() {
   // Salvar lote de deliberações/resultados finais e turma do ano seguinte
   const salvarDeliberacoesLote = useCallback(
     async (modo: 'PREENCHER_INTELIGENTE' | 'APROVAR_REGULARES') => {
+      if (isSomenteLeitura || isPerfilSomenteLeitura()) {
+        showFeedback('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+        return;
+      }
       if (!turmaAtualObj) return;
       const docAlvo = turmaAtualObj.doc;
       const updates: Record<string, Partial<DeliberacaoAlunoConselho>> = {};
@@ -964,6 +989,10 @@ export default function ConselhoBimestreEspecial() {
 
   // Salvar explicitamente todo o Conselho Final e turmas de destino da turma atual (para Dossiê e Virada de Ano)
   const salvarConselhoFinalCompletoTurma = useCallback(async () => {
+    if (isSomenteLeitura || isPerfilSomenteLeitura()) {
+      showFeedback('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+      return;
+    }
     if (!turmaAtualObj) return;
     const docAlvo = turmaAtualObj.doc;
     const updates: Record<string, Partial<DeliberacaoAlunoConselho>> = {};
@@ -1047,6 +1076,10 @@ export default function ConselhoBimestreEspecial() {
 
   // Salvar síntese/observações gerais da turma
   const salvarObservacoesTurma = useCallback(async () => {
+    if (isSomenteLeitura || isPerfilSomenteLeitura()) {
+      showFeedback('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+      return;
+    }
     if (!turmaAtualObj) return;
     const docAlvo = turmaAtualObj.doc;
     const chave = docAlvo.chaveTurmaBimestre;
@@ -1091,6 +1124,10 @@ export default function ConselhoBimestreEspecial() {
   // Salvar Ata do Conselho da Turma (para geração de PDF com assinaturas)
   const salvarAtaTurma = useCallback(
     async (ataData: AtaConselhoTurmaData) => {
+      if (isSomenteLeitura || isPerfilSomenteLeitura()) {
+        showFeedback('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+        return;
+      }
       if (!turmaAtualObj) return;
       const docAlvo = turmaAtualObj.doc;
       const chave = docAlvo.chaveTurmaBimestre;
@@ -1138,6 +1175,10 @@ export default function ConselhoBimestreEspecial() {
 
   // Excluir Mapão de uma turma
   const excluirTurmaConselho = useCallback(async (chave: string) => {
+    if (isSomenteLeitura || isPerfilSomenteLeitura()) {
+      showFeedback('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+      return;
+    }
     try {
       const res = await fetch(`/api/conselho-especial/turma/${encodeURIComponent(chave)}`, {
         method: 'DELETE',
@@ -1457,22 +1498,24 @@ export default function ConselhoBimestreEspecial() {
               </>
             )}
 
-            <button
-              type="button"
-              disabled={processandoUpload}
-              onClick={() => {
-                const painelJaVisivel = mostrarPainelUpload || (!carregando && turmasDoBimestre.length === 0);
-                if (painelJaVisivel) {
-                  fileInputRef.current?.click();
-                } else {
-                  setMostrarPainelUpload(true);
-                }
-              }}
-              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Subir Mapões (Juntos)</span>
-            </button>
+            {!isSomenteLeitura && (
+              <button
+                type="button"
+                disabled={processandoUpload}
+                onClick={() => {
+                  const painelJaVisivel = mostrarPainelUpload || (!carregando && turmasDoBimestre.length === 0);
+                  if (painelJaVisivel) {
+                    fileInputRef.current?.click();
+                  } else {
+                    setMostrarPainelUpload(true);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Subir Mapões (Juntos)</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1491,7 +1534,7 @@ export default function ConselhoBimestreEspecial() {
         />
 
         {/* ÁREA DE UPLOAD (EXPANSÍVEL OU PADRÃO QUANDO NÃO HÁ TURMAS NO BIMESTRE) */}
-        {(mostrarPainelUpload || (!carregando && turmasDoBimestre.length === 0)) && (
+        {!isSomenteLeitura && (mostrarPainelUpload || (!carregando && turmasDoBimestre.length === 0)) && (
           <div
             onDragOver={e => {
               e.preventDefault();
@@ -1854,7 +1897,7 @@ export default function ConselhoBimestreEspecial() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {turmaAtualObj.doc.origemDados !== 'BOLETIM_SISTEMA' && (
+                {!isSomenteLeitura && turmaAtualObj.doc.origemDados !== 'BOLETIM_SISTEMA' && (
                   confirmandoExclusao === turmaAtualObj.doc.chaveTurmaBimestre ? (
                     <div className="flex items-center gap-2 text-xs">
                       <span className="text-rose-700 font-semibold">Excluir este Mapão?</span>
@@ -1986,33 +2029,37 @@ export default function ConselhoBimestreEspecial() {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={salvandoLote}
-                      onClick={() => salvarDeliberacoesLote('PREENCHER_INTELIGENTE')}
-                      className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Sugerir pelos Critérios do Mapão</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={salvandoLote}
-                      onClick={() => salvarDeliberacoesLote('APROVAR_REGULARES')}
-                      className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Aprovar Regulares (&lt;4 verm. e &ge;75%)</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={salvandoLote}
-                      onClick={salvarConselhoFinalCompletoTurma}
-                      className="px-4 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs"
-                    >
-                      {salvandoLote ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                      <span>{salvandoLote ? 'Salvando...' : `Salvar Resultado Final e Turmas ${anoLetivo + 1}`}</span>
-                    </button>
+                    {!isSomenteLeitura && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={salvandoLote}
+                          onClick={() => salvarDeliberacoesLote('PREENCHER_INTELIGENTE')}
+                          className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Sugerir pelos Critérios do Mapão</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={salvandoLote}
+                          onClick={() => salvarDeliberacoesLote('APROVAR_REGULARES')}
+                          className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Aprovar Regulares (&lt;4 verm. e &ge;75%)</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={salvandoLote}
+                          onClick={salvarConselhoFinalCompletoTurma}
+                          className="px-4 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs"
+                        >
+                          {salvandoLote ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                          <span>{salvandoLote ? 'Salvando...' : `Salvar Resultado Final e Turmas ${anoLetivo + 1}`}</span>
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSubAbaTurma('ATA')}
@@ -2247,6 +2294,7 @@ export default function ConselhoBimestreEspecial() {
                                   {aluno.isAtivo ? (
                                     <select
                                       value={resFinal}
+                                      disabled={isSomenteLeitura}
                                       onChange={e => {
                                         const novoRes = e.target.value as ResultadoFinalConselho;
                                         const novaSug = sugerirTurmasAnoSeguinte(
@@ -2266,7 +2314,7 @@ export default function ConselhoBimestreEspecial() {
                                           true
                                         );
                                       }}
-                                      className={`w-full px-2.5 py-1.5 text-xs font-semibold rounded-md border cursor-pointer focus:outline-none ${
+                                      className={`w-full px-2.5 py-1.5 text-xs font-semibold rounded-md border focus:outline-none ${isSomenteLeitura ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'} ${
                                         resFinal === 'APROVADO' || resFinal === 'APROVADO_CONSELHO'
                                           ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                                           : resFinal === 'REPROVADO_FALTA' ||
@@ -2292,6 +2340,7 @@ export default function ConselhoBimestreEspecial() {
                                       <div className="flex items-center gap-1">
                                         <input
                                           type="text"
+                                          disabled={isSomenteLeitura}
                                           value={customTurmasDraft[aluno.chaveAluno] ?? valorTurmaSeg}
                                           placeholder={sugestaoObj.sugestaoPrincipal}
                                           onChange={e =>
@@ -2301,6 +2350,7 @@ export default function ConselhoBimestreEspecial() {
                                             }))
                                           }
                                           onBlur={e => {
+                                            if (isSomenteLeitura) return;
                                             const valFinal = e.target.value.trim().toUpperCase();
                                             setCustomTurmasDraft(prev => {
                                               const next = { ...prev };
@@ -2314,27 +2364,30 @@ export default function ConselhoBimestreEspecial() {
                                               true
                                             );
                                           }}
-                                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900"
+                                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 disabled:opacity-75 disabled:cursor-not-allowed"
                                         />
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOutraTurmaAluno(prev => ({ ...prev, [aluno.chaveAluno]: false }));
-                                            setCustomTurmasDraft(prev => {
-                                              const next = { ...prev };
-                                              delete next[aluno.chaveAluno];
-                                              return next;
-                                            });
-                                          }}
-                                          className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                                          title="Voltar para lista sugerida"
-                                        >
-                                          <X className="w-3.5 h-3.5" />
-                                        </button>
+                                        {!isSomenteLeitura && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOutraTurmaAluno(prev => ({ ...prev, [aluno.chaveAluno]: false }));
+                                              setCustomTurmasDraft(prev => {
+                                                const next = { ...prev };
+                                                delete next[aluno.chaveAluno];
+                                                return next;
+                                              });
+                                            }}
+                                            className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                            title="Voltar para lista sugerida"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
                                       </div>
                                     ) : (
                                       <select
                                         value={valorTurmaSeg}
+                                        disabled={isSomenteLeitura}
                                         onChange={e => {
                                           const val = e.target.value;
                                           if (val === '__OUTRA__') {
@@ -2352,7 +2405,7 @@ export default function ConselhoBimestreEspecial() {
                                             true
                                           );
                                         }}
-                                        className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-900 cursor-pointer focus:outline-none"
+                                        className={`w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none ${isSomenteLeitura ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'}`}
                                       >
                                         <option value="">Selecionar turma {anoLetivo + 1}...</option>
                                         {sugestaoObj.opcoes.map(op => (
@@ -2388,15 +2441,17 @@ export default function ConselhoBimestreEspecial() {
                     <span className="text-xs text-slate-600">
                       Os destinos salvos aqui serão usados pela <strong>Virada de Ano Letivo</strong> (Configurações → Ferramenta B) e gravados no Dossiê.
                     </span>
-                    <button
-                      type="button"
-                      disabled={salvandoLote}
-                      onClick={salvarConselhoFinalCompletoTurma}
-                      className="px-4 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {salvandoLote ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                      <span>{salvandoLote ? 'Salvando...' : `Salvar Conselho Final e Turmas ${anoLetivo + 1}`}</span>
-                    </button>
+                    {!isSomenteLeitura && (
+                      <button
+                        type="button"
+                        disabled={salvandoLote}
+                        onClick={salvarConselhoFinalCompletoTurma}
+                        className="px-4 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {salvandoLote ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        <span>{salvandoLote ? 'Salvando...' : `Salvar Conselho Final e Turmas ${anoLetivo + 1}`}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2989,6 +3044,7 @@ export default function ConselhoBimestreEspecial() {
                                 <div className="space-y-1">
                                   <select
                                     value={aluno.deliberacao.status}
+                                    disabled={isSomenteLeitura}
                                     onChange={e =>
                                       salvarDeliberacaoAluno(
                                         turmaAtualObj.doc.chaveTurmaBimestre,
@@ -2997,7 +3053,7 @@ export default function ConselhoBimestreEspecial() {
                                         true
                                       )
                                     }
-                                    className={`w-full px-2 py-1 text-xs rounded-md border font-medium cursor-pointer focus:outline-none ${
+                                    className={`w-full px-2 py-1 text-xs rounded-md border font-medium focus:outline-none ${isSomenteLeitura ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'} ${
                                       aluno.deliberacao.status === 'PENDENTE'
                                         ? 'bg-white border-slate-200 text-slate-600'
                                         : aluno.deliberacao.status === 'RETENCAO_PREVISTA'
@@ -3053,20 +3109,23 @@ export default function ConselhoBimestreEspecial() {
                     Registro confidencial da Direção, Vice-Direção e CGPG. Incluído automaticamente na Pauta PDF.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={salvandoObsTurma}
-                  onClick={salvarObservacoesTurma}
-                  className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{salvandoObsTurma ? 'Salvando...' : 'Salvar Síntese'}</span>
-                </button>
+                {!isSomenteLeitura && (
+                  <button
+                    type="button"
+                    disabled={salvandoObsTurma}
+                    onClick={salvarObservacoesTurma}
+                    className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{salvandoObsTurma ? 'Salvando...' : 'Salvar Síntese'}</span>
+                  </button>
+                )}
               </div>
               <textarea
                 rows={3}
+                readOnly={isSomenteLeitura}
                 value={obsTurmaDraft}
-                onChange={e => setObsTurmaDraft(e.target.value)}
+                onChange={e => !isSomenteLeitura && setObsTurmaDraft(e.target.value)}
                 placeholder="Registre os encaminhamentos coletivos e pareceres gerais deliberados pelo conselho para esta turma..."
                 className="w-full p-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-slate-400 resize-y"
               />
@@ -3505,26 +3564,28 @@ export default function ConselhoBimestreEspecial() {
                           </datalist>
                         </div>
                         <div className="flex items-end">
-                          <button
-                            type="button"
-                            disabled={salvandoDeliberacao}
-                            onClick={() =>
-                              salvarDeliberacaoAluno(turmaAtualObj.doc.chaveTurmaBimestre, alunoDetalhe.chaveAluno, {
-                                status: statusDraft,
-                                parecer: parecerDraft,
-                                resultadoFinal: resultadoFinalDraft,
-                                turmaAnoSeguinte: turmaSeguinteDraft.trim()
-                              })
-                            }
-                            className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            {salvandoDeliberacao ? (
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Check className="w-3.5 h-3.5" />
-                            )}
-                            <span>{salvandoDeliberacao ? 'Salvando...' : 'Salvar Parecer no Conselho e Dossiê'}</span>
-                          </button>
+                          {!isSomenteLeitura && (
+                            <button
+                              type="button"
+                              disabled={salvandoDeliberacao}
+                              onClick={() =>
+                                salvarDeliberacaoAluno(turmaAtualObj.doc.chaveTurmaBimestre, alunoDetalhe.chaveAluno, {
+                                  status: statusDraft,
+                                  parecer: parecerDraft,
+                                  resultadoFinal: resultadoFinalDraft,
+                                  turmaAnoSeguinte: turmaSeguinteDraft.trim()
+                                })
+                              }
+                              className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              {salvandoDeliberacao ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>{salvandoDeliberacao ? 'Salvando...' : 'Salvar Parecer no Conselho e Dossiê'}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </>
@@ -3536,8 +3597,9 @@ export default function ConselhoBimestreEspecial() {
                         </label>
                         <select
                           value={statusDraft}
+                          disabled={isSomenteLeitura}
                           onChange={e => setStatusDraft(e.target.value as StatusDeliberacaoConselho)}
-                          className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400 cursor-pointer"
+                          className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-400 cursor-pointer disabled:cursor-not-allowed disabled:opacity-80"
                         >
                           {(Object.keys(DELIBERACAO_LABELS) as StatusDeliberacaoConselho[]).map(k => (
                             <option key={k} value={k}>
@@ -3547,24 +3609,26 @@ export default function ConselhoBimestreEspecial() {
                         </select>
                       </div>
                       <div className="flex items-end">
-                        <button
-                          type="button"
-                          disabled={salvandoDeliberacao}
-                          onClick={() =>
-                            salvarDeliberacaoAluno(turmaAtualObj.doc.chaveTurmaBimestre, alunoDetalhe.chaveAluno, {
-                              status: statusDraft,
-                              parecer: parecerDraft
-                            })
-                          }
-                          className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          {salvandoDeliberacao ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Check className="w-3.5 h-3.5" />
-                          )}
-                          <span>{salvandoDeliberacao ? 'Salvando...' : 'Salvar Parecer'}</span>
-                        </button>
+                        {!isSomenteLeitura && (
+                          <button
+                            type="button"
+                            disabled={salvandoDeliberacao}
+                            onClick={() =>
+                              salvarDeliberacaoAluno(turmaAtualObj.doc.chaveTurmaBimestre, alunoDetalhe.chaveAluno, {
+                                status: statusDraft,
+                                parecer: parecerDraft
+                              })
+                            }
+                            className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            {salvandoDeliberacao ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            <span>{salvandoDeliberacao ? 'Salvando...' : 'Salvar Parecer'}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -3577,8 +3641,9 @@ export default function ConselhoBimestreEspecial() {
                     </label>
                     <textarea
                       rows={3}
+                      readOnly={isSomenteLeitura}
                       value={parecerDraft}
-                      onChange={e => setParecerDraft(e.target.value)}
+                      onChange={e => !isSomenteLeitura && setParecerDraft(e.target.value)}
                       placeholder={
                         turmaAtualObj.doc.metadata.bimestreKey === 'FINAL'
                           ? `Descreva a decisão de retenção ou aprovação e as recomendações pedagógicas para ${anoLetivo + 1}...`

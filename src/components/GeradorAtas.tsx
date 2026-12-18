@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { db, collection, getDocs, deleteDoc, doc } from '../lib/database';
 import { gerarLivroAtaPdf, imprimirLivroAta, AtaExportData } from '../utils/ataPdfExport';
 import { ATA_TIPOS_CONFIG, TIPOS_ATA, getTipoAtaConfig } from '../modules/atasTiposConfig';
+import { isPerfilSomenteLeitura } from '../modules/authHelper';
 
 interface EstudanteItem {
   id: string;
@@ -91,7 +92,28 @@ function limparMarkdownSimples(txt: string): string {
 }
 
 export default function GeradorAtas() {
-  const [subAba, setSubAba] = useState<'nova' | 'historico'>('nova');
+  const [isSomenteLeitura, setIsSomenteLeitura] = useState<boolean>(() => isPerfilSomenteLeitura());
+  const [subAba, setSubAba] = useState<'nova' | 'historico'>(() =>
+    isPerfilSomenteLeitura() ? 'historico' : 'nova'
+  );
+
+  useEffect(() => {
+    const syncReadOnly = () => {
+      const ro = isPerfilSomenteLeitura();
+      setIsSomenteLeitura(ro);
+      if (ro) setSubAba('historico');
+    };
+    window.addEventListener('taborrolechange', syncReadOnly);
+    window.addEventListener('clovis_role_changed', syncReadOnly);
+    window.addEventListener('clovis_simulated_user_changed', syncReadOnly);
+    window.addEventListener('storage', syncReadOnly);
+    return () => {
+      window.removeEventListener('taborrolechange', syncReadOnly);
+      window.removeEventListener('clovis_role_changed', syncReadOnly);
+      window.removeEventListener('clovis_simulated_user_changed', syncReadOnly);
+      window.removeEventListener('storage', syncReadOnly);
+    };
+  }, []);
 
   // Bases carregadas
   const [alunosBase, setAlunosBase] = useState<EstudanteItem[]>([]);
@@ -642,6 +664,10 @@ export default function GeradorAtas() {
   };
 
   const handleSalvarEIntegrar = async () => {
+    if (isSomenteLeitura) {
+      setErroMensagem('Perfil Supervisor de Ensino: modo somente leitura (não é permitido salvar atas).');
+      return;
+    }
     setErroMensagem(null);
     setSucessoInfo(null);
 
@@ -892,6 +918,11 @@ export default function GeradorAtas() {
   };
 
   const handleExcluirAta = async (id: string) => {
+    if (isSomenteLeitura) {
+      setErroMensagem('Perfil Supervisor de Ensino: modo somente leitura (exclusão bloqueada).');
+      setConfirmandoExclusaoId(null);
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'atas_escolares', id));
       setAtasSalvas(prev => prev.filter(a => a.id !== id));
@@ -1444,24 +1475,26 @@ export default function GeradorAtas() {
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleSalvarEIntegrar}
-                disabled={!textoAta.trim() || salvandoAta}
-                className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition cursor-pointer disabled:cursor-not-allowed"
-              >
-                {salvandoAta ? (
-                  <>
-                    <i className="fa-solid fa-spinner fa-spin"></i>
-                    Salvando e Integrando...
-                  </>
-                ) : (
-                  <>
-                    <i className="fa-solid fa-floppy-disk"></i>
-                    {tipoConfig.showEstudantes ? 'Salvar Ata & Registrar nos Dossiês' : 'Salvar Ata & Registrar na Equipe'}
-                  </>
-                )}
-              </button>
+              {!isSomenteLeitura && (
+                <button
+                  type="button"
+                  onClick={handleSalvarEIntegrar}
+                  disabled={!textoAta.trim() || salvandoAta}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {salvandoAta ? (
+                    <>
+                      <i className="fa-solid fa-spinner fa-spin"></i>
+                      Salvando e Integrando...
+                    </>
+                  ) : (
+                    <>
+                      <i className="fa-solid fa-floppy-disk"></i>
+                      {tipoConfig.showEstudantes ? 'Salvar Ata & Registrar nos Dossiês' : 'Salvar Ata & Registrar na Equipe'}
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1570,31 +1603,33 @@ export default function GeradorAtas() {
                           <i className="fa-solid fa-print mr-1 text-slate-700"></i>
                           Imprimir
                         </button>
-                        {confirmandoExclusaoId === ata.id ? (
-                          <div className="inline-flex items-center gap-1">
+                        {!isSomenteLeitura && (
+                          confirmandoExclusaoId === ata.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleExcluirAta(ata.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                              >
+                                Confirmar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmandoExclusaoId(null)}
+                                className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => handleExcluirAta(ata.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                              onClick={() => setConfirmandoExclusaoId(ata.id)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-rose-300 hover:text-rose-700 text-xs font-bold text-slate-500 whitespace-nowrap cursor-pointer"
                             >
-                              Confirmar
+                              Excluir
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmandoExclusaoId(null)}
-                              className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
-                            >
-                              Não
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmandoExclusaoId(ata.id)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-rose-300 hover:text-rose-700 text-xs font-bold text-slate-500 whitespace-nowrap cursor-pointer"
-                          >
-                            Excluir
-                          </button>
+                          )
                         )}
                       </div>
                     </div>

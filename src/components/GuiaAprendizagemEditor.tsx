@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   FileDown,
   FileText,
   Loader2,
@@ -83,6 +84,60 @@ function resumirGradeSemanal(aulasPorDia: AulasPorDiaSemana): string {
   return partes.length > 0 ? partes.join(' · ') : 'Sem aulas mapeadas';
 }
 
+/**
+ * Extrai o ano/série (ex.: "6º A" -> "EF_6", "1ª B" -> "EM_1", "2A LOG" -> "EM_2")
+ * para identificar turmas distintas do mesmo ano/série e disciplina.
+ */
+function extrairAssinaturaAnoSerie(seriesRaw?: string, turmasChaves?: string[], ensinoRaw?: string): string {
+  const fontes = [...(Array.isArray(turmasChaves) ? turmasChaves : []), String(seriesRaw || '')];
+  for (const f of fontes) {
+    const norm = normalizarComp(f).replace(/[^0-9A-Z]+/g, ' ').trim();
+    const m = norm.match(/\b([1-9])\s*(?:O|A|ANO|SERIE)?\s*[A-Z]\b/) || norm.match(/\b([1-9])[A-Z]\b/) || norm.match(/\b([1-9])\b/);
+    if (m) {
+      const num = parseInt(m[1], 10);
+      const seg = num >= 6 ? 'EF' : 'EM';
+      return `${seg}_${num}`;
+    }
+  }
+  const ens = normalizarComp(ensinoRaw).includes('FUNDAMENTAL') ? 'EF' : 'EM';
+  return `${ens}_OUTRO`;
+}
+
+function extrairChavesTurmasNormalizadas(seriesRaw?: string, turmasChaves?: string[]): string[] {
+  const set = new Set<string>();
+  const addFrom = (txt: string) => {
+    const norm = normalizarComp(txt).replace(/[^0-9A-Z]+/g, ' ').trim();
+    const regex = /\b([1-9])\s*(?:O|A|ANO|SERIE)?\s*([A-Z])\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(norm)) !== null) {
+      set.add(`${m[1]}${m[2]}`);
+    }
+    const regexCompacto = /\b([1-9])([A-Z])\b/g;
+    while ((m = regexCompacto.exec(norm)) !== null) {
+      set.add(`${m[1]}${m[2]}`);
+    }
+  };
+  (Array.isArray(turmasChaves) ? turmasChaves : []).forEach((t) => addFrom(String(t || '')));
+  if (seriesRaw) addFrom(seriesRaw);
+  return Array.from(set).sort();
+}
+
+function guiaTemConteudoPreenchido(g: GuiaAprendizagemDocumento): boolean {
+  if (!g) return false;
+  const aulasPreenchidas = (g.aulas || []).some(
+    (a) =>
+      a.tipo === 'aula' &&
+      Boolean(
+        (a.tituloTema || '').trim() ||
+          (a.objetosConhecimento || '').trim() ||
+          (a.objetivosHabilidades || '').trim() ||
+          (a.estrategiaDidatica || '').trim() ||
+          (a.recursosAmbiente || '').trim()
+      )
+  );
+  return aulasPreenchidas || (g.aulas || []).length > 0;
+}
+
 function criarGuiaInicial(params: {
   anoLetivo?: number;
   bimestre: BimestreChave;
@@ -145,7 +200,8 @@ function isPerfilGestaoDocumentos(roleNorm: string): boolean {
     roleNorm === 'CGPG' ||
     roleNorm === 'CGPCG' ||
     roleNorm === 'PAAC' ||
-    roleNorm === 'PROFESSOR_PAAC'
+    roleNorm === 'PROFESSOR_PAAC' ||
+    roleNorm === 'SUPERVISOR_ENSINO'
   );
 }
 
@@ -171,6 +227,7 @@ export default function GuiaAprendizagemEditor() {
   }, []);
 
   const [usuarioAtual, setUsuarioAtual] = useState(lerUsuarioAtual);
+  const isSomenteLeitura = usuarioAtual.roleNorm === 'SUPERVISOR_ENSINO';
   const [contexto, setContexto] = useState<ContextoDocumentosResponse | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
@@ -203,6 +260,7 @@ export default function GuiaAprendizagemEditor() {
   const [confirmandoExclusao, setConfirmandoExclusao] = useState(false);
   const [secaoTemaAberta, setSecaoTemaAberta] = useState(false);
   const [secaoFechamentoAberta, setSecaoFechamentoAberta] = useState(true);
+  const [origemAutoPreencherChave, setOrigemAutoPreencherChave] = useState<string>('');
 
   const notificar = useCallback((msg: string, tipo: 'success' | 'warning' | 'error' = 'success') => {
     setFeedback({ tipo, msg });
@@ -417,19 +475,76 @@ export default function GuiaAprendizagemEditor() {
     const principal = selecionados[0] || item;
     const seriesUnidas = Array.from(new Set(selecionados.map((s) => s.turmaExibicao))).join(', ');
     const turmasChaves = Array.from(new Set(selecionados.map((s) => s.turmaChave)));
+    const profNomeAlvo = professorGradeAtivo?.nome || form.professorNome;
+    const profEmailAlvo = professorGradeAtivo?.email || form.professorEmail;
+    const anoAlvo = Number(form.anoLetivo || anoVigente) || anoVigente;
+
+    // Verifica se já existe um Guia salvo exatamente para esta combinação (professor + disciplina + turma + bimestre)
+    const turmasNormAlvo = extrairChavesTurmasNormalizadas(seriesUnidas, turmasChaves).join('|');
+    const guiaJaSalvoParaTurma = (contexto?.guiasSalvos || []).find((g) => {
+      const mesmoAno = (Number(g.anoLetivo) || anoVigente) === anoAlvo;
+      const mesmoBim = g.bimestre === form.bimestre;
+      const mesmaDisc = normalizarComp(g.componenteCurricular) === normalizarComp(principal.disciplina);
+      const mesmoProf =
+        (profEmailAlvo && String(g.professorEmail || '').toLowerCase() === profEmailAlvo.toLowerCase()) ||
+        normalizarComp(g.professorNome) === normalizarComp(profNomeAlvo);
+      const turmasDocNorm = extrairChavesTurmasNormalizadas(g.series, g.turmasChaves).join('|');
+      const mesmaTurma =
+        (turmasNormAlvo && turmasDocNorm === turmasNormAlvo) ||
+        normalizarComp(g.series) === normalizarComp(seriesUnidas);
+      return mesmoAno && mesmoBim && mesmaDisc && mesmoProf && mesmaTurma;
+    });
 
     setAulasPorDiaEditavel({ ...principal.aulasPorDia });
-    setForm((prev) => ({
-      ...prev,
-      professorNome: professorGradeAtivo?.nome || prev.professorNome,
-      professorEmail: professorGradeAtivo?.email || prev.professorEmail,
-      componenteCurricular: principal.disciplina,
-      ensino: principal.ensino,
-      series: seriesUnidas,
-      turmasChaves
-    }));
-    setTemAlteracoes(true);
+
+    if (guiaJaSalvoParaTurma) {
+      setForm({
+        ...criarGuiaInicial({
+          anoLetivo: guiaJaSalvoParaTurma.anoLetivo || anoAlvo,
+          bimestre: guiaJaSalvoParaTurma.bimestre,
+          professorNome: guiaJaSalvoParaTurma.professorNome,
+          professorEmail: guiaJaSalvoParaTurma.professorEmail
+        }),
+        ...guiaJaSalvoParaTurma
+      });
+      setTemAlteracoes(false);
+      setResumoGeracao(null);
+      setConfirmandoExclusao(false);
+      return;
+    }
+
+    // Se estava visualizando um guia salvo de OUTRA turma, abre um novo rascunho limpo para a nova turma
+    // (evitando sobrescrever a primeira turma e deixando pronto para o Auto Preencher em 1 clique!)
+    const trocandoDeOutroGuiaSalvo = Boolean(form.chaveDocumento);
+
+    setForm((prev) => {
+      if (trocandoDeOutroGuiaSalvo) {
+        return criarGuiaInicial({
+          anoLetivo: anoAlvo,
+          bimestre: prev.bimestre,
+          professorNome: profNomeAlvo,
+          professorEmail: profEmailAlvo,
+          componenteCurricular: principal.disciplina,
+          ensino: principal.ensino,
+          series: seriesUnidas,
+          turmasChaves,
+          validadorPadrao: prev.validadoPor || contexto?.validadores?.[0]?.nome || ''
+        });
+      }
+      return {
+        ...prev,
+        chaveDocumento: '',
+        professorNome: profNomeAlvo,
+        professorEmail: profEmailAlvo,
+        componenteCurricular: principal.disciplina,
+        ensino: principal.ensino,
+        series: seriesUnidas,
+        turmasChaves
+      };
+    });
+    setTemAlteracoes(!trocandoDeOutroGuiaSalvo);
     setResumoGeracao(null);
+    setConfirmandoExclusao(false);
   };
 
   const handleTrocarProfessor = (novoNome: string) => {
@@ -637,6 +752,10 @@ export default function GuiaAprendizagemEditor() {
   };
 
   const salvarGuia = async (exportarDepois = false) => {
+    if (isSomenteLeitura) {
+      notificar('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+      return;
+    }
     if (!form.professorNome.trim() || !form.componenteCurricular.trim() || !form.series.trim()) {
       notificar('Preencha Professor, Componente Curricular e Séries/Turma antes de salvar.', 'warning');
       return;
@@ -702,6 +821,11 @@ export default function GuiaAprendizagemEditor() {
   };
 
   const handleExcluirGuia = async () => {
+    if (isSomenteLeitura) {
+      notificar('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+      setConfirmandoExclusao(false);
+      return;
+    }
     if (!form.chaveDocumento) return;
     setSalvando(true);
     try {
@@ -767,6 +891,186 @@ export default function GuiaAprendizagemEditor() {
 
   const totalAulasSemanaAtual = DIAS_ORDEM.reduce((acc, d) => acc + Number(aulasPorDiaEditavel[d] || 0), 0);
 
+  // Detecta guias já preenchidos pelo mesmo professor, na mesma disciplina, mesmo ano/série e mesmo bimestre,
+  // porém de OUTRA turma (ex.: já preencheu 6º A e agora está em 6º B).
+  const guiasOrigemAutoPreencher = useMemo(() => {
+    const lista = contexto?.guiasSalvos || [];
+    const discAtual = normalizarComp(form.componenteCurricular);
+    const seriesAtual = normalizarComp(form.series);
+    if (!discAtual || !seriesAtual) return [];
+
+    const anoSerieAtual = extrairAssinaturaAnoSerie(form.series, form.turmasChaves, form.ensino);
+    if (anoSerieAtual.endsWith('_OUTRO')) return [];
+
+    const turmasAtuaisKey = extrairChavesTurmasNormalizadas(form.series, form.turmasChaves).join('|');
+    const anoAlvo = Number(form.anoLetivo || anoVigente) || anoVigente;
+    const profNomeAtual = normalizarComp(form.professorNome || professorGradeAtivo?.nome || '');
+    const profEmailAtual = String(form.professorEmail || professorGradeAtivo?.email || '').trim().toLowerCase();
+
+    const candidatos = lista.filter((g) => {
+      if (!g || !g.chaveDocumento) return false;
+      if (form.chaveDocumento && g.chaveDocumento === form.chaveDocumento) return false;
+      if ((Number(g.anoLetivo) || anoVigente) !== anoAlvo) return false;
+      if (g.bimestre !== form.bimestre) return false;
+      if (normalizarComp(g.componenteCurricular) !== discAtual) return false;
+
+      const mesmoProf =
+        (profEmailAtual && String(g.professorEmail || '').trim().toLowerCase() === profEmailAtual) ||
+        (profNomeAtual && normalizarComp(g.professorNome) === profNomeAtual);
+      if (!mesmoProf) return false;
+
+      const anoSerieGuia = extrairAssinaturaAnoSerie(g.series, g.turmasChaves, g.ensino);
+      if (anoSerieGuia !== anoSerieAtual) return false;
+
+      const turmasGuiaKey = extrairChavesTurmasNormalizadas(g.series, g.turmasChaves).join('|');
+      if (turmasAtuaisKey && turmasGuiaKey && turmasGuiaKey === turmasAtuaisKey) return false;
+      if (normalizarComp(g.series) === seriesAtual) return false;
+
+      return guiaTemConteudoPreenchido(g);
+    });
+
+    // Ordena pela primeira turma preenchida (ordem alfabética da turma, ex.: 6º A antes de 6º B, priorizando quem tem mais aulas preenchidas)
+    return candidatos.sort((a, b) => {
+      const aAulas = (a.aulas || []).filter((l) => l.tipo === 'aula' && (l.tituloTema || l.objetosConhecimento)).length;
+      const bAulas = (b.aulas || []).filter((l) => l.tipo === 'aula' && (l.tituloTema || l.objetosConhecimento)).length;
+      if ((aAulas > 0) !== (bAulas > 0)) return bAulas - aAulas;
+      return String(a.series || '').localeCompare(String(b.series || ''), 'pt-BR');
+    });
+  }, [
+    contexto?.guiasSalvos,
+    form.chaveDocumento,
+    form.componenteCurricular,
+    form.series,
+    form.turmasChaves,
+    form.ensino,
+    form.bimestre,
+    form.anoLetivo,
+    form.professorNome,
+    form.professorEmail,
+    professorGradeAtivo,
+    anoVigente
+  ]);
+
+  const guiaOrigemSelecionada: GuiaAprendizagemDocumento | null = useMemo(() => {
+    if (guiasOrigemAutoPreencher.length === 0) return null;
+    if (origemAutoPreencherChave) {
+      const match = guiasOrigemAutoPreencher.find((g) => g.chaveDocumento === origemAutoPreencherChave);
+      if (match) return match;
+    }
+    return guiasOrigemAutoPreencher[0];
+  }, [guiasOrigemAutoPreencher, origemAutoPreencherChave]);
+
+  const handleAutoPreencherDaTurmaCompativel = () => {
+    if (!guiaOrigemSelecionada || isSomenteLeitura) return;
+
+    const origem = guiaOrigemSelecionada;
+    const aulasOrigem = (origem.aulas || []).filter((l) => l.tipo === 'aula');
+    const totalSemanaAtual = DIAS_ORDEM.reduce((acc, d) => acc + Number(aulasPorDiaEditavel[d] || 0), 0);
+
+    // 1. Garante as datas corretas da turma ATUAL (respeitando o horário semanal desta turma)
+    let linhasBaseDestino: GuiaAulaLinha[] = [];
+    let usouDatasDoHorarioAtual = false;
+
+    if (form.aulas.length > 0) {
+      linhasBaseDestino = form.aulas.map((l) => ({ ...l }));
+      usouDatasDoHorarioAtual = true;
+    } else if (totalSemanaAtual > 0) {
+      const crono = gerarCronogramaAulasBimestre({
+        bimestre: bimestreAtivoObj,
+        aulasPorDia: aulasPorDiaEditavel,
+        eventosAgenda: contexto?.eventosCalendario || [],
+        incluirMarcosCalendario: true
+      });
+      if (crono.linhas.length > 0) {
+        linhasBaseDestino = crono.linhas;
+        usouDatasDoHorarioAtual = true;
+        setResumoGeracao({
+          totalAulas: crono.totalAulasPrevistas,
+          pulados: crono.diasPuladosFeriado,
+          marcos: crono.marcosIncluidos
+        });
+      }
+    }
+
+    let novasAulas: GuiaAulaLinha[] = [];
+    let qtdAulasCopiadas = 0;
+
+    if (usouDatasDoHorarioAtual && linhasBaseDestino.length > 0) {
+      let idxAulaOrigem = 0;
+      novasAulas = linhasBaseDestino.map((linhaDest, idx) => {
+        if (linhaDest.tipo !== 'aula') return linhaDest;
+        const src = aulasOrigem[idxAulaOrigem];
+        idxAulaOrigem += 1;
+        if (!src) return linhaDest;
+        qtdAulasCopiadas += 1;
+        return {
+          ...linhaDest,
+          id: `aula_copy_${Date.now()}_${idx}`,
+          tituloTema: src.tituloTema || '',
+          objetosConhecimento: src.objetosConhecimento || '',
+          objetivosHabilidades: src.objetivosHabilidades || '',
+          estrategiaDidatica: src.estrategiaDidatica || '',
+          recursosAmbiente: src.recursosAmbiente || ''
+        };
+      });
+
+      // Se a turma de origem tinha mais aulas com texto preenchido do que a grade gerada da turma atual,
+      // anexa as aulas excedentes ao final (sem data fixa) para não perder nenhum conteúdo pedagógico
+      while (idxAulaOrigem < aulasOrigem.length) {
+        const extra = aulasOrigem[idxAulaOrigem];
+        idxAulaOrigem += 1;
+        const temTexto = Boolean(
+          (extra.tituloTema || '').trim() ||
+            (extra.objetosConhecimento || '').trim() ||
+            (extra.objetivosHabilidades || '').trim() ||
+            (extra.estrategiaDidatica || '').trim() ||
+            (extra.recursosAmbiente || '').trim()
+        );
+        if (temTexto) {
+          qtdAulasCopiadas += 1;
+          novasAulas.push({
+            ...extra,
+            id: `aula_extra_${Date.now()}_${idxAulaOrigem}`,
+            dataIso: '',
+            dataBr: '',
+            diaSemanaLabel: ''
+          });
+        }
+      }
+    } else {
+      // Sem horário semanal mapeado: clona as linhas da turma de origem mantendo todo o conteúdo
+      novasAulas = (origem.aulas || []).map((l, idx) => ({
+        ...l,
+        id: `${l.tipo}_copy_${Date.now()}_${idx}`
+      }));
+      qtdAulasCopiadas = aulasOrigem.length;
+    }
+
+    setForm((prev) => ({
+      ...prev,
+      temaTransversalIntro: origem.temaTransversalIntro || prev.temaTransversalIntro,
+      temasTransversaisSelecionados: Array.isArray(origem.temasTransversaisSelecionados)
+        ? [...origem.temasTransversaisSelecionados]
+        : prev.temasTransversaisSelecionados,
+      temaTransversalTexto: origem.temaTransversalTexto || prev.temaTransversalTexto,
+      atividadesAdaptadas: origem.atividadesAdaptadas || prev.atividadesAdaptadas,
+      aulas: novasAulas,
+      valoresTrabalhados: origem.valoresTrabalhados || prev.valoresTrabalhados,
+      premissas: origem.premissas || prev.premissas,
+      criteriosAvaliacao: origem.criteriosAvaliacao || prev.criteriosAvaliacao,
+      referenciasProfessor: origem.referenciasProfessor || prev.referenciasProfessor,
+      referenciasEstudante: origem.referenciasEstudante || prev.referenciasEstudante,
+      validadoPor: origem.validadoPor || prev.validadoPor
+    }));
+    setTemAlteracoes(true);
+    notificar(
+      usouDatasDoHorarioAtual
+        ? `Dados copiados de ${origem.series} para ${form.series} (${qtdAulasCopiadas} aulas adaptadas às datas desta turma). Revise e clique em Salvar Guia!`
+        : `Dados copiados de ${origem.series} para ${form.series} (${qtdAulasCopiadas} aulas). Revise as datas e clique em Salvar Guia!`,
+      'success'
+    );
+  };
+
   if (carregando) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-10 flex flex-col items-center justify-center gap-3 text-slate-600">
@@ -823,13 +1127,15 @@ export default function GuiaAprendizagemEditor() {
                 {podeGerenciarTodos ? ' · Visão Gestão' : ' · Seus Guias'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleNovoGuia}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> Novo
-            </button>
+            {!isSomenteLeitura && (
+              <button
+                type="button"
+                onClick={handleNovoGuia}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Novo
+              </button>
+            )}
           </div>
 
           <div className="relative">
@@ -937,7 +1243,7 @@ export default function GuiaAprendizagemEditor() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {form.chaveDocumento && !confirmandoExclusao && (
+              {!isSomenteLeitura && form.chaveDocumento && !confirmandoExclusao && (
                 <button
                   type="button"
                   onClick={() => setConfirmandoExclusao(true)}
@@ -947,7 +1253,7 @@ export default function GuiaAprendizagemEditor() {
                   <Trash2 className="w-3.5 h-3.5" /> Excluir
                 </button>
               )}
-              {confirmandoExclusao && (
+              {!isSomenteLeitura && confirmandoExclusao && (
                 <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-xl">
                   <span className="text-[11px] font-bold text-rose-800">Confirmar exclusão?</span>
                   <button
@@ -977,25 +1283,29 @@ export default function GuiaAprendizagemEditor() {
                 PDF (Paisagem)
               </button>
 
-              <button
-                type="button"
-                onClick={() => salvarGuia(false)}
-                disabled={salvando}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition cursor-pointer disabled:opacity-60"
-              >
-                {salvando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                Salvar Guia
-              </button>
+              {!isSomenteLeitura && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => salvarGuia(false)}
+                    disabled={salvando}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition cursor-pointer disabled:opacity-60"
+                  >
+                    {salvando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    Salvar Guia
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => salvarGuia(true)}
-                disabled={salvando || exportandoPdf}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-bold hover:bg-blue-800 transition cursor-pointer disabled:opacity-60"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Salvar e Exportar PDF
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => salvarGuia(true)}
+                    disabled={salvando || exportandoPdf}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-bold hover:bg-blue-800 transition cursor-pointer disabled:opacity-60"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Salvar e Exportar PDF
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -1100,9 +1410,43 @@ export default function GuiaAprendizagemEditor() {
                       key={b.key}
                       type="button"
                       onClick={() => {
-                        setForm((prev) => ({ ...prev, bimestre: b.key }));
-                        setTemAlteracoes(true);
+                        const novoBim = b.key;
+                        const anoAlvo = Number(form.anoLetivo || anoVigente) || anoVigente;
+                        const turmasNormAtual = extrairChavesTurmasNormalizadas(form.series, form.turmasChaves).join('|');
+                        const guiaExistenteBim = (contexto?.guiasSalvos || []).find((g) => {
+                          const mesmoAno = (Number(g.anoLetivo) || anoVigente) === anoAlvo;
+                          const mesmoBim = g.bimestre === novoBim;
+                          const mesmaDisc = normalizarComp(g.componenteCurricular) === normalizarComp(form.componenteCurricular);
+                          const mesmoProf =
+                            (form.professorEmail && String(g.professorEmail || '').toLowerCase() === form.professorEmail.toLowerCase()) ||
+                            normalizarComp(g.professorNome) === normalizarComp(form.professorNome);
+                          const turmasDocNorm = extrairChavesTurmasNormalizadas(g.series, g.turmasChaves).join('|');
+                          const mesmaTurma =
+                            (turmasNormAtual && turmasDocNorm === turmasNormAtual) ||
+                            normalizarComp(g.series) === normalizarComp(form.series);
+                          return mesmoAno && mesmoBim && mesmaDisc && mesmoProf && mesmaTurma;
+                        });
+                        if (guiaExistenteBim) {
+                          setForm({
+                            ...criarGuiaInicial({
+                              anoLetivo: guiaExistenteBim.anoLetivo || anoAlvo,
+                              bimestre: novoBim,
+                              professorNome: guiaExistenteBim.professorNome,
+                              professorEmail: guiaExistenteBim.professorEmail
+                            }),
+                            ...guiaExistenteBim
+                          });
+                          setTemAlteracoes(false);
+                        } else {
+                          setForm((prev) => ({
+                            ...prev,
+                            chaveDocumento: prev.bimestre !== novoBim ? '' : prev.chaveDocumento,
+                            bimestre: novoBim
+                          }));
+                          setTemAlteracoes(true);
+                        }
                         setResumoGeracao(null);
+                        setConfirmandoExclusao(false);
                       }}
                       className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
                         ativo
@@ -1171,6 +1515,45 @@ export default function GuiaAprendizagemEditor() {
               ) : (
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
                   Nenhuma aula vinculada automaticamente no Horário para este nome. Ajuste abaixo os dias da semana em que leciona esta turma e gere as datas normalmente.
+                </div>
+              )}
+
+              {/* Atalho inteligente: Auto preencher a partir da 1ª turma preenchida da mesma disciplina e ano */}
+              {!isSomenteLeitura && guiaOrigemSelecionada && (
+                <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900">
+                      Reaproveitar planejamento de outra turma do mesmo ano ({guiaOrigemSelecionada.componenteCurricular})
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Você já preencheu <strong>{guiaOrigemSelecionada.series}</strong> no {bimestreAtivoObj.label}. Ao auto preencher, todo o conteúdo pedagógico será copiado e adaptado automaticamente às datas de <strong>{form.series}</strong>.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {guiasOrigemAutoPreencher.length > 1 && (
+                      <select
+                        value={guiaOrigemSelecionada.chaveDocumento}
+                        onChange={(e) => setOrigemAutoPreencherChave(e.target.value)}
+                        aria-label="Escolher turma de origem"
+                        className="px-2.5 py-2 text-xs font-semibold bg-white border border-blue-200 rounded-lg text-slate-800 outline-none focus:border-blue-500"
+                      >
+                        {guiasOrigemAutoPreencher.map((g) => (
+                          <option key={g.chaveDocumento} value={g.chaveDocumento}>
+                            Copiar de {g.series}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleAutoPreencherDaTurmaCompativel}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Auto preencher de {guiaOrigemSelecionada.series}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1364,13 +1747,24 @@ export default function GuiaAprendizagemEditor() {
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
                   Clique em <strong>Gerar Datas (Horário + Calendário {anoVigente})</strong> acima para preencher automaticamente todos os dias letivos das suas aulas, já pulando feriados e recessos.
                 </p>
-                <button
-                  type="button"
-                  onClick={handleGerarDatasDoHorarioECalendario}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-extrabold hover:bg-blue-800 cursor-pointer"
-                >
-                  <CalendarCheck2 className="w-4 h-4" /> Gerar Datas Agora
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleGerarDatasDoHorarioECalendario}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-extrabold hover:bg-blue-800 cursor-pointer"
+                  >
+                    <CalendarCheck2 className="w-4 h-4" /> Gerar Datas Agora
+                  </button>
+                  {!isSomenteLeitura && guiaOrigemSelecionada && (
+                    <button
+                      type="button"
+                      onClick={handleAutoPreencherDaTurmaCompativel}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Copy className="w-4 h-4" /> Auto preencher de {guiaOrigemSelecionada.series}
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="space-y-3">

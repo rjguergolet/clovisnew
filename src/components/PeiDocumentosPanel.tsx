@@ -108,7 +108,8 @@ function isEquipeAeePerfil(roleNorm: string): boolean {
     roleNorm.includes('VICE') ||
     roleNorm === 'CGPG' ||
     roleNorm === 'CGPCG' ||
-    roleNorm === 'PROF_AEE'
+    roleNorm === 'PROF_AEE' ||
+    roleNorm === 'SUPERVISOR_ENSINO'
   );
 }
 
@@ -393,7 +394,11 @@ export default function PeiDocumentosPanel({ initialStudentRa }: PeiDocumentosPa
     [alunoSelecionado, bimestre, buscarPeisSalvos]
   );
 
-  const podeEditarPeiAtual = useMemo(() => ehAutorDoPei(formPei), [ehAutorDoPei, formPei]);
+  const isSupervisorReadOnly = usuarioAtual.roleNorm === 'SUPERVISOR_ENSINO';
+  const podeEditarPeiAtual = useMemo(
+    () => !isSupervisorReadOnly && ehAutorDoPei(formPei),
+    [isSupervisorReadOnly, ehAutorDoPei, formPei]
+  );
 
   const peiBimestreAnterior = useMemo(() => {
     if (!alunoSelecionado) return null;

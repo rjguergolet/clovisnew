@@ -28,7 +28,8 @@ const CARGOS_GENERICOS: Array<{ value: string; label: string }> = [
   { value: 'PROFESSOR', label: 'Professor (Genérico)' },
   { value: 'PROF_AEE', label: 'Prof. AEE (Genérico)' },
   { value: 'PROF_RECOMPOSICAO', label: 'Prof. Recomposição (Genérico)' },
-  { value: 'SECRETARIA', label: 'Secretaria' }
+  { value: 'SECRETARIA', label: 'Secretaria' },
+  { value: 'SUPERVISOR_ENSINO', label: 'Supervisor de Ensino (Somente Leitura)' }
 ];
 
 export default function BarraSimulacaoGlobal() {

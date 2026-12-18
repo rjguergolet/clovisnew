@@ -465,7 +465,8 @@ function isEquipeAeePerfil(roleNorm: string): boolean {
     roleNorm.includes('VICE') ||
     roleNorm === 'CGPG' ||
     roleNorm === 'CGPCG' ||
-    roleNorm === 'PROF_AEE'
+    roleNorm === 'PROF_AEE' ||
+    roleNorm === 'SUPERVISOR_ENSINO'
   );
 }
 
@@ -2897,7 +2898,7 @@ export default function ModuloAEE() {
 
                 <div className="flex flex-wrap items-center gap-2">
                   {/* Botão unificado de Migração entre documentos */}
-                  {fontesMigracaoDisponiveis.length > 0 && (
+                  {usuarioAtual.roleNorm !== 'SUPERVISOR_ENSINO' && fontesMigracaoDisponiveis.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setPainelMigracaoAberto((v) => !v)}
@@ -2920,7 +2921,7 @@ export default function ModuloAEE() {
                     </button>
                   )}
 
-                  {!(abaEfetiva === 'pei' && !podeEditarPeiAtual) && (
+                  {usuarioAtual.roleNorm !== 'SUPERVISOR_ENSINO' && !(abaEfetiva === 'pei' && !podeEditarPeiAtual) && (
                     <button
                       type="button"
                       onClick={() => salvarDocumentoAtual(false)}
@@ -2935,7 +2936,7 @@ export default function ModuloAEE() {
                   <button
                     type="button"
                     onClick={() =>
-                      temAlteracoes && !(abaEfetiva === 'pei' && !podeEditarPeiAtual)
+                      usuarioAtual.roleNorm !== 'SUPERVISOR_ENSINO' && temAlteracoes && !(abaEfetiva === 'pei' && !podeEditarPeiAtual)
                         ? salvarDocumentoAtual(true)
                         : handleExportarPdfApenas()
                     }
@@ -2948,13 +2949,14 @@ export default function ModuloAEE() {
                       <FileDown className="w-3.5 h-3.5" />
                     )}
                     <span>
-                      {temAlteracoes && !(abaEfetiva === 'pei' && !podeEditarPeiAtual)
+                      {usuarioAtual.roleNorm !== 'SUPERVISOR_ENSINO' && temAlteracoes && !(abaEfetiva === 'pei' && !podeEditarPeiAtual)
                         ? 'Salvar e Exportar PDF'
                         : 'Exportar PDF'}
                     </span>
                   </button>
 
-                  {existeNoBancoAtual &&
+                  {usuarioAtual.roleNorm !== 'SUPERVISOR_ENSINO' &&
+                    existeNoBancoAtual &&
                     !confirmarExclusao &&
                     !(abaEfetiva === 'pei' && !podeEditarPeiAtual) && (
                       <button

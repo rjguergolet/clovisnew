@@ -93,7 +93,8 @@ const CARGOS_SIMULACAO_GENERICA: Array<{ value: string; label: string }> = [
   { value: 'PROFESSOR', label: 'Professor (Genérico)' },
   { value: 'PROF_AEE', label: 'Prof. AEE (Genérico)' },
   { value: 'PROF_RECOMPOSICAO', label: 'Prof. Recomposição (Genérico)' },
-  { value: 'SECRETARIA', label: 'Secretaria' }
+  { value: 'SECRETARIA', label: 'Secretaria' },
+  { value: 'SUPERVISOR_ENSINO', label: 'Supervisor de Ensino (Somente Leitura)' }
 ];
 
 const getInitialHomeCache = () => {
@@ -310,14 +311,16 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   const isDirecao = isDiretorRole || isViceRole;
   const isPdcaLeadership = isDirecao || isCoord;
   const isSecretaria = roleNorm === 'SECRETARIA';
-  const canAccessRotinaPDCA = isPdcaLeadership || isPAAC;
+  const isSupervisor = roleNorm === 'SUPERVISOR_ENSINO';
+  const canAccessRotinaPDCA = isPdcaLeadership || isPAAC || isSupervisor;
   const isAuthorizedAEE =
     roleNorm === 'DIRETOR' ||
     roleNorm === 'SENIOR_GOE' ||
     roleNorm === 'GOE' ||
     isViceRole ||
     isCoord ||
-    roleNorm === 'PROF_AEE';
+    roleNorm === 'PROF_AEE' ||
+    isSupervisor;
 
   // Ajusta aba inicial automaticamente quando o perfil simulado/logado muda
   useEffect(() => {
@@ -1060,7 +1063,8 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
       CGPG: ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE'],
       CGPCG: ['CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE'],
       PAAC: ['PAAC', 'TODA A EQUIPE'],
-      PROFESSOR_PAAC: ['PAAC', 'TODA A EQUIPE']
+      PROFESSOR_PAAC: ['PAAC', 'TODA A EQUIPE'],
+      SUPERVISOR_ENSINO: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'VICE-DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'TODA A EQUIPE']
     };
     const allowedTargets = hierarquia[roleNorm] || [roleNorm, 'TODA A EQUIPE'];
     const nomeUpper = String(currentUser?.nome || '').toUpperCase().trim();
@@ -1085,7 +1089,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
         const isAllowedRole = allowedTargets.some((al) => atribUpper.includes(al) || al.includes(atribUpper));
         const isDirectName = Boolean(nomeUpper && (atribUpper.includes(nomeUpper) || nomeUpper.includes(atribUpper)));
         const isDirectEmail = Boolean(emailLower && atribLower.includes(emailLower));
-        return isAllTeam || isAllowedRole || isDirectName || isDirectEmail || isDiretorRole;
+        return isAllTeam || isAllowedRole || isDirectName || isDirectEmail || isDiretorRole || isSupervisor;
       })
       .map((t) => {
         const statusInfo = calcularStatusPrazoTarefa(t);
@@ -1251,7 +1255,16 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   }, [activeRecadoForMonitor, obterPublicoAlvoRecado]);
 
   // Handlers de Escrita (Sem id ou _id nos payloads conforme regra crítica)
+  const bloquearSeSomenteLeitura = () => {
+    if (!isSupervisor) return false;
+    if (typeof window.showToast === 'function') {
+      window.showToast('Perfil Supervisor de Ensino: modo somente leitura.', 'warning');
+    }
+    return true;
+  };
+
   const handleConfirmarCiencia = async (recadoId: string) => {
+    if (bloquearSeSomenteLeitura()) return;
     try {
       if (typeof window.darCienteRecado === 'function') {
         await window.darCienteRecado(recadoId);
@@ -1275,6 +1288,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   };
 
   const handleAtenderNotificacaoPedagogica = async (ocorrenciaId: string) => {
+    if (bloquearSeSomenteLeitura()) return;
     try {
       await updateDoc(doc(db, 'ocorrencias', ocorrenciaId), {
         notificacaoAtendida: true,
@@ -1289,6 +1303,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   };
 
   const handleAtenderNotificacaoTutor = async (notifId: string) => {
+    if (bloquearSeSomenteLeitura()) return;
     try {
       const obsTexto = String(obsAtendimentoNotif[notifId] ?? '').trim();
       const nowIso = new Date().toISOString();
@@ -1316,6 +1331,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   };
 
   const handleToggleTarefa = async (tarefaId: string, statusAtual: boolean) => {
+    if (bloquearSeSomenteLeitura()) return;
     const task = tarefas.find((t) => t.id === tarefaId);
     const isCurrentlyDone = task ? verificarStatus(task) : statusAtual;
     const agora = new Date();
@@ -1349,6 +1365,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
 
   const handleSalvarNovaTarefa = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (bloquearSeSomenteLeitura()) return;
     const tituloFinal = novaTarefaTitulo.trim() || novaTarefaDesc.trim();
     if (!tituloFinal) return;
     const freqNorm = getNormalizedFreqKey(novaTarefaFreq);
@@ -2180,13 +2197,15 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setModalNovaTarefa(true)}
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      + Nova Tarefa
-                    </button>
+                    {!isSupervisor && (
+                      <button
+                        type="button"
+                        onClick={() => setModalNovaTarefa(true)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        + Nova Tarefa
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => navegarPara('rotina-pdca')}
@@ -2226,14 +2245,15 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                       return (
                         <label
                           key={t.id}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-50 cursor-pointer text-xs"
+                          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-50 text-xs ${isSupervisor ? 'cursor-default' : 'cursor-pointer'}`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <input
                               type="checkbox"
                               checked={done}
+                              disabled={isSupervisor}
                               onChange={() => handleToggleTarefa(t.id, done)}
-                              className="rounded text-slate-900 cursor-pointer shrink-0"
+                              className={`rounded text-slate-900 shrink-0 ${isSupervisor ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
                             />
                             <div className="min-w-0">
                               <p className={`font-semibold truncate ${done ? 'line-through text-slate-400' : 'text-slate-900'}`}>

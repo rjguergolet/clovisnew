@@ -908,6 +908,7 @@
               <option value="PROF_AEE">Prof AEE</option>
               <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
               <option value="SECRETARIA">SECRETARIA</option>
+              <option value="SUPERVISOR_ENSINO">SUPERVISOR DE ENSINO (Somente Leitura)</option>
             </select>
           </div>
         </div>
@@ -2317,7 +2318,7 @@
             <!-- Linha Superior: Novo Registro Individual + Painel de Reincidência -->
             <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
               <!-- Card 1: Novo Registro de Ocorrência -->
-              <div class="xl:col-span-7 bg-white p-5 rounded-xl border border-slate-200 space-y-4">
+              <div id="card-novo-registro-ocorrencia" class="xl:col-span-7 bg-white p-5 rounded-xl border border-slate-200 space-y-4">
                 <div class="border-b border-slate-100 pb-3">
                   <h3 class="text-sm font-bold text-slate-900">Novo Registro de Ocorrência</h3>
                   <p class="text-xs text-slate-500 mt-0.5">Busque o estudante por Nome, RA ou Turma para registrar atendimento, atraso, saída, dispensa ou ocorrência.</p>
@@ -3539,6 +3540,7 @@
                     <option value="PROF_AEE">Prof AEE</option>
                     <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
                     <option value="SECRETARIA">SECRETARIA</option>
+                    <option value="SUPERVISOR_ENSINO">SUPERVISOR DE ENSINO (Somente Leitura)</option>
                   </select>
                 </div>
                 <div>
@@ -3951,7 +3953,7 @@
 
           <!-- MODAL: EDITAR CREDENCIAIS E SENHA DO USUÁRIO -->
           <div id="modal-editar-credenciais-usuario" class="fixed inset-0 bg-slate-900/60  z-50 hidden flex items-center justify-center p-4">
-            <div class="bg-white w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
+            <div class="bg-white w-full max-w-lg max-h-[90vh] rounded-2xl shadow-2xl overflow-hidden border border-slate-200 flex flex-col">
               <!-- Header -->
               <div class="bg-blue-900 text-white px-6 py-4 flex items-center justify-between">
                 <div class="flex items-center gap-3">
@@ -3969,7 +3971,7 @@
               </div>
 
               <!-- Body -->
-              <form id="form-modal-editar-usuario" onsubmit="if(window.salvarModalEditarUsuario) window.salvarModalEditarUsuario(event); return false;" class="p-6 space-y-4">
+              <form id="form-modal-editar-usuario" onsubmit="if(window.salvarModalEditarUsuario) window.salvarModalEditarUsuario(event); return false;" class="p-6 space-y-4 overflow-y-auto">
                 <input type="hidden" id="modal-user-id" />
                 
                 <div>
@@ -3994,6 +3996,7 @@
                     <option value="PROF_AEE">Prof AEE</option>
                     <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
                     <option value="SECRETARIA">SECRETARIA</option>
+                    <option value="SUPERVISOR_ENSINO">SUPERVISOR DE ENSINO (Somente Leitura)</option>
                   </select>
                 </div>
 
@@ -4003,6 +4006,51 @@
                     <option value="">-- Detectar automaticamente / Sem vínculo --</option>
                     <option value="__SEM_VINCULO__">Sem vínculo docente (Administrativo)</option>
                   </select>
+                </div>
+
+                <!-- Configuração de Tutoria PEI vinculada ao Usuário -->
+                <div id="container-modal-user-tutoria" class="border-t border-slate-100 pt-4 space-y-3">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-slate-800">Tutoria PEI & Casos Excepcionais</span>
+                    <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input type="checkbox" id="modal-user-pode-tutor" onchange="const b=document.getElementById('modal-user-tutoria-detalhes'); if(b) b.classList.toggle('hidden', !this.checked);" class="rounded border-slate-300 text-blue-700 focus:ring-cyan-400" />
+                      <span>Pode fazer tutoria</span>
+                    </label>
+                  </div>
+
+                  <div id="modal-user-tutoria-detalhes" class="hidden space-y-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <div>
+                      <label for="modal-user-tutor-segmento" class="block text-[11px] font-semibold text-slate-600 mb-1">Segmento de atuação na tutoria</label>
+                      <select id="modal-user-tutor-segmento" class="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-cyan-400">
+                        <option value="EF">Ensino Fundamental</option>
+                        <option value="EM">Ensino Médio</option>
+                        <option value="AMBOS">Ensino Fundamental e Médio</option>
+                      </select>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="modal-user-tutor-excecao" onchange="const bx=document.getElementById('modal-user-tutoria-excecao-campos'); if(bx) bx.classList.toggle('hidden', !this.checked);" class="rounded border-slate-300 text-amber-600 focus:ring-amber-400" />
+                        <span>Caso excepcional (ex.: Equipe Gestora / cota reduzida)</span>
+                      </label>
+                    </div>
+
+                    <div id="modal-user-tutoria-excecao-campos" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="modal-user-tutor-motivo" class="block text-[11px] font-semibold text-slate-600 mb-1">Motivo da exceção</label>
+                        <select id="modal-user-tutor-motivo" class="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 outline-none focus:ring-2 focus:ring-cyan-400">
+                          <option value="Equipe Gestora">Equipe Gestora</option>
+                          <option value="Carga Reduzida">Carga Reduzida</option>
+                          <option value="Afastamento / Licença">Afastamento / Licença</option>
+                          <option value="Outro">Outro</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label for="modal-user-tutor-limite" class="block text-[11px] font-semibold text-slate-600 mb-1">Limite de tutorados (opcional)</label>
+                        <input type="number" id="modal-user-tutor-limite" min="1" max="60" placeholder="Ex.: 8" class="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs font-mono text-slate-800 outline-none focus:ring-2 focus:ring-cyan-400" />
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="border-t border-slate-100 pt-4 space-y-3">
@@ -4203,6 +4251,7 @@
             <option value="PROF_AEE">Prof AEE</option>
             <option value="PROF_RECOMPOSICAO">Prof Recomposição</option>
             <option value="SECRETARIA">SECRETARIA</option>
+            <option value="SUPERVISOR_ENSINO">SUPERVISOR DE ENSINO (Somente Leitura)</option>
           </select>
         </div>
 
@@ -4981,7 +5030,7 @@
         <!-- Conteúdo Aba 2: Histórico de Ações Pedagógicas -->
         <div id="modal-content-acoes" class="modal-tab-content p-6 overflow-y-auto custom-scrollbar hidden flex-1 space-y-6">
           <!-- Formulário para Registrar Nova Ação no Modal -->
-          <div class="p-4 bg-blue-50 border border-blue-200 rounded-xl space-y-3">
+          <div id="box-dossie-registrar-nova-acao" class="p-4 bg-blue-50 border border-blue-200 rounded-xl space-y-3">
             <h4 class="text-xs font-bold text-blue-900 uppercase tracking-wider flex items-center gap-2">
               <i class="fa-solid fa-plus-circle text-blue-700"></i>
               <span>Registrar Nova Ação Pedagógica / Atendimento</span>
@@ -6660,7 +6709,7 @@
               Nome, Email, Cargo, Senha
             </div>
             <div class="text-[11px] text-slate-600 pt-1 space-y-0.5">
-              <p>• <strong>Cargos válidos:</strong> DIRETOR, SENIOR_GOE (ou Sênior/GOE), VICE_DIRETOR, CGPG, PAAC, PROFESSOR, PROF_AEE (Prof AEE), PROF_RECOMPOSICAO (Prof Recomposição), SECRETARIA.</p>
+              <p>• <strong>Cargos válidos:</strong> DIRETOR, SENIOR_GOE (ou Sênior/GOE), VICE_DIRETOR, CGPG, PAAC, PROFESSOR, PROF_AEE (Prof AEE), PROF_RECOMPOSICAO (Prof Recomposição), SECRETARIA, SUPERVISOR_ENSINO (Supervisor de Ensino — Somente Leitura).</p>
               <p>• <strong>Senha:</strong> Mínimo de 6 caracteres (ex: <code class="bg-emerald-100 text-emerald-900 px-1 rounded font-mono">Clovis@2026</code>).</p>
             </div>
           </div>
