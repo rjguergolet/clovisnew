@@ -23765,7 +23765,6 @@ Yasmin Seline`;
               window.alunosPaginationState.temMais = false;
               if (window.allStudentsData.length > 0) {
                 try {
-                  localStorage.setItem("alunos_cache", JSON.stringify(window.allStudentsData));
                   if (window.smartCache) window.smartCache.set("alunos_cache", window.allStudentsData);
                 } catch (e) {}
               }
@@ -23783,8 +23782,9 @@ Yasmin Seline`;
             isDataLoaded = true;
           }
 
-          // Carrega todos os registros de ocorrências para visualização total
-          if (!window.ocorrenciasTopLevel || window.ocorrenciasTopLevel.length === 0 || forceReload) {
+          // Carrega registros de ocorrências do ano vigente (sem re-buscar em loop quando 2027 ainda tem 0 registros)
+          const ocJaCarregadas = Boolean(window._lastOcorrenciasLoadTs && (Date.now() - window._lastOcorrenciasLoadTs) < 120000);
+          if (forceReload || (!ocJaCarregadas && (!Array.isArray(window.ocorrenciasTopLevel) || window.ocorrenciasTopLevel.length === 0))) {
             try {
               const snapOc = await getDocs(collection(db, "ocorrencias"));
               const ocIniciais = [];
@@ -23793,7 +23793,7 @@ Yasmin Seline`;
               });
               window.ocorrenciasTopLevel = ocIniciais;
               window._lastOcorrenciasLoadTs = Date.now();
-              if (window.smartCache && ocIniciais.length > 0) {
+              if (window.smartCache) {
                 window.smartCache.set("ocorrencias_cache", ocIniciais);
               }
             } catch (_errOc) {
@@ -27116,24 +27116,36 @@ Yasmin Seline`;
               window.applyStudentFilters();
             }
           }
-          // Aquecer dados reais de frequência diária, ocorrências e busca ativa em segundo plano para os filtros de presença
+          // Aquecer dados reais de frequência diária, ocorrências e busca ativa em paralelo (sem repetir quando 2027 ainda está zerado)
           (async () => {
             try {
-              let mudou = false;
-              if ((!Array.isArray(window.frequenciaDiariaCache) || window.frequenciaDiariaCache.length === 0) && typeof window.carregarFrequenciaDiariaParaBuscaAtiva === "function") {
-                await window.carregarFrequenciaDiariaParaBuscaAtiva();
-                mudou = true;
+              const agoraWarm = Date.now();
+              const tasksWarm = [];
+              const prevFreqLen = Array.isArray(window.frequenciaDiariaCache) ? window.frequenciaDiariaCache.length : 0;
+              const prevOcLen = Array.isArray(window.ocorrenciasCache) ? window.ocorrenciasCache.length : 0;
+              const prevBaLen = Array.isArray(window.todosContatosBaCache) ? window.todosContatosBaCache.length : 0;
+
+              if ((!window._freqDiariaWarmTs || agoraWarm - window._freqDiariaWarmTs > 60000) && prevFreqLen === 0 && typeof window.carregarFrequenciaDiariaParaBuscaAtiva === "function") {
+                window._freqDiariaWarmTs = agoraWarm;
+                tasksWarm.push(window.carregarFrequenciaDiariaParaBuscaAtiva());
               }
-              if ((!Array.isArray(window.ocorrenciasCache) || window.ocorrenciasCache.length === 0) && typeof window.carregarHistoricoOcorrenciasGeral === "function") {
-                await window.carregarHistoricoOcorrenciasGeral();
-                mudou = true;
+              if ((!window._ocHistWarmTs || agoraWarm - window._ocHistWarmTs > 60000) && prevOcLen === 0 && typeof window.carregarHistoricoOcorrenciasGeral === "function") {
+                window._ocHistWarmTs = agoraWarm;
+                tasksWarm.push(window.carregarHistoricoOcorrenciasGeral());
               }
-              if ((!Array.isArray(window.todosContatosBaCache) || window.todosContatosBaCache.length === 0) && typeof window.carregarTodosOsContatosGeralBa === "function") {
-                await window.carregarTodosOsContatosGeralBa(false);
-                mudou = true;
+              if ((!window._baWarmTs || agoraWarm - window._baWarmTs > 60000) && prevBaLen === 0 && typeof window.carregarTodosOsContatosGeralBa === "function") {
+                window._baWarmTs = agoraWarm;
+                tasksWarm.push(window.carregarTodosOsContatosGeralBa(false));
               }
-              if (mudou && window.currentActiveTab === "alunos" && typeof window.applyStudentFilters === "function") {
-                window.applyStudentFilters();
+              if (tasksWarm.length > 0) {
+                await Promise.allSettled(tasksWarm);
+                const mudouDados =
+                  (Array.isArray(window.frequenciaDiariaCache) ? window.frequenciaDiariaCache.length : 0) !== prevFreqLen ||
+                  (Array.isArray(window.ocorrenciasCache) ? window.ocorrenciasCache.length : 0) !== prevOcLen ||
+                  (Array.isArray(window.todosContatosBaCache) ? window.todosContatosBaCache.length : 0) !== prevBaLen;
+                if (mudouDados && window.currentActiveTab === "alunos" && typeof window.applyStudentFilters === "function") {
+                  window.applyStudentFilters();
+                }
               }
             } catch (eWarm) {
               console.warn("Aviso ao aquecer dados de presença/busca ativa:", eWarm);
@@ -27143,12 +27155,14 @@ Yasmin Seline`;
         if (isDashboardUnificadoAtivo) {
           (async () => {
             try {
+              const agoraDash = Date.now();
               if (!window.allStudentsData || window.allStudentsData.length === 0) {
                 if (typeof window.carregarDadosReais === "function") {
                   await window.carregarDadosReais();
                 }
               }
-              if (!window.ocorrenciasCache || window.ocorrenciasCache.length === 0) {
+              if ((!window._ocHistWarmTs || agoraDash - window._ocHistWarmTs > 60000) && (!window.ocorrenciasCache || window.ocorrenciasCache.length === 0)) {
+                window._ocHistWarmTs = agoraDash;
                 if (typeof window.carregarHistoricoOcorrenciasGeral === "function") {
                   await window.carregarHistoricoOcorrenciasGeral();
                 }

@@ -99,7 +99,9 @@ const notifyDebounceTimers = new Map<string, any>();
 
 const inFlightGetDocs = new Map<string, Promise<MongoQuerySnapshot<any>>>();
 const shortGetDocsCache = new Map<string, { snap: MongoQuerySnapshot<any>; ts: number }>();
-const SHORT_CACHE_TTL_MS = 4_000;
+const inFlightGetDoc = new Map<string, Promise<MongoDocumentSnapshot<any>>>();
+const shortGetDocCache = new Map<string, { snap: MongoDocumentSnapshot<any>; ts: number }>();
+const SHORT_CACHE_TTL_MS = 60_000;
 
 export function invalidateClientCollectionCache(collectionName: string) {
   if (!collectionName) return;
@@ -109,6 +111,11 @@ export function invalidateClientCollectionCache(collectionName: string) {
     const urlPart = key.includes('::') ? key.split('::').slice(1).join('::') : key;
     if (prefixes.some((prefix) => urlPart === prefix || urlPart.startsWith(`${prefix}?`))) {
       shortGetDocsCache.delete(key);
+    }
+  }
+  for (const key of Array.from(shortGetDocCache.keys())) {
+    if (aliases.some((alias) => key.startsWith(`${alias}/`))) {
+      shortGetDocCache.delete(key);
     }
   }
 }
@@ -563,39 +570,71 @@ export async function getDocs<T = any>(
   }
 }
 
-export async function getDoc<T = any>(docRef: MongoDocRef): Promise<MongoDocumentSnapshot<T>> {
+export async function getDoc<T = any>(
+  docRef: MongoDocRef,
+  options?: { bypassCache?: boolean }
+): Promise<MongoDocumentSnapshot<T>> {
   const { collection: colName, id } = docRef;
-  try {
-    const res = await fetch(`/api/db/${encodeURIComponent(colName)}/${encodeURIComponent(id)}`, {
-      headers: getBridgeReadHeaders(),
-      cache: 'no-store'
-    });
-    if (res.status === 404) {
+  const canonicalCol = resolveClientCollectionName(colName);
+  const docCacheKey = `${canonicalCol}/${id}`;
+  const bypass = Boolean(options?.bypassCache);
+
+  if (!bypass) {
+    const cached = shortGetDocCache.get(docCacheKey);
+    if (cached && Date.now() - cached.ts < SHORT_CACHE_TTL_MS) {
+      return cached.snap as MongoDocumentSnapshot<T>;
+    }
+    if (inFlightGetDoc.has(docCacheKey)) {
+      return (await inFlightGetDoc.get(docCacheKey)!) as MongoDocumentSnapshot<T>;
+    }
+  } else {
+    shortGetDocCache.delete(docCacheKey);
+  }
+
+  const reqPromise = (async (): Promise<MongoDocumentSnapshot<any>> => {
+    try {
+      const res = await fetch(`/api/db/${encodeURIComponent(colName)}/${encodeURIComponent(id)}`, {
+        headers: getBridgeReadHeaders(),
+        cache: 'no-store'
+      });
+      if (res.status === 404) {
+        const emptySnap: MongoDocumentSnapshot<any> = {
+          id,
+          ref: docRef,
+          exists: () => false,
+          data: () => undefined
+        };
+        shortGetDocCache.set(docCacheKey, { snap: emptySnap, ts: Date.now() });
+        return emptySnap;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+
+      const snap: MongoDocumentSnapshot<any> = {
+        id: String(data.id || data.ra || id),
+        ref: docRef,
+        exists: () => Boolean(data),
+        data: () => data
+      };
+      shortGetDocCache.set(docCacheKey, { snap, ts: Date.now() });
+      return snap;
+    } catch (err: any) {
+      console.warn(`[MongoDB Atlas] Erro ao buscar doc ${colName}/${id}:`, err.message);
       return {
         id,
         ref: docRef,
         exists: () => false,
         data: () => undefined
       };
+    } finally {
+      inFlightGetDoc.delete(docCacheKey);
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+  })();
 
-    return {
-      id: String(data.id || data.ra || id),
-      ref: docRef,
-      exists: () => Boolean(data),
-      data: () => data as T
-    };
-  } catch (err: any) {
-    console.warn(`[MongoDB Atlas] Erro ao buscar doc ${colName}/${id}:`, err.message);
-    return {
-      id,
-      ref: docRef,
-      exists: () => false,
-      data: () => undefined
-    };
+  if (!bypass) {
+    inFlightGetDoc.set(docCacheKey, reqPromise);
   }
+  return (await reqPromise) as MongoDocumentSnapshot<T>;
 }
 
 function getBridgeReadHeaders(): Record<string, string> {

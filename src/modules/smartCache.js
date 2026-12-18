@@ -59,8 +59,10 @@ class SmartCacheManager {
       }
     } catch (e) {}
 
-    // Executar limpeza programada de registros obsoletos (> 7 dias)
-    this.limparRegistrosObsoletos7Dias();
+    // Executar limpeza programada de registros obsoletos (> 7 dias) de forma assíncrona para não bloquear o carregamento inicial
+    if (typeof window !== 'undefined') {
+      setTimeout(() => this.limparRegistrosObsoletos7Dias(), 3500);
+    }
   }
 
   /**
@@ -124,12 +126,12 @@ class SmartCacheManager {
     // Guardar em memória
     this.memoryStore.set(key, { data, timestamp });
 
-    // Guardar em localStorage com segurança de quota
+    // Guardar em localStorage com segurança de quota (evita travar a thread principal com payloads gigantes)
     try {
-      localStorage.setItem(this.prefix + key, JSON.stringify({
-        timestamp,
-        data
-      }));
+      const serialized = JSON.stringify({ timestamp, data });
+      if (serialized.length <= 1_800_000) {
+        localStorage.setItem(this.prefix + key, serialized);
+      }
     } catch (e) {
       // Se localStorage estiver cheio, tentar limpar chaves antigas
       console.warn(`[SmartCache] Aviso ao salvar em disco ${key}:`, e);

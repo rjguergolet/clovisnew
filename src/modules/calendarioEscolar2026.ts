@@ -311,9 +311,9 @@ export const BIMESTRES_OFICIAIS_2027: BimestrePeriodo[] = [
     numero: 1,
     label: '1º Bimestre',
     labelCurto: '1º BIM',
-    inicio: '2027-02-01',
+    inicio: '2027-02-11',
     fim: '2027-04-23',
-    descricao: 'Início do ano letivo (01/02/2027) até encerramento do 1º Bimestre (23/04/2027)'
+    descricao: 'Início do ano letivo (11/02/2027) até encerramento do 1º Bimestre (23/04/2027) · 50 dias letivos'
   },
   {
     key: '2B',
@@ -321,8 +321,8 @@ export const BIMESTRES_OFICIAIS_2027: BimestrePeriodo[] = [
     label: '2º Bimestre',
     labelCurto: '2º BIM',
     inicio: '2027-04-26',
-    fim: '2027-07-02',
-    descricao: 'Início do 2º Bimestre (26/04/2027) até encerramento do 1º Semestre (02/07/2027)'
+    fim: '2027-07-06',
+    descricao: 'Início do 2º Bimestre (26/04/2027) até encerramento do 1º Semestre (06/07/2027) · 50 dias letivos'
   },
   {
     key: '3B',
@@ -330,63 +330,137 @@ export const BIMESTRES_OFICIAIS_2027: BimestrePeriodo[] = [
     label: '3º Bimestre',
     labelCurto: '3º BIM',
     inicio: '2027-07-26',
-    fim: '2027-10-01',
-    descricao: 'Retorno do 2º Semestre (26/07/2027) até encerramento do 3º Bimestre (01/10/2027)'
+    fim: '2027-10-05',
+    descricao: 'Retorno do 2º Semestre (26/07/2027) até encerramento do 3º Bimestre (05/10/2027) · 50 dias letivos'
   },
   {
     key: '4B',
     numero: 4,
     label: '4º Bimestre',
     labelCurto: '4º BIM',
-    inicio: '2027-10-04',
-    fim: '2027-12-17',
-    descricao: 'Início do 4º Bimestre (04/10/2027) até encerramento do Ano Letivo (17/12/2027)'
+    inicio: '2027-10-06',
+    fim: '2027-12-22',
+    descricao: 'Início do 4º Bimestre (06/10/2027) até encerramento do Ano Letivo (22/12/2027) · 50 dias letivos'
   }
 ];
 
+/**
+ * Calendário Escolar Oficial 2027 — Resolução SEDUC nº 80/2026 + Calendário 9124 (EE Prof. Clóvis de Lucca — SBC)
+ * 200 dias letivos (50 + 50 + 50 + 50) + Calendário Pedagógico oficial (Prova Paulista, SAEB, SARESP, Provão Paulista, ENEM, OMASP, OLISP, SP.ACE, ADE, Recuperação)
+ */
 export const MARCOS_OFICIAIS_CALENDARIO_2027: MarcoCalendarioOficial2026[] = [
+  // --- JANEIRO 2027 ---
   {
-    titulo: 'Início do 1º Bimestre / Ano Letivo 2027 (Acolhimento)',
+    titulo: 'Confraternização Universal (Feriado Nacional)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-01-01',
+    dataFim: '2027-01-01',
+    descricao: 'Feriado Nacional (FN) — Confraternização Universal.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Férias Docentes (1º Período)',
+    categoria: 'Recesso Escolar / Sem Aulas',
+    dataInicio: '2027-01-04',
+    dataFim: '2027-01-18',
+    descricao: 'Férias docentes (F) — 04/01/2027 a 18/01/2027 (Resolução SEDUC nº 80/2026).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Recesso Escolar (1º Período)',
+    categoria: 'Recesso Escolar / Sem Aulas',
+    dataInicio: '2027-01-19',
+    dataFim: '2027-02-03',
+    descricao: 'Recesso escolar (RE) — 19/01/2027 a 03/02/2027 (Resolução SEDUC nº 80/2026).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+
+  // --- FEVEREIRO 2027 ---
+  {
+    titulo: 'Planejamento Escolar 2027 (PL)',
+    categoria: 'Planejamento Escolar',
+    dataInicio: '2027-02-04',
+    dataFim: '2027-02-05',
+    descricao: 'Planejamento Escolar (PL) da equipe docente e gestora — 04 e 05/02/2027 (sem aulas para estudantes).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Carnaval 2027 (Ponto Facultativo / Feriado)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-02-08',
+    dataFim: '2027-02-09',
+    descricao: 'Carnaval — 08/02 (PTF) e 09/02 (FE). Sem aulas regulares.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Quarta-feira de Cinzas — PTF até 12h / Reunião Pedagógica (RPG)',
+    categoria: 'Planejamento Escolar',
+    dataInicio: '2027-02-10',
+    dataFim: '2027-02-10',
+    descricao: 'Ponto Facultativo até 12h (PTF) e Reunião Pedagógica (RPG) — Dia não letivo (NLC).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Início do Ano Letivo e 1º Bimestre 2027 — Acolhimento (ACT)',
     categoria: 'Acolhimento PEI',
-    dataInicio: '2027-02-01',
-    dataFim: '2027-02-01',
-    descricao: 'Início previsto das aulas do 1º Bimestre (SEDUC-SP 2027) e acolhimento dos estudantes.',
+    dataInicio: '2027-02-11',
+    dataFim: '2027-02-11',
+    descricao: 'Início oficial das aulas do Ano Letivo e do 1º Bimestre (11/02/2027 a 23/04/2027 — 50 dias letivos) com Acolhimento (ACT).',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Carnaval 2027 (Ponto Facultativo)',
-    categoria: 'Feriado / Ponto Facultativo',
-    dataInicio: '2027-02-08',
-    dataFim: '2027-02-09',
-    descricao: 'Recesso/ponto facultativo de Carnaval 2027 (sem aulas regulares).',
-    naoLetivo: true,
-    atribuirA: 'TODA A EQUIPE'
+    titulo: '1ª Avaliação Diagnóstica (ADE) — Abertura (15/02 a 26/05)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-02-15',
+    dataFim: '2027-02-15',
+    descricao: 'Início da janela da 1ª Avaliação Diagnóstica de Entrada (ADE) — período previsto de 15/02/2027 a 26/05/2027 (Calendário Pedagógico SEDUC-SP).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
   },
+
+  // --- MARÇO 2027 ---
   {
-    titulo: 'Quarta-feira de Cinzas / Planejamento Escolar 2027',
-    categoria: 'Planejamento Escolar',
-    dataInicio: '2027-02-10',
-    dataFim: '2027-02-12',
-    descricao: 'Planejamento Escolar 2027 da equipe pedagógica.',
-    naoLetivo: true,
-    atribuirA: 'TODA A EQUIPE'
+    titulo: '1º Simulado SAEB (9º Ano e 3ª Série)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-03-08',
+    dataFim: '2027-03-12',
+    descricao: 'Aplicação do 1º Simulado SAEB (SSA) para turmas de 9º Ano (EF) e 3ª Série (EM) — 08/03 a 12/03/2027.',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
   },
   {
     titulo: 'Paixão de Cristo (Sexta-feira Santa)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-03-26',
     dataFim: '2027-03-26',
-    descricao: 'Feriado Nacional — Paixão de Cristo (2027).',
+    descricao: 'Feriado Nacional (FN) — Paixão de Cristo (26/03/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
+
+  // --- ABRIL 2027 ---
   {
-    titulo: 'Tiradentes',
+    titulo: '1ª Prova Paulista (APP) e 2º Simulado SAEB (3ª Série)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-04-12',
+    dataFim: '2027-04-16',
+    descricao: 'Aplicação da 1ª Prova Paulista (APP) e do 2º Simulado SAEB (SSA) da 3ª Série do Ensino Médio — 12/04 a 16/04/2027.',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: 'Tiradentes (Feriado Nacional)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-04-21',
     dataFim: '2027-04-21',
-    descricao: 'Feriado Nacional — Dia de Tiradentes.',
+    descricao: 'Feriado Nacional (FN) — Dia de Tiradentes (21/04/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
@@ -395,7 +469,7 @@ export const MARCOS_OFICIAIS_CALENDARIO_2027: MarcoCalendarioOficial2026[] = [
     categoria: 'Conselho de Classe & Série',
     dataInicio: '2027-04-23',
     dataFim: '2027-04-23',
-    descricao: 'Encerramento do 1º Bimestre (Calendário Base 2027).',
+    descricao: 'Encerramento oficial do 1º Bimestre (50 dias letivos — Resolução SEDUC nº 80/2026).',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
   },
@@ -404,142 +478,419 @@ export const MARCOS_OFICIAIS_CALENDARIO_2027: MarcoCalendarioOficial2026[] = [
     categoria: 'Evento Escolar Geral',
     dataInicio: '2027-04-26',
     dataFim: '2027-04-26',
-    descricao: 'Início do 2º Bimestre Letivo 2027.',
+    descricao: 'Início oficial do 2º Bimestre Letivo (26/04/2027 a 06/07/2027 — 50 dias letivos).',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
   },
+
+  // --- MAIO 2027 ---
   {
-    titulo: 'Dia Mundial do Trabalho',
+    titulo: 'Dia Mundial do Trabalho (Feriado Nacional)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-05-01',
     dataFim: '2027-05-01',
-    descricao: 'Feriado Nacional — Dia do Trabalho.',
+    descricao: 'Feriado Nacional (FN) — Dia do Trabalho (01/05/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Corpus Christi',
+    titulo: 'OMASP — Olimpíada de Matemática (1ª Etapa)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-05-11',
+    dataFim: '2027-05-13',
+    descricao: 'OMASP (OM) — Olimpíada de Matemática das Escolas Estaduais de São Paulo (11/05 a 13/05/2027).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: 'SP.ACE 2027',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-05-14',
+    dataFim: '2027-05-14',
+    descricao: 'SP.ACE — Calendário Pedagógico SEDUC-SP (14/05/2027).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: 'OMASP — Aplicação 17/05',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-05-17',
+    dataFim: '2027-05-17',
+    descricao: 'OMASP (OM) — Aplicação prevista para 17/05/2027 (Calendário Pedagógico SEDUC-SP).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: '2º Simulado SAEB (9º Ano) e 3º Simulado SAEB (3ª Série)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-05-17',
+    dataFim: '2027-05-21',
+    descricao: 'Aplicação do 2º Simulado SAEB (9º Ano) e 3º Simulado SAEB (3ª Série) — SSA (17/05 a 21/05/2027).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: 'Corpus Christi e Ponto Facultativo (27 e 28/05)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-05-27',
-    dataFim: '2027-05-27',
-    descricao: 'Feriado / Ponto Facultativo — Corpus Christi (2027).',
+    dataFim: '2027-05-28',
+    descricao: 'Corpus Christi (27/05 — FE/PTF) e emenda de Ponto Facultativo (28/05 — NLC/PTF). Sem aulas.',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
+
+  // --- JUNHO 2027 ---
+  {
+    titulo: '2ª Prova Paulista (APP) e 4º Simulado SAEB (3ª Série)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-06-14',
+    dataFim: '2027-06-18',
+    descricao: 'Aplicação da 2ª Prova Paulista (APP) e do 4º Simulado SAEB da 3ª Série (EM) — 14/06 a 18/06/2027.',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: '2ª Avaliação Diagnóstica (ADE)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-06-28',
+    dataFim: '2027-07-02',
+    descricao: 'Aplicação da 2ª Avaliação Diagnóstica (ADE) — 28/06 a 02/07/2027 (Calendário Pedagógico SEDUC-SP).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+
+  // --- JULHO 2027 ---
   {
     titulo: 'Encerramento do 2º Bimestre e 1º Semestre 2027',
     categoria: 'Conselho de Classe & Série',
-    dataInicio: '2027-07-02',
-    dataFim: '2027-07-02',
-    descricao: 'Encerramento do 2º Bimestre e do 1º Semestre Letivo 2027.',
+    dataInicio: '2027-07-06',
+    dataFim: '2027-07-06',
+    descricao: 'Encerramento oficial do 2º Bimestre (50 dias letivos) e do 1º Semestre Letivo de 2027.',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Recesso Escolar e Férias de Meio de Ano 2027',
+    titulo: 'Férias Docentes (2º Período — SEDUC-SP)',
     categoria: 'Recesso Escolar / Sem Aulas',
-    dataInicio: '2027-07-05',
-    dataFim: '2027-07-23',
-    descricao: 'Recesso escolar de meio de ano (inclui 09/07 — Revolução Constitucionalista) e replanejamento de 2º semestre.',
+    dataInicio: '2027-07-07',
+    dataFim: '2027-07-21',
+    descricao: 'Férias docentes (F) de meio de ano — 07/07/2027 a 21/07/2027 (Resolução SEDUC nº 80/2026).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Início do 3º Bimestre / 2º Semestre 2027 (Acolhimento)',
+    titulo: 'Revolução Constitucionalista de 1932 (Feriado Estadual)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-07-09',
+    dataFim: '2027-07-09',
+    descricao: 'Feriado Estadual (FE) — Revolução Constitucionalista de 1932 (09/07/2027).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Replanejamento Escolar 2º Semestre (REP)',
+    categoria: 'Planejamento Escolar',
+    dataInicio: '2027-07-22',
+    dataFim: '2027-07-23',
+    descricao: 'Replanejamento Escolar (REP) do 2º Semestre — 22 e 23/07/2027 (sem aulas para estudantes).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Início do 3º Bimestre e 2º Semestre 2027 (Acolhimento)',
     categoria: 'Acolhimento PEI',
     dataInicio: '2027-07-26',
     dataFim: '2027-07-26',
-    descricao: 'Retorno às aulas do 2º semestre 2027 e Acolhimento PEI.',
+    descricao: 'Retorno às aulas do 2º Semestre e início do 3º Bimestre (26/07/2027 a 05/10/2027 — 50 dias letivos) com Acolhimento PEI.',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
+  },
+
+  // --- AGOSTO 2027 ---
+  {
+    titulo: 'Prova de Recuperação — 1º Semestre (RE)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-08-02',
+    dataFim: '2027-08-06',
+    descricao: 'Aplicação da Prova de Recuperação (RE) referente ao 1º Semestre — 02/08 a 06/08/2027.',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: 'OMASP — Etapa 05/08',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-08-05',
+    dataFim: '2027-08-05',
+    descricao: 'OMASP (OM) — Etapa prevista para 05/08/2027 (Calendário Pedagógico SEDUC-SP).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: '3º Simulado SAEB (9º Ano) e 5º Simulado SAEB (3ª Série)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-08-09',
+    dataFim: '2027-08-13',
+    descricao: 'Aplicação do 3º Simulado SAEB (9º Ano) e 5º Simulado SAEB (3ª Série) — SSA (09/08 a 13/08/2027).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
   },
   {
     titulo: 'Aniversário de São Bernardo do Campo (Feriado Municipal)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-08-20',
     dataFim: '2027-08-20',
-    descricao: 'Feriado Municipal — Aniversário de São Bernardo do Campo.',
+    descricao: 'Feriado Municipal (FM/FE) — Aniversário de São Bernardo do Campo (20/08/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Independência do Brasil',
+    titulo: 'OLISP — Olimpíada de Língua Portuguesa / Redação (RD)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-08-24',
+    dataFim: '2027-08-27',
+    descricao: 'OLISP (RD) — Olimpíada de Redação / Língua Portuguesa das Escolas Estaduais (24/08 a 27/08/2027).',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+
+  // --- SETEMBRO 2027 ---
+  {
+    titulo: 'Independência do Brasil (Feriado Nacional)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-09-07',
     dataFim: '2027-09-07',
-    descricao: 'Feriado Nacional — Independência do Brasil.',
+    descricao: 'Feriado Nacional (FN) — Independência do Brasil (07/09/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
   {
+    titulo: '3ª Prova Paulista (APP) e 6º Simulado SAEB (3ª Série)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-09-20',
+    dataFim: '2027-09-24',
+    descricao: 'Aplicação da 3ª Prova Paulista (APP) e do 6º Simulado SAEB da 3ª Série (EM) — 20/09 a 24/09/2027.',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+
+  // --- OUTUBRO 2027 ---
+  {
     titulo: 'Encerramento do 3º Bimestre 2027',
     categoria: 'Conselho de Classe & Série',
-    dataInicio: '2027-10-01',
-    dataFim: '2027-10-01',
-    descricao: 'Encerramento do 3º Bimestre Letivo 2027.',
+    dataInicio: '2027-10-05',
+    dataFim: '2027-10-05',
+    descricao: 'Encerramento oficial do 3º Bimestre Letivo (50 dias letivos — Resolução SEDUC nº 80/2026).',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
   },
   {
     titulo: 'Início do 4º Bimestre 2027',
     categoria: 'Evento Escolar Geral',
-    dataInicio: '2027-10-04',
-    dataFim: '2027-10-04',
-    descricao: 'Início do 4º Bimestre Letivo 2027.',
+    dataInicio: '2027-10-06',
+    dataFim: '2027-10-06',
+    descricao: 'Início oficial do 4º Bimestre Letivo (06/10/2027 a 22/12/2027 — 50 dias letivos).',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Nossa Senhora Aparecida',
+    titulo: 'Nossa Senhora Aparecida (Feriado Nacional)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-10-12',
     dataFim: '2027-10-12',
-    descricao: 'Feriado Nacional — Padroeira do Brasil.',
+    descricao: 'Feriado Nacional (FN) — Padroeira do Brasil (12/10/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Dia de Finados',
+    titulo: 'Dia do Professor — Feriado Escolar (FES / Dia Não Letivo)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-10-15',
+    dataFim: '2027-10-15',
+    descricao: 'Feriado Escolar (FES / NLC) — Dia do Professor (15/10/2027). Sem aulas.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'SAEB 2027 — Previsão (Avaliação Nacional)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-10-18',
+    dataFim: '2027-10-27',
+    descricao: 'Período previsto para aplicação do SAEB (SAE) — 18/10 a 27/10/2027.',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Dia do Servidor Público (Ponto Facultativo)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-10-28',
+    dataFim: '2027-10-28',
+    descricao: 'Ponto Facultativo (FE / PTF) — Dia do Servidor Público (28/10/2027). Sem aulas.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+
+  // --- NOVEMBRO 2027 ---
+  {
+    titulo: 'Ponto Facultativo — Véspera de Finados (Dia Não Letivo)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-11-01',
+    dataFim: '2027-11-01',
+    descricao: 'Ponto Facultativo (PTF / NLC) — Emenda do feriado de Finados (01/11/2027). Sem aulas.',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Dia de Finados (Feriado Nacional)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-11-02',
     dataFim: '2027-11-02',
-    descricao: 'Feriado Nacional — Finados.',
+    descricao: 'Feriado Nacional (FN) — Finados (02/11/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Proclamação da República',
+    titulo: 'Provão Paulista Seriado — Etapa 1 (03 e 04/11)',
+    categoria: 'Provão Paulista',
+    dataInicio: '2027-11-03',
+    dataFim: '2027-11-04',
+    descricao: 'Aplicação do Provão Paulista Seriado — Etapa 1 (03/11 e 04/11/2027).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'SARESP 2027 — Aplicação (05/11)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-11-05',
+    dataFim: '2027-11-05',
+    descricao: 'SARESP 2027 — Aplicação prevista em 05/11/2027 (Calendário Pedagógico SEDUC-SP).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'ENEM 2027 — 1º Dia (Previsão)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-11-07',
+    dataFim: '2027-11-07',
+    descricao: 'ENEM 2027 — Previsão do 1º dia de provas (07/11/2027).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'SARESP 2027 — Aplicação (08/11)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-11-08',
+    dataFim: '2027-11-08',
+    descricao: 'SARESP 2027 — Aplicação prevista em 08/11/2027 (Calendário Pedagógico SEDUC-SP).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Provão Paulista Seriado — Etapa 2 (09 a 12/11)',
+    categoria: 'Provão Paulista',
+    dataInicio: '2027-11-09',
+    dataFim: '2027-11-12',
+    descricao: 'Aplicação do Provão Paulista Seriado — Etapa 2 (09/11 a 12/11/2027).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'ENEM 2027 — 2º Dia (Previsão)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-11-14',
+    dataFim: '2027-11-14',
+    descricao: 'ENEM 2027 — Previsão do 2º dia de provas (14/11/2027).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Proclamação da República (Feriado Nacional)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-11-15',
     dataFim: '2027-11-15',
-    descricao: 'Feriado Nacional — Proclamação da República.',
+    descricao: 'Feriado Nacional (FN) — Proclamação da República (15/11/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Dia da Consciência Negra',
+    titulo: 'Provão Paulista Seriado — Etapa 3 (16 e 17/11)',
+    categoria: 'Provão Paulista',
+    dataInicio: '2027-11-16',
+    dataFim: '2027-11-17',
+    descricao: 'Aplicação do Provão Paulista Seriado — Etapa 3 (16/11 e 17/11/2027).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'SARESP 2027 — Período Principal (18/11 a 03/12)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-11-18',
+    dataFim: '2027-12-03',
+    descricao: 'SARESP 2027 — Aplicação principal (18/11 a 03/12/2027 — Calendário Pedagógico SEDUC-SP).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Dia da Consciência Negra (Feriado Nacional)',
     categoria: 'Feriado / Ponto Facultativo',
     dataInicio: '2027-11-20',
     dataFim: '2027-11-20',
-    descricao: 'Feriado Nacional e Municipal — Dia Nacional de Zumbi e da Consciência Negra.',
+    descricao: 'Feriado Nacional (FN) — Dia Nacional de Zumbi e da Consciência Negra (20/11/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
+  },
+
+  // --- DEZEMBRO 2027 ---
+  {
+    titulo: 'Prova de Recuperação — 2º Semestre (RE)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-12-06',
+    dataFim: '2027-12-10',
+    descricao: 'Aplicação da Prova de Recuperação (RE) do 2º Semestre — 06/12 a 10/12/2027.',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
+  },
+  {
+    titulo: 'Provão Paulista Seriado — Etapa 4 (09 e 10/12)',
+    categoria: 'Provão Paulista',
+    dataInicio: '2027-12-09',
+    dataFim: '2027-12-10',
+    descricao: 'Aplicação do Provão Paulista Seriado — Etapa 4 (09/12 e 10/12/2027).',
+    naoLetivo: false,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: '3ª Avaliação Diagnóstica (ADE)',
+    categoria: 'Avaliações & Provas',
+    dataInicio: '2027-12-13',
+    dataFim: '2027-12-17',
+    descricao: 'Aplicação da 3ª Avaliação Diagnóstica (ADE) — 13/12 a 17/12/2027.',
+    naoLetivo: false,
+    atribuirA: 'PROFESSORES'
   },
   {
     titulo: 'Encerramento do 4º Bimestre e Ano Letivo 2027',
     categoria: 'Conselho de Classe & Série',
-    dataInicio: '2027-12-17',
-    dataFim: '2027-12-17',
-    descricao: 'Encerramento previsto do 4º Bimestre e do Ano Letivo de 2027.',
+    dataInicio: '2027-12-22',
+    dataFim: '2027-12-22',
+    descricao: 'Encerramento oficial do 4º Bimestre (50 dias letivos) e do Ano Letivo de 2027 (200 dias letivos — Resolução SEDUC nº 80/2026).',
     naoLetivo: false,
     atribuirA: 'TODA A EQUIPE'
   },
   {
-    titulo: 'Recesso Escolar de Fim de Ano 2027',
+    titulo: 'Recesso Escolar de Fim de Ano (23 a 31/12)',
     categoria: 'Recesso Escolar / Sem Aulas',
-    dataInicio: '2027-12-18',
+    dataInicio: '2027-12-23',
     dataFim: '2027-12-31',
-    descricao: 'Recesso escolar de final de ano 2027.',
+    descricao: 'Recesso escolar (RE) de final de ano — 23/12/2027 a 31/12/2027 (Resolução SEDUC nº 80/2026).',
+    naoLetivo: true,
+    atribuirA: 'TODA A EQUIPE'
+  },
+  {
+    titulo: 'Natal (Feriado Nacional)',
+    categoria: 'Feriado / Ponto Facultativo',
+    dataInicio: '2027-12-25',
+    dataFim: '2027-12-25',
+    descricao: 'Feriado Nacional (FN) — Natal (25/12/2027).',
     naoLetivo: true,
     atribuirA: 'TODA A EQUIPE'
   }

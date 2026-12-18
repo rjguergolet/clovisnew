@@ -1006,10 +1006,21 @@ async function resolveRealAuthenticatedUser(req: express.Request): Promise<{ id:
   if (!decoded) return null;
 
   try {
-    const db = await getDatabase();
-    const dbUser = await db.collection('usuarios').findOne({
-      email: { $regex: new RegExp(`^${decoded.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
-    });
+    const emailLower = String(decoded.email || '').trim().toLowerCase();
+    // 1. Consulta ultrarrápida em RAM (0ms) via coleção 'usuarios' (write-through em toda alteração)
+    const cachedUsers = await getDocs<any>('usuarios');
+    let dbUser = Array.isArray(cachedUsers)
+      ? cachedUsers.find((u: any) => String(u?.email || '').trim().toLowerCase() === emailLower)
+      : null;
+
+    // 2. Fallback direto ao MongoDB apenas se o usuário não constar no cache em RAM
+    if (!dbUser) {
+      const db = await getDatabase();
+      dbUser = await db.collection('usuarios').findOne({
+        email: { $regex: new RegExp(`^${decoded.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+      });
+    }
+
     if (dbUser) {
       const realRole = normalizarRoleBackend(dbUser.nivelAcesso || dbUser.nivel || dbUser.cargo);
       return {
@@ -1183,8 +1194,7 @@ async function authorizeDbOperation(
       }
 
       const targetId = String(op.id || '').trim();
-      const db = await getDatabase();
-      const targetDoc = targetId ? await db.collection('usuarios').findOne(buildDocumentQuery(targetId)) : null;
+      const targetDoc = targetId ? await getDoc<any>('usuarios', targetId) : null;
       const targetEmail = String(targetDoc?.email || '').trim().toLowerCase();
       const isSelf =
         (targetId && targetId === realUser!.id) ||
@@ -2647,8 +2657,7 @@ async function startServer() {
       const emailLower = String(email).trim().toLowerCase();
       let users: any[] = [];
       try {
-        const db = await getDatabase();
-        users = await db.collection('usuarios').find({}).toArray();
+        users = await getDocs<any>('usuarios');
       } catch (dbErr: any) {
         console.warn('[API Auth] Falha temporária ao consultar coleção usuarios, verificando contas fallback:', dbErr?.message);
       }
@@ -8486,9 +8495,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     return { turma: raw, status: 'ativo', segmento: inferirSegmentoPorTurmaBackend(raw) };
   }
 
-  async function obterAnoLetivoConfigServer(db: any) {
-    const colCfg = db.collection(resolveCollectionName('config_escola'));
-    const docCfg = await colCfg.findOne({ $or: [{ id: 'ano_letivo_vigente' }, { docId: 'ano_letivo_vigente' }] });
+  async function obterAnoLetivoConfigServer(_db?: any) {
+    const docCfg = await getDoc<any>('config_escola', 'ano_letivo_vigente');
     const anoAtual = Number(docCfg?.anoLetivo);
     const anoLetivo = Number.isFinite(anoAtual) && anoAtual >= 2024 && anoAtual <= 2100 ? anoAtual : 2026;
     return {

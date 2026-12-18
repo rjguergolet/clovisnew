@@ -322,7 +322,7 @@ const ACTIVE_VIRADA_FILTER: Filter<Document> = {
   arquivadoVirada: { $ne: true }
 };
 
-// Projeção enxuta de alunos (~1.5 MB em vez de 15+ MB — exclui ocorrências embutidas, fechamento_notas, boletim e fotos)
+// Projeção enxuta de alunos (~1.1 MB em vez de 15+ MB — exclui ocorrências embutidas, fechamento_notas, boletim, fotos e históricos pesados de anos anteriores; dossiê individual via getDoc continua 100% completo)
 const ALUNOS_LITE_PROJECTION: Record<string, 0> = {
   ocorrencias: 0,
   fechamento_notas: 0,
@@ -332,16 +332,21 @@ const ALUNOS_LITE_PROJECTION: Record<string, 0> = {
   foto: 0,
   historico_ocorrencias: 0,
   registros: 0,
-  acoes: 0
+  acoes: 0,
+  conselhos_finais_historico: 0,
+  historico_frequencia_diaria: 0,
+  historico_frequencia_anos: 0
 };
 
-// Projeção intermediária de alunos com notas (inclui fechamento_notas para BI/Conselho, exclui ocorrências duplicadas e fotos)
+// Projeção intermediária de alunos com notas (inclui fechamento_notas para BI/Conselho, exclui ocorrências duplicadas, fotos e históricos diários pesados)
 const ALUNOS_NOTAS_PROJECTION: Record<string, 0> = {
   ocorrencias: 0,
   foto: 0,
   historico_ocorrencias: 0,
   registros: 0,
-  acoes: 0
+  acoes: 0,
+  historico_frequencia_diaria: 0,
+  historico_frequencia_anos: 0
 };
 
 const ALUNOS_LITE_OMIT_KEYS = new Set(Object.keys(ALUNOS_LITE_PROJECTION));
@@ -350,8 +355,10 @@ const ALUNOS_NOTAS_OMIT_KEYS = new Set(Object.keys(ALUNOS_NOTAS_PROJECTION));
 const collectionCache = new Map<string, CacheEntry>();
 const pendingFetches = new Map<string, Promise<any[]>>();
 const singleAlunoFullCache = new Map<string, { doc: Record<string, any>; timestamp: number }>();
-const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutos de TTL (com write-through imediato em toda escrita)
+const singleConfigDocCache = new Map<string, { doc: Record<string, any> | null; timestamp: number }>();
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos de TTL (com write-through imediato em toda escrita)
 const SINGLE_ALUNO_TTL_MS = 5 * 60 * 1000;
+const SINGLE_CONFIG_TTL_MS = 30 * 60 * 1000;
 
 function stripProjectedFields(doc: Record<string, any>, omitKeys: Set<string>, markLite: boolean): Record<string, any> {
   const out: Record<string, any> = {};
@@ -450,6 +457,9 @@ async function fetchCollectionFromDb(cacheKey: string): Promise<any[]> {
   }
   if (cacheKey === 'ocorrencias') {
     return fetchLargeCollectionChunked('ocorrencias', 500, 6, undefined, false, ACTIVE_VIRADA_FILTER);
+  }
+  if (cacheKey === 'clovis_horarios_cache') {
+    return fetchLargeCollectionChunked('clovis_horarios_cache', 220, 6);
   }
   const db = await getDatabase();
   const baseFilter = OPERATIONAL_VIRADA_COLLECTIONS.has(cacheKey) ? ACTIVE_VIRADA_FILTER : {};
@@ -600,6 +610,22 @@ function updateCacheItem(realName: string, id: string, data: Record<string, any>
     if (data?.ra) singleAlunoFullCache.delete(String(data.ra).trim());
     return;
   }
+  if (realName === 'config_escola') {
+    const prevCfg = singleConfigDocCache.get(cleanId)?.doc || null;
+    if (isMerge && prevCfg) {
+      singleConfigDocCache.set(cleanId, {
+        doc: { ...prevCfg, ...data, id: cleanId, atualizadoEm: new Date().toISOString() },
+        timestamp: Date.now()
+      });
+    } else if (!isMerge) {
+      singleConfigDocCache.set(cleanId, {
+        doc: { ...data, id: cleanId, atualizadoEm: new Date().toISOString() },
+        timestamp: Date.now()
+      });
+    } else {
+      singleConfigDocCache.delete(cleanId);
+    }
+  }
   applyWriteThroughToCacheKey(realName, realName, cleanId, data, isMerge);
 }
 
@@ -611,6 +637,9 @@ function removeCacheItem(realName: string, id: string) {
   const keysToClean = realName === 'alunos' ? ['alunos', ALUNOS_NOTAS_CACHE_KEY] : [realName];
   if (realName === 'alunos') {
     singleAlunoFullCache.delete(cleanId);
+  }
+  if (realName === 'config_escola') {
+    singleConfigDocCache.delete(cleanId);
   }
   for (const cacheKey of keysToClean) {
     const entry = collectionCache.get(cacheKey);
@@ -657,6 +686,9 @@ export function invalidateCollectionCache(collectionName: string, hard = false) 
   if (realName === 'alunos') {
     singleAlunoFullCache.clear();
   }
+  if (realName === 'config_escola') {
+    singleConfigDocCache.clear();
+  }
 
   for (const cacheKey of keysToRefresh) {
     const existing = collectionCache.get(cacheKey);
@@ -672,7 +704,8 @@ export function invalidateCollectionCache(collectionName: string, hard = false) 
 }
 
 /**
- * Pré-carrega coleções críticas em paralelo no boot do servidor para resposta imediata na Tela Inicial
+ * Pré-carrega coleções críticas em paralelo no boot do servidor para resposta imediata na Tela Inicial.
+ * IMPORTANTE: conselhos_bimestre (7+ MB de mapões históricos) NUNCA é pré-carregado no boot para não saturar o Atlas.
  */
 export async function prewarmCache(): Promise<void> {
   const fastCollections = [
@@ -680,43 +713,80 @@ export async function prewarmCache(): Promise<void> {
     'agenda_eventos',
     'mural_recados_memoria',
     'tarefas_equipe',
-    'clovis_horarios_cache',
     'substituicoes_diarias',
     'frequencia_diaria',
     'notificacoes_tutor',
-    'conselhos_bimestre'
+    'ocorrencias',
+    'busca_ativa'
   ];
 
-  console.log('[MongoDB Prewarm] Pré-aquecendo coleções essenciais em paralelo...');
-  await Promise.allSettled(
-    fastCollections.map(async (col) => {
+  const hotConfigDocs = [
+    'ano_letivo_vigente',
+    'calendario_bimestres_2027',
+    'cadastros_base',
+    'cadastro_professores',
+    'periodos_aula',
+    'regras_tutoria_pei'
+  ];
+
+  const t0 = Date.now();
+  console.log('[MongoDB Prewarm] Pré-aquecendo coleções essenciais + alunos (lite) em paralelo...');
+
+  await Promise.allSettled([
+    ...fastCollections.map(async (col) => {
       try {
         const docs = await getDocs(col);
         console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
       } catch (err: any) {
         console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
       }
+    }),
+    (async () => {
+      try {
+        const db = await getDatabase();
+        const cfgDocs = await db
+          .collection('config_escola')
+          .find({ $or: [{ id: { $in: hotConfigDocs } }, { docId: { $in: hotConfigDocs } }] })
+          .toArray();
+        const nowTs = Date.now();
+        const foundIds = new Set<string>();
+        for (const raw of cfgDocs) {
+          const fmt = formatMongoDoc<Record<string, any>>(raw);
+          if (fmt && fmt.id) {
+            singleConfigDocCache.set(String(fmt.id).trim(), { doc: fmt, timestamp: nowTs });
+            foundIds.add(String(fmt.id).trim());
+          }
+        }
+        for (const k of hotConfigDocs) {
+          if (!foundIds.has(k)) {
+            singleConfigDocCache.set(k, { doc: null, timestamp: nowTs });
+          }
+        }
+        console.log(`[MongoDB Prewarm] 'config_escola' (hot docs): ${foundIds.size} em RAM.`);
+      } catch (err: any) {
+        console.warn('[MongoDB Prewarm] Aviso ao carregar hot docs de config_escola:', err?.message || err);
+      }
+    })(),
+    (async () => {
+      try {
+        const docs = await getDocs('alunos');
+        console.log(`[MongoDB Prewarm] 'alunos (lite)': ${docs.length} registros em RAM.`);
+      } catch (err: any) {
+        console.warn(`[MongoDB Prewarm] Aviso ao carregar 'alunos (lite)':`, err?.message || err);
+      }
+    })()
+  ]);
+
+  console.log(`[MongoDB Prewarm] Fase 1 concluída em ${Date.now() - t0}ms. Aquecendo horários em segundo plano...`);
+
+  // Fase 2 em segundo plano sem travar o boot inicial
+  getDocs('clovis_horarios_cache')
+    .then((docs) => {
+      console.log(`[MongoDB Prewarm] 'clovis_horarios_cache': ${docs.length} registros em RAM.`);
     })
-  );
-
-  // 1º: alunos enxuto para desbloquear todas as telas imediatamente
-  try {
-    const docs = await getDocs('alunos');
-    console.log(`[MongoDB Prewarm] 'alunos (lite)': ${docs.length} registros em RAM.`);
-  } catch (err: any) {
-    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'alunos (lite)':`, err?.message || err);
-  }
-
-  // 2º: ocorrências e busca_ativa do ano letivo vigente (ultrarrápido via índice encerradoNaVirada)
-  try {
-    const [docsOc, docsBa] = await Promise.all([
-      getDocs('ocorrencias'),
-      getDocs('busca_ativa')
-    ]);
-    console.log(`[MongoDB Prewarm] 'ocorrencias' (vigente): ${docsOc.length} | 'busca_ativa' (vigente): ${docsBa.length} em RAM.`);
-  } catch (err: any) {
-    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'ocorrencias'/'busca_ativa':`, err?.message || err);
-  }
+    .catch((err: any) => {
+      console.warn(`[MongoDB Prewarm] Aviso ao carregar 'clovis_horarios_cache':`, err?.message || err);
+    });
 }
 
 /**
@@ -1035,6 +1105,18 @@ export async function getDoc<T = Record<string, any>>(
     return formatted;
   }
 
+  if (realName === 'config_escola') {
+    const cachedCfg = singleConfigDocCache.get(cleanId);
+    if (cachedCfg && (Date.now() - cachedCfg.timestamp) < SINGLE_CONFIG_TTL_MS) {
+      return (cachedCfg.doc as T) || null;
+    }
+    const db = await getDatabase();
+    const doc = await db.collection('config_escola').findOne(buildDocumentQuery(cleanId));
+    const formatted = formatMongoDoc<T>(doc);
+    singleConfigDocCache.set(cleanId, { doc: (formatted as Record<string, any>) || null, timestamp: Date.now() });
+    return formatted;
+  }
+
   // Consulta imediata em memória se a coleção estiver em cache
   const cachedEntry = collectionCache.get(realName);
   if (cachedEntry && Array.isArray(cachedEntry.docs)) {
@@ -1086,6 +1168,9 @@ export async function getDocFresh<T = Record<string, any>>(
     }
   } else {
     removeCacheItem(realName, cleanId);
+    if (realName === 'config_escola') {
+      singleConfigDocCache.set(cleanId, { doc: null, timestamp: Date.now() });
+    }
   }
 
   return formatted;
@@ -1160,12 +1245,10 @@ export async function addDoc(
   };
   delete payload._id;
 
-  // Garante anoLetivo vigente em novos registros operacionais (evita classificação indevida se a Virada foi feita em dezembro)
+  // Garante anoLetivo vigente em novos registros operacionais usando cache em RAM (0ms)
   if (OPERATIONAL_VIRADA_COLLECTIONS.has(realName) && !payload.anoLetivo && !payload.anoLetivoRegistro) {
     try {
-      const cfgDoc = await db.collection('config_escola').findOne({
-        $or: [{ id: 'ano_letivo_vigente' }, { docId: 'ano_letivo_vigente' }]
-      });
+      const cfgDoc = await getDoc<any>('config_escola', 'ano_letivo_vigente');
       const anoVig = Number(cfgDoc?.anoLetivo);
       if (Number.isFinite(anoVig) && anoVig >= 2024 && anoVig <= 2100) {
         payload.anoLetivo = anoVig;

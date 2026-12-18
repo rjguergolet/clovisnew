@@ -52,8 +52,12 @@ export default function AgendaPEI() {
   const [feedbackNotice, setFeedbackNotice] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
-  // Mês e ano selecionados para o Calendário
-  const [currentDate, setCurrentDate] = useState(() => new Date());
+  // Mês e ano selecionados para o Calendário (abre automaticamente no ano letivo vigente, ex: Fev/2027)
+  const [currentDate, setCurrentDate] = useState(() => {
+    const now = new Date();
+    const anoVig = obterAnoLetivoVigente();
+    return now.getFullYear() === anoVig ? now : new Date(anoVig, 1, 1);
+  });
 
   // Filtros da Agenda
   const [searchTerm, setSearchTerm] = useState('');
@@ -265,6 +269,15 @@ export default function AgendaPEI() {
           const norm = normalizarBimestresDoAno(data?.bimestres, anoResp);
           setBimestres2026(norm);
           setBimestresForm(norm);
+          setCurrentDate((prev) => {
+            if (prev.getFullYear() === anoResp) return prev;
+            const b1 = norm[0]?.inicio;
+            if (b1 && /^\d{4}-\d{2}-\d{2}$/.test(b1)) {
+              const [y1, m1] = b1.split('-').map(Number);
+              return new Date(y1, m1 - 1, 1);
+            }
+            return new Date(anoResp, 1, 1);
+          });
         })
         .catch(() => {
           if (!ativo) return;
@@ -520,7 +533,13 @@ export default function AgendaPEI() {
   const todayYMD = toYMD(new Date());
 
   // Data Selecionada e Refs para a Visualização Mobile (Data Strip)
-  const [selectedMobileDateYMD, setSelectedMobileDateYMD] = useState(() => todayYMD);
+  const [selectedMobileDateYMD, setSelectedMobileDateYMD] = useState(() => {
+    const now = new Date();
+    const anoVig = obterAnoLetivoVigente();
+    if (now.getFullYear() === anoVig) return todayYMD;
+    const b1 = obterBimestresPadraoPorAno(anoVig)[0]?.inicio;
+    return b1 || `${anoVig}-02-11`;
+  });
   const selectedDayPillRef = useRef(null);
 
   const handlePrevMonth = () => {
