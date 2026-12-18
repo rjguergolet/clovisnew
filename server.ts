@@ -1127,6 +1127,61 @@ async function authorizeDbOperation(
 
     // Edição de usuários
     if (role !== 'DIRETOR') {
+      const incomingData = op.data && typeof op.data === 'object' ? op.data : {};
+      const incomingKeys = Object.keys(incomingData);
+      const FOTO_FIELDS = new Set(['foto', 'fotoAtualizadaEm', 'fotoAtualizadaPor']);
+      const MENTOR_FIELDS = new Set([
+        'mentorId',
+        'mentorNome',
+        'mentorEmail',
+        'mentorCargo',
+        'mentorAtualizadoEm',
+        'mentorAtualizadoPor'
+      ]);
+
+      const isOnlySafeStaffMeta =
+        (op.type === 'update' || op.type === 'set') &&
+        incomingKeys.length > 0 &&
+        incomingKeys.every((k) => FOTO_FIELDS.has(k) || MENTOR_FIELDS.has(k));
+
+      if (isOnlySafeStaffMeta) {
+        const hasMentorField = incomingKeys.some((k) => MENTOR_FIELDS.has(k));
+        const hasFotoField = incomingKeys.some((k) => FOTO_FIELDS.has(k));
+
+        if (hasMentorField && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC'].includes(role)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Apenas Direção, Vice-Direção, CGPG ou PAAC podem designar mentores (seu perfil real: ${role}).`
+          };
+        }
+
+        if (hasFotoField && !['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'PAAC', 'SECRETARIA'].includes(role)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Perfil "${role}" não autorizado a atualizar foto de funcionário.`
+          };
+        }
+
+        if ('foto' in incomingData && incomingData.foto !== null) {
+          const fotoStr = typeof incomingData.foto === 'string' ? incomingData.foto.trim() : '';
+          if (
+            !fotoStr ||
+            fotoStr.length > 120_000 ||
+            !/^data:image\/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/.test(fotoStr)
+          ) {
+            return {
+              allowed: false,
+              status: 400,
+              message: 'Formato ou tamanho inválido para foto 3×4 do funcionário (limite 120 KB em base64).'
+            };
+          }
+        }
+
+        return { allowed: true, status: 200, message: 'OK' };
+      }
+
       const targetId = String(op.id || '').trim();
       const db = await getDatabase();
       const targetDoc = targetId ? await db.collection('usuarios').findOne(buildDocumentQuery(targetId)) : null;
@@ -1144,7 +1199,6 @@ async function authorizeDbOperation(
       }
 
       // Impede auto-escalação de privilégio via PUT/PATCH no próprio documento
-      const incomingData = op.data || {};
       const attemptedRoleChange =
         (incomingData.cargo && normalizarRoleBackend(incomingData.cargo) !== role) ||
         (incomingData.nivel && normalizarRoleBackend(incomingData.nivel) !== role) ||

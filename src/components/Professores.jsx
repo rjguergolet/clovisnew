@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   db,
   collection,
@@ -15,6 +15,18 @@ import {
 import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
 import { registrarLogAuditoria } from '../modules/auditLogger';
 import { getAuthHeaders } from '../lib/mongoAuthBridge';
+import {
+  abrirModalCameraFotoDossie,
+  compactarArquivoFotoDossie,
+  estimarBytesDataUrl,
+  formatarTamanhoFotoKb,
+  salvarFotoFuncionarioNoBanco,
+  salvarMentorFuncionarioNoBanco,
+  validarFotoDossieDataUrl
+} from '../modules/alunoFotoHelper';
+import CrachaFuncionarioModal from './professores/CrachaFuncionarioModal';
+import MentoriaQuinzenalPanel from './professores/MentoriaQuinzenalPanel';
+import MentoriaRegistroModal, { MESES_MENTORIA } from './professores/MentoriaRegistroModal';
 
 /**
  * MÓDULO PROFESSORES & EQUIPE ESCOLAR
@@ -67,6 +79,7 @@ export const HIERARQUIA_CONFIG = {
 };
 
 export const CATEGORIAS_ANOTACAO = [
+  { id: 'mentoria', nome: 'Mentoria Quinzenal', icone: 'fa-handshake-angle', cor: 'indigo' },
   { id: 'apoio_presencial', nome: 'Apoio Presencial (IA)', icone: 'fa-file-pdf', cor: 'indigo' },
   { id: 'alinhamento', nome: 'Alinhamento Pedagógico', icone: 'fa-graduation-cap', cor: 'cyan' },
   { id: 'observacao', nome: 'Acompanhamento em Sala de Aula', icone: 'fa-chalkboard-user', cor: 'blue' },
@@ -204,6 +217,16 @@ export default function Professores({ userRole }) {
   const [salvandoApoios, setSalvandoApoios] = useState(false);
   const [dragOverApoio, setDragOverApoio] = useState(false);
 
+  // Crachás, Fotos & Mentoria Quinzenal
+  const [modalCrachaOpen, setModalCrachaOpen] = useState(false);
+  const [crachaProfInicial, setCrachaProfInicial] = useState(null);
+  const [modalMentoriaOpen, setModalMentoriaOpen] = useState(false);
+  const [mentoriaPreset, setMentoriaPreset] = useState(null);
+  const [salvandoFotoProfId, setSalvandoFotoProfId] = useState('');
+  const fotoInputRef = useRef(null);
+  const fotoTargetProfRef = useRef(null);
+  const fotoCadastroInputRef = useRef(null);
+
   // Form State Nova Anotação
   const [formAnotacao, setFormAnotacao] = useState({
     professorId: '',
@@ -225,7 +248,9 @@ export default function Professores({ userRole }) {
     disciplina: 'Língua Portuguesa',
     telefone: '',
     habilitarLogin: true,
-    senha: ''
+    senha: '',
+    mentorId: '',
+    foto: ''
   });
 
   // Identificação do Usuário Ativo
@@ -241,6 +266,7 @@ export default function Professores({ userRole }) {
   const viewerNivel = hierarquiaAtual.nivel;
   const isSomenteLeitura = hierarquiaAtual.cargo === 'SUPERVISOR_ENSINO' || Boolean(hierarquiaAtual.somenteLeitura);
   const isAuthorized = viewerNivel <= 5;
+  const podeDesignarMentor = !isSomenteLeitura && viewerNivel <= 4;
 
   // 1. Carregar Professores e Usuários da Coleção "usuarios"
   const carregarUsuarios = useCallback(async () => {
@@ -519,6 +545,21 @@ export default function Professores({ userRole }) {
     });
   }, [anotacoesPermitidas, filtroProfessorAnotacao, filtroCategoriaAnotacao, filtroNivelAutor, buscaTextoAnotacao]);
 
+  // Gestores elegíveis como Mentores (Direção, Vice-Direção, CGPG, PAAC)
+  const mentoresDisponiveis = useMemo(() => {
+    return professores
+      .filter((p) => {
+        const info = getHierarchyInfo(p.cargo || p.nivel);
+        return info.nivel <= 4 && !info.somenteLeitura;
+      })
+      .sort((a, b) => {
+        const na = getHierarchyInfo(a.cargo || a.nivel).nivel;
+        const nb = getHierarchyInfo(b.cargo || b.nivel).nivel;
+        if (na !== nb) return na - nb;
+        return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+      });
+  }, [professores]);
+
   // Estatísticas Rápidas
   const stats = useMemo(() => {
     const totalEquipe = professores.length;
@@ -529,6 +570,297 @@ export default function Professores({ userRole }) {
     ).length;
     return { totalEquipe, totalVisiveis, totalAlinhamentos, totalObservacoes };
   }, [professores, anotacoesPermitidas]);
+
+  // ===== FOTO 3x4 DOS FUNCIONÁRIOS (IGUAL AO ESQUEMA DOS ALUNOS) =====
+  const aplicarFotoNoEstado = useCallback((profTarget, fotoDataUrl) => {
+    const idTarget = String(profTarget?.id || '').trim();
+    const emailTarget = String(profTarget?.email || '').trim().toLowerCase();
+    const patch = {
+      foto: fotoDataUrl || null,
+      fotoAtualizadaEm: new Date().toISOString(),
+      fotoAtualizadaPor: activeUser?.nome || activeUser?.email || 'Gestão Escolar'
+    };
+
+    setProfessores(prev => {
+      const updated = prev.map(u => {
+        const matchId = idTarget && String(u.id || '').trim() === idTarget;
+        const matchEmail = emailTarget && String(u.email || '').trim().toLowerCase() === emailTarget;
+        return matchId || matchEmail ? { ...u, ...patch } : u;
+      });
+      try {
+        localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated));
+      } catch (e) {}
+      if (typeof window !== 'undefined') window.usuariosCache = [...updated];
+      return updated;
+    });
+
+    setModalDossie(prev => {
+      if (!prev) return prev;
+      const matchId = idTarget && String(prev.id || '').trim() === idTarget;
+      const matchEmail = emailTarget && String(prev.email || '').trim().toLowerCase() === emailTarget;
+      return matchId || matchEmail ? { ...prev, ...patch } : prev;
+    });
+
+    setCrachaProfInicial(prev => {
+      if (!prev) return prev;
+      const matchId = idTarget && String(prev.id || '').trim() === idTarget;
+      const matchEmail = emailTarget && String(prev.email || '').trim().toLowerCase() === emailTarget;
+      return matchId || matchEmail ? { ...prev, ...patch } : prev;
+    });
+  }, [activeUser]);
+
+  const persistirFotoProf = useCallback(async (profTarget, fotoDataUrl, kbText = '') => {
+    if (!profTarget) return;
+    const keyTarget = String(profTarget.id || profTarget.email || '');
+    setSalvandoFotoProfId(keyTarget);
+    try {
+      const res = await salvarFotoFuncionarioNoBanco(keyTarget, fotoDataUrl, {
+        nome: profTarget.nome,
+        email: profTarget.email
+      });
+      aplicarFotoNoEstado(profTarget, res.foto);
+      if (typeof window.showToast === 'function') {
+        window.showToast(
+          res.foto
+            ? `Foto 3×4 de "${profTarget.nome}" salva (${kbText || formatarTamanhoFotoKb(res.bytes)})!`
+            : `Foto de "${profTarget.nome}" removida.`,
+          res.foto ? 'success' : 'info'
+        );
+      }
+    } catch (err) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(err?.message || 'Não foi possível salvar a foto do funcionário.', 'error');
+      }
+    } finally {
+      setSalvandoFotoProfId('');
+    }
+  }, [aplicarFotoNoEstado]);
+
+  const handleAbrirCameraProf = useCallback((profTarget) => {
+    if (!profTarget) return;
+    abrirModalCameraFotoDossie({
+      nomePessoa: profTarget.nome || 'Funcionário',
+      tituloModal: 'Capturar Foto 3×4 do Funcionário',
+      onCaptured: async (resultado) => {
+        await persistirFotoProf(profTarget, resultado.dataUrl, resultado.kbText);
+      },
+      onFallbackFileRequest: () => {
+        fotoTargetProfRef.current = profTarget;
+        fotoInputRef.current?.click();
+      }
+    });
+  }, [persistirFotoProf]);
+
+  const handleSelecionarArquivoFotoProf = useCallback((profTarget) => {
+    fotoTargetProfRef.current = profTarget;
+    fotoInputRef.current?.click();
+  }, []);
+
+  const handleArquivoFotoProfChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const profTarget = fotoTargetProfRef.current;
+    if (!file || !profTarget) return;
+    try {
+      const resultado = await compactarArquivoFotoDossie(file);
+      await persistirFotoProf(profTarget, resultado.dataUrl, resultado.kbText);
+    } catch (err) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(err?.message || 'Erro ao compactar foto selecionada.', 'error');
+      }
+    }
+  };
+
+  // ===== DESIGNAÇÃO DE MENTORES & REGISTRO DE MENTORIA QUINZENAL =====
+  const handleAtribuirMentor = useCallback(async (profTarget, mentorObj) => {
+    const keyTarget = String(profTarget?.id || profTarget?.email || '');
+    if (!keyTarget) return;
+    try {
+      const patch = await salvarMentorFuncionarioNoBanco(
+        keyTarget,
+        mentorObj
+          ? {
+              id: String(mentorObj.id || mentorObj.email || ''),
+              nome: String(mentorObj.nome || ''),
+              email: String(mentorObj.email || ''),
+              cargo: String(mentorObj.cargo || mentorObj.nivel || '')
+            }
+          : null,
+        { email: profTarget.email }
+      );
+
+      setProfessores(prev => {
+        const updated = prev.map(u => {
+          const matchId = profTarget.id && String(u.id || '') === String(profTarget.id);
+          const matchEmail = profTarget.email && String(u.email || '').toLowerCase() === String(profTarget.email).toLowerCase();
+          return matchId || matchEmail ? { ...u, ...patch } : u;
+        });
+        try {
+          localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated));
+        } catch (e) {}
+        if (typeof window !== 'undefined') window.usuariosCache = [...updated];
+        return updated;
+      });
+
+      setModalDossie(prev => {
+        if (!prev) return prev;
+        const matchId = profTarget.id && String(prev.id || '') === String(profTarget.id);
+        const matchEmail = profTarget.email && String(prev.email || '').toLowerCase() === String(profTarget.email).toLowerCase();
+        return matchId || matchEmail ? { ...prev, ...patch } : prev;
+      });
+
+      if (typeof window.showToast === 'function') {
+        window.showToast(
+          mentorObj
+            ? `Mentor "${mentorObj.nome}" designado para ${profTarget.nome}.`
+            : `Designação de mentor removida de ${profTarget.nome}.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(err?.message || 'Erro ao designar mentor.', 'error');
+      }
+    }
+  }, []);
+
+  const handleAtribuirMentorEmLote = useCallback(async (profsAlvo, mentorObj) => {
+    let sucessos = 0;
+    for (const prof of profsAlvo) {
+      try {
+        const keyTarget = String(prof?.id || prof?.email || '');
+        if (!keyTarget) continue;
+        const patch = await salvarMentorFuncionarioNoBanco(
+          keyTarget,
+          mentorObj
+            ? {
+                id: String(mentorObj.id || mentorObj.email || ''),
+                nome: String(mentorObj.nome || ''),
+                email: String(mentorObj.email || ''),
+                cargo: String(mentorObj.cargo || mentorObj.nivel || '')
+              }
+            : null,
+          { email: prof.email }
+        );
+        setProfessores(prev =>
+          prev.map(u => {
+            const matchId = prof.id && String(u.id || '') === String(prof.id);
+            const matchEmail = prof.email && String(u.email || '').toLowerCase() === String(prof.email).toLowerCase();
+            return matchId || matchEmail ? { ...u, ...patch } : u;
+          })
+        );
+        sucessos += 1;
+      } catch {}
+    }
+    if (typeof window.showToast === 'function') {
+      window.showToast(
+        mentorObj
+          ? `${sucessos} funcionário(s) vinculados ao mentor ${mentorObj.nome}!`
+          : `Mentor removido de ${sucessos} funcionário(s).`,
+        'success'
+      );
+    }
+  }, []);
+
+  const handleAbrirNovaMentoria = useCallback((prof = null, preset = {}) => {
+    setMentoriaPreset({
+      professorId: prof ? String(prof.id || prof.email || '') : '',
+      mentorId: preset?.mentorId || (prof ? String(prof.mentorId || '') : ''),
+      ano: preset?.ano || String(Math.max(2027, new Date().getFullYear())),
+      mes: preset?.mes || '02',
+      quinzena: preset?.quinzena || '1',
+      ...preset
+    });
+    setModalMentoriaOpen(true);
+  }, []);
+
+  const handleSalvarMentoria = async (form) => {
+    const profObj = professores.find(
+      p => String(p.id || '') === String(form.professorId) || String(p.email || '') === String(form.professorId)
+    );
+    const mentorObj = form.mentorId
+      ? mentoresDisponiveis.find(
+          m => String(m.id || '') === String(form.mentorId) || String(m.email || '') === String(form.mentorId)
+        )
+      : null;
+
+    const profNome = profObj ? profObj.nome : 'Funcionário';
+    const profEmail = profObj ? (profObj.email || '') : '';
+    const profCargo = profObj ? (profObj.cargo || profObj.nivel || '') : '';
+    const profDisc = profObj ? (profObj.disciplina || '') : '';
+
+    const mesNome = MESES_MENTORIA.find(m => m.value === form.mes)?.label || form.mes;
+    const cicloKey = `${form.ano}-${form.mes}-Q${form.quinzena}`;
+
+    const conteudoCompleto = form.pontosFortes?.trim()
+      ? `Pontos Fortes e Avanços:\n${form.pontosFortes.trim()}\n\nSíntese / Orientações:\n${form.conteudo.trim()}`
+      : form.conteudo.trim();
+
+    // REGRA CRÍTICA: Nunca incluir id ou _id no payload enviado ao banco
+    const payload = {
+      professorId: form.professorId,
+      professorNome: profNome,
+      professorEmail: profEmail,
+      professorCargo: profCargo,
+      professorDisciplina: profDisc,
+      categoria: 'mentoria',
+      titulo: form.titulo.trim() || `Mentoria ${form.quinzena}ª Quinzena · ${mesNome}/${form.ano}`,
+      conteudo: conteudoCompleto,
+      encaminhamentos: String(form.encaminhamentos || '').trim(),
+      dataOcorrencia: form.dataOcorrencia,
+      horario: '',
+      status: form.statusMentoria || 'Realizada',
+      mentoriaMetadata: {
+        ano: form.ano,
+        mes: form.mes,
+        mesNome,
+        quinzena: form.quinzena,
+        cicloKey,
+        mentorId: mentorObj ? String(mentorObj.id || mentorObj.email || '') : String(form.mentorId || ''),
+        mentorNome: mentorObj ? String(mentorObj.nome || '') : (profObj?.mentorNome || activeUser.nome || ''),
+        mentorEmail: mentorObj ? String(mentorObj.email || '') : (profObj?.mentorEmail || activeUser.email || ''),
+        mentorCargo: mentorObj ? String(mentorObj.cargo || mentorObj.nivel || '') : (profObj?.mentorCargo || hierarquiaAtual.rotulo),
+        pontosFortes: String(form.pontosFortes || '').trim(),
+        proximaData: String(form.proximaData || '').trim(),
+        statusMentoria: form.statusMentoria || 'Realizada'
+      },
+      autorId: activeUser.email,
+      autorNome: activeUser.nome,
+      autorEmail: activeUser.email,
+      autorCargo: hierarquiaAtual.cargo,
+      autorNivel: hierarquiaAtual.nivel,
+      criadoEm: form.id ? (anotacoes.find(a => a.id === form.id)?.criadoEm || new Date().toISOString()) : new Date().toISOString(),
+      atualizadoEm: new Date().toISOString()
+    };
+
+    let docId = form.id || ('ment-' + Date.now());
+    try {
+      if (form.id) {
+        await updateDoc(doc(db, 'professores_anotacoes', form.id), payload);
+      } else {
+        const docRef = await addDoc(collection(db, 'professores_anotacoes'), payload);
+        docId = docRef.id;
+      }
+    } catch (err) {
+      console.warn('Persistindo mentoria quinzenal em modo local:', err?.message || err);
+    }
+
+    const novaMentoria = { id: docId, ...payload };
+    setAnotacoes(prev => {
+      const atualizado = form.id
+        ? prev.map(item => (item.id === form.id ? novaMentoria : item))
+        : [novaMentoria, ...prev];
+      try {
+        localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado));
+      } catch (e) {}
+      return atualizado;
+    });
+
+    if (typeof window.showToast === 'function') {
+      window.showToast(`Mentoria (${form.quinzena}ª Q de ${mesNome}/${form.ano}) registrada para "${profNome}"!`, 'success');
+    }
+    setModalMentoriaOpen(false);
+  };
 
   // Abrir Modal de Nova Anotação
   const handleAbrirNovaAnotacao = (prof = null) => {
@@ -1000,6 +1332,21 @@ export default function Professores({ userRole }) {
       return;
     }
 
+    const existingUser = formCadastro.id
+      ? professores.find(u => String(u.id || '') === String(formCadastro.id))
+      : null;
+
+    const mentorObj = formCadastro.mentorId
+      ? mentoresDisponiveis.find(
+          m => String(m.id || '') === String(formCadastro.mentorId) || String(m.email || '') === String(formCadastro.mentorId)
+        )
+      : null;
+
+    const fotoValidada = formCadastro.foto
+      ? validarFotoDossieDataUrl(formCadastro.foto)
+      : (existingUser?.foto ? validarFotoDossieDataUrl(existingUser.foto) : null);
+
+    // REGRA CRÍTICA: Nunca incluir id ou _id no payload enviado ao banco
     const payload = {
       nome: formCadastro.nome.trim(),
       email: formCadastro.email.trim().toLowerCase(),
@@ -1009,7 +1356,12 @@ export default function Professores({ userRole }) {
       telefone: formCadastro.telefone.trim(),
       acesso_total: formCadastro.cargo.toUpperCase().includes('DIRETOR') || formCadastro.cargo.toUpperCase().includes('SENIOR') || formCadastro.cargo.toUpperCase().includes('SÊNIOR') || /\bGOE\b/.test(formCadastro.cargo.toUpperCase()) || formCadastro.cargo.toUpperCase().includes('EXTENDIDO'),
       ativo: true,
-      atualizadoEm: new Date().toISOString()
+      atualizadoEm: new Date().toISOString(),
+      ...(fotoValidada ? { foto: fotoValidada } : {}),
+      mentorId: mentorObj ? String(mentorObj.id || mentorObj.email || '') : '',
+      mentorNome: mentorObj ? String(mentorObj.nome || '') : '',
+      mentorEmail: mentorObj ? String(mentorObj.email || '').toLowerCase() : '',
+      mentorCargo: mentorObj ? String(mentorObj.cargo || mentorObj.nivel || '') : ''
     };
 
     if (formCadastro.habilitarLogin && formCadastro.senha) {
@@ -1032,7 +1384,7 @@ export default function Professores({ userRole }) {
       console.warn('Salvando docente em modo local:', err?.message || err);
     }
 
-    const novoUsuario = { id: docId, ...payload };
+    const novoUsuario = { ...(existingUser || {}), id: docId, ...payload };
     setProfessores(prev => {
       let atualizado;
       if (formCadastro.id) {
@@ -1067,6 +1419,7 @@ export default function Professores({ userRole }) {
 
   // Imprimir Dossiê do Professor (via iframe oculto, compatível com iframe/sandbox sem window.open)
   const handleImprimirDossie = (prof, profAnotacoes) => {
+    const fotoProf = validarFotoDossieDataUrl(prof.foto);
     const html = `
       <!DOCTYPE html>
       <html>
@@ -1076,7 +1429,8 @@ export default function Professores({ userRole }) {
         <style>
           body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 24px; color: #1e293b; }
           h1 { font-size: 20px; color: #1e3a8a; margin-bottom: 4px; border-bottom: 2px solid #1e3a8a; padding-bottom: 8px; }
-          .header-info { margin-bottom: 20px; font-size: 13px; line-height: 1.6; background: #f8fafc; padding: 12px; border-radius: 8px; }
+          .header-info { margin-bottom: 20px; font-size: 13px; line-height: 1.6; background: #f8fafc; padding: 12px; border-radius: 8px; display: flex; gap: 14px; align-items: center; }
+          .foto-3x4 { width: 64px; height: 80px; border-radius: 6px; object-fit: cover; border: 1px solid #cbd5e1; flex-shrink: 0; }
           .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px; margin-bottom: 14px; background: #fff; }
           .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; }
           .badge-cat { background: #e0f2fe; color: #0369a1; }
@@ -1092,22 +1446,26 @@ export default function Professores({ userRole }) {
       <body>
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <div>
-            <h1>EE PROFESSOR CLÓVIS DE LUCCA • DOSSIÊ DO PROFESSOR</h1>
+            <h1>EE PROFESSOR CLÓVIS DE LUCCA • DOSSIÊ DO PROFESSOR / FUNCIONÁRIO</h1>
             <div style="font-size: 11px; color: #64748b;">Sistema de Gestão Escolar Integrada • Registro Oficial</div>
           </div>
           <button onclick="window.print()" style="padding: 8px 16px; background: #1e3a8a; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold;">Imprimir</button>
         </div>
 
         <div class="header-info">
-          <strong>Nome:</strong> ${prof.nome || 'Não informado'} &nbsp;|&nbsp;
-          <strong>Cargo/Função:</strong> ${prof.cargo || prof.nivel || 'Professor'} &nbsp;|&nbsp;
-          <strong>Disciplina:</strong> ${prof.disciplina || 'Não informada'}<br/>
-          <strong>E-mail Institucional:</strong> ${prof.email || 'Não informado'} &nbsp;|&nbsp;
-          <strong>Telefone:</strong> ${prof.telefone || 'Não informado'} &nbsp;|&nbsp;
-          <strong>Total de Registros Visíveis:</strong> ${profAnotacoes.length}
+          ${fotoProf ? `<img src="${fotoProf}" alt="Foto" class="foto-3x4" />` : ''}
+          <div>
+            <strong>Nome:</strong> ${prof.nome || 'Não informado'} &nbsp;|&nbsp;
+            <strong>Cargo/Função:</strong> ${prof.cargo || prof.nivel || 'Professor'} &nbsp;|&nbsp;
+            <strong>Disciplina:</strong> ${prof.disciplina || 'Não informada'}<br/>
+            <strong>E-mail Institucional:</strong> ${prof.email || 'Não informado'} &nbsp;|&nbsp;
+            <strong>Telefone:</strong> ${prof.telefone || 'Não informado'} &nbsp;|&nbsp;
+            <strong>Mentor Designado:</strong> ${prof.mentorNome || 'Não designado'} &nbsp;|&nbsp;
+            <strong>Total de Registros Visíveis:</strong> ${profAnotacoes.length}
+          </div>
         </div>
 
-        <h3 style="font-size: 14px; color: #1e3a8a; text-transform: uppercase; margin-bottom: 12px;">Histórico de Alinhamentos, Acompanhamentos e Ocorrências</h3>
+        <h3 style="font-size: 14px; color: #1e3a8a; text-transform: uppercase; margin-bottom: 12px;">Histórico de Alinhamentos, Mentorias e Ocorrências</h3>
 
         ${profAnotacoes.length === 0 ? '<p style="font-style: italic; color: #64748b;">Nenhuma anotação registrada ou visível para o seu nível hierárquico.</p>' : ''}
 
@@ -1115,12 +1473,13 @@ export default function Professores({ userRole }) {
           <div class="card">
             <div style="display: flex; justify-content: space-between; align-items: flex-start;">
               <div>
-                <span class="badge badge-cat">${a.categoria === 'apoio_presencial' ? 'APOIO PRESENCIAL (IA)' : (a.categoria ? a.categoria.toUpperCase() : 'ANOTAÇÃO')}</span>
+                <span class="badge badge-cat">${a.categoria === 'mentoria' ? 'MENTORIA QUINZENAL' : a.categoria === 'apoio_presencial' ? 'APOIO PRESENCIAL (IA)' : (a.categoria ? a.categoria.toUpperCase() : 'ANOTAÇÃO')}</span>
                 <span class="badge badge-autor">Registrado por: ${a.autorCargo || 'Equipe'} (${a.autorNome || a.autorEmail || ''})</span>
               </div>
               <div class="data">${a.dataOcorrencia || ''} ${a.horario ? 'às ' + a.horario : ''}</div>
             </div>
             ${a.apoioMetadata ? `<div style="margin-top: 6px; font-size: 11px; color: #475569;"><strong>Componente:</strong> ${a.apoioMetadata.componenteCurricular || '-'} &nbsp;|&nbsp; <strong>Turma:</strong> ${a.apoioMetadata.turma || '-'} &nbsp;|&nbsp; <strong>Gestor:</strong> ${a.apoioMetadata.nomeGestor || '-'}</div>` : ''}
+            ${a.mentoriaMetadata ? `<div style="margin-top: 6px; font-size: 11px; color: #065f46;"><strong>Ciclo:</strong> ${a.mentoriaMetadata.quinzena || '1'}ª Quinzena (${a.mentoriaMetadata.mesNome || a.mentoriaMetadata.mes || ''}/${a.mentoriaMetadata.ano || ''}) &nbsp;|&nbsp; <strong>Mentor:</strong> ${a.mentoriaMetadata.mentorNome || '-'} &nbsp;|&nbsp; <strong>Situação:</strong> ${a.mentoriaMetadata.statusMentoria || 'Realizada'}</div>` : ''}
             <div class="titulo">${a.titulo}</div>
             <div class="conteudo">${a.conteudo}</div>
             ${a.encaminhamentos ? `<div class="encaminhamentos"><strong>Encaminhamentos / Combinados:</strong> ${a.encaminhamentos}</div>` : ''}
@@ -1219,47 +1578,82 @@ export default function Professores({ userRole }) {
             </div>
           </div>
 
-          {!isSomenteLeitura && (
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => handleAbrirImportarApoio()}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-                title="Enviar um ou mais PDFs de Apoio Presencial para resumir com IA e registrar"
-              >
-                <i className="fa-solid fa-file-pdf text-xs"></i>
-                <span>Importar Apoio (PDF + IA)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAbrirNovaAnotacao()}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                <i className="fa-solid fa-plus text-xs"></i>
-                <span>Nova Anotação</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setFormCadastro({
-                    id: '',
-                    nome: '',
-                    email: '',
-                    cargo: 'Professor PEI',
-                    disciplina: 'Língua Portuguesa',
-                    telefone: '',
-                    habilitarLogin: true,
-                    senha: ''
-                  });
-                  setModalCadastro(true);
-                }}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200/80 text-slate-800 font-semibold text-xs rounded-xl border border-slate-200/80 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                <i className="fa-solid fa-user-plus text-xs text-indigo-600"></i>
-                <span>Cadastrar / Vincular</span>
-              </button>
-            </div>
-          )}
+          {/* Input oculto para subir arquivo de foto 3x4 de qualquer funcionário */}
+          <input
+            ref={fotoInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleArquivoFotoProfChange}
+            className="hidden"
+          />
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setCrachaProfInicial(null);
+                setModalCrachaOpen(true);
+              }}
+              className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs rounded-xl border border-slate-200/90 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              title="Gerar e imprimir crachás funcionais (individual ou em lote)"
+            >
+              <i className="fa-solid fa-id-badge text-xs text-indigo-600"></i>
+              <span>Crachás</span>
+            </button>
+
+            {!isSomenteLeitura && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleAbrirNovaMentoria()}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  title="Registrar sessão de mentoria quinzenal"
+                >
+                  <i className="fa-solid fa-handshake-angle text-xs"></i>
+                  <span>Nova Mentoria</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAbrirImportarApoio()}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  title="Enviar um ou mais PDFs de Apoio Presencial para resumir com IA e registrar"
+                >
+                  <i className="fa-solid fa-file-pdf text-xs"></i>
+                  <span>Importar Apoio (PDF + IA)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAbrirNovaAnotacao()}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-2xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <i className="fa-solid fa-plus text-xs"></i>
+                  <span>Nova Anotação</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormCadastro({
+                      id: '',
+                      nome: '',
+                      email: '',
+                      cargo: 'Professor PEI',
+                      disciplina: 'Língua Portuguesa',
+                      telefone: '',
+                      habilitarLogin: true,
+                      senha: '',
+                      mentorId: '',
+                      foto: ''
+                    });
+                    setModalCadastro(true);
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200/80 text-slate-800 font-semibold text-xs rounded-xl border border-slate-200/80 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <i className="fa-solid fa-user-plus text-xs text-indigo-600"></i>
+                  <span>Cadastrar / Vincular</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Faixa de Regra de Visibilidade */}
@@ -1355,6 +1749,22 @@ export default function Professores({ userRole }) {
 
         <button
           type="button"
+          onClick={() => setSubTab('mentoria')}
+          className={`px-4 py-2 text-xs font-semibold flex items-center gap-2 rounded-xl cursor-pointer transition-all whitespace-nowrap shrink-0 ${
+            subTab === 'mentoria'
+              ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/70'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <i className={`fa-solid fa-handshake-angle text-xs ${subTab === 'mentoria' ? 'text-indigo-600' : 'text-slate-400'}`}></i>
+          <span>Mentoria Quinzenal</span>
+          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+            {anotacoesPermitidas.filter(a => a.categoria === 'mentoria').length}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setSubTab('timeline')}
           className={`px-4 py-2 text-xs font-semibold flex items-center gap-2 rounded-xl cursor-pointer transition-all whitespace-nowrap shrink-0 ${
             subTab === 'timeline'
@@ -1427,6 +1837,7 @@ export default function Professores({ userRole }) {
                 const temSenha = Boolean(prof.senha || prof.acesso_login);
                 const cargoStr = prof.cargo || prof.nivel || 'Professor PEI';
                 const discStr = prof.disciplina || 'Geral / PEI';
+                const fotoValida = validarFotoDossieDataUrl(prof.foto);
                 const iniciais = (prof.nome || 'P')
                   .split(' ')
                   .filter(Boolean)
@@ -1442,8 +1853,17 @@ export default function Professores({ userRole }) {
                     <div>
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-11 h-11 rounded-2xl bg-indigo-500/10 text-indigo-700 flex items-center justify-center font-bold text-sm shrink-0">
-                            {iniciais}
+                          <div className="w-11 h-12 rounded-xl bg-indigo-500/10 text-indigo-700 border border-slate-200/80 overflow-hidden flex items-center justify-center font-bold text-sm shrink-0">
+                            {fotoValida ? (
+                              <img
+                                src={fotoValida}
+                                alt={prof.nome}
+                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <span>{iniciais}</span>
+                            )}
                           </div>
                           <div className="min-w-0">
                             <h3 className="text-sm font-semibold text-slate-900 leading-snug truncate" title={prof.nome}>
@@ -1474,6 +1894,12 @@ export default function Professores({ userRole }) {
                           <span className="font-medium text-slate-700 text-right truncate">{discStr}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-400">Mentor</span>
+                          <span className={`font-medium text-right truncate max-w-[180px] ${prof.mentorNome ? 'text-indigo-700' : 'text-slate-400'}`}>
+                            {prof.mentorNome || 'Não designado'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
                           <span className="text-slate-400">E-mail</span>
                           <span className="font-mono text-[11px] text-slate-600 truncate max-w-[180px]" title={prof.email}>
                             {prof.email || '-'}
@@ -1496,10 +1922,22 @@ export default function Professores({ userRole }) {
                         type="button"
                         onClick={() => setModalDossie(prof)}
                         className="flex-1 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer tabular-nums"
-                        title="Ver histórico pedagógico, alinhamentos e observações deste professor"
+                        title="Ver histórico pedagógico, foto e mentoria deste funcionário"
                       >
                         <i className="fa-solid fa-address-card text-slate-300"></i>
                         <span>Dossiê ({qtdAnotacoes})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCrachaProfInicial(prof);
+                          setModalCrachaOpen(true);
+                        }}
+                        className="p-2 w-9 h-9 bg-slate-100 hover:bg-slate-200/80 text-slate-700 font-semibold text-xs rounded-xl transition-colors flex items-center justify-center cursor-pointer"
+                        title="Gerar crachá funcional"
+                      >
+                        <i className="fa-solid fa-id-badge"></i>
                       </button>
 
                       {!isSomenteLeitura && (
@@ -1524,7 +1962,9 @@ export default function Professores({ userRole }) {
                                 disciplina: prof.disciplina || 'Língua Portuguesa',
                                 telefone: prof.telefone || '',
                                 habilitarLogin: Boolean(prof.senha || prof.acesso_login),
-                                senha: prof.senha || ''
+                                senha: prof.senha || '',
+                                mentorId: prof.mentorId || '',
+                                foto: prof.foto || ''
                               });
                               setModalCadastro(true);
                             }}
@@ -1542,6 +1982,21 @@ export default function Professores({ userRole }) {
             </div>
           )}
         </div>
+      )}
+
+      {/* SUB-ABA 2: MENTORIA QUINZENAL & DESIGNAÇÃO DE MENTORES */}
+      {subTab === 'mentoria' && (
+        <MentoriaQuinzenalPanel
+          professores={professores}
+          mentores={mentoresDisponiveis}
+          anotacoesPermitidas={anotacoesPermitidas}
+          isSomenteLeitura={isSomenteLeitura}
+          podeDesignarMentor={podeDesignarMentor}
+          onAtribuirMentor={handleAtribuirMentor}
+          onAtribuirMentorEmLote={handleAtribuirMentorEmLote}
+          onAbrirNovaMentoria={handleAbrirNovaMentoria}
+          onAbrirDossie={(prof) => setModalDossie(prof)}
+        />
       )}
 
       {/* SUB-ABA 2: LINHA DO TEMPO GERAL DE ANOTAÇÕES */}
@@ -1702,6 +2157,19 @@ export default function Professores({ userRole }) {
                           )}
                         </div>
                       )}
+                      {anot.mentoriaMetadata && (
+                        <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-emerald-950 bg-emerald-50/70 border border-emerald-200/60 rounded-xl px-3 py-1.5">
+                          <span>
+                            <strong className="font-semibold">Ciclo:</strong> {anot.mentoriaMetadata.quinzena || '1'}ª Quinzena &middot; {anot.mentoriaMetadata.mesNome || anot.mentoriaMetadata.mes}/{anot.mentoriaMetadata.ano}
+                          </span>
+                          {anot.mentoriaMetadata.mentorNome && (
+                            <span>&bull; <strong className="font-semibold">Mentor:</strong> {anot.mentoriaMetadata.mentorNome}</span>
+                          )}
+                          {anot.mentoriaMetadata.proximaData && (
+                            <span className="ml-auto tabular-nums"><strong className="font-semibold">Próxima:</strong> {anot.mentoriaMetadata.proximaData}</span>
+                          )}
+                        </div>
+                      )}
                       <h4 className="text-sm font-semibold text-slate-900 mb-1 flex items-center gap-2 flex-wrap">
                         <span>{anot.titulo}</span>
                         {anot.geradoPorIA && (
@@ -1753,6 +2221,18 @@ export default function Professores({ userRole }) {
                 <button
                   type="button"
                   onClick={() => {
+                    setCrachaProfInicial(modalDossie);
+                    setModalCrachaOpen(true);
+                  }}
+                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200/70 font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                  title="Gerar crachá funcional"
+                >
+                  <i className="fa-solid fa-id-badge text-indigo-600"></i>
+                  <span className="hidden sm:inline">Crachá</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     const profAnotacoes = anotacoesPermitidas.filter(
                       a => a.professorId === modalDossie.id || a.professorEmail === modalDossie.email
                     );
@@ -1775,64 +2255,169 @@ export default function Professores({ userRole }) {
             </div>
 
             <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1 custom-scrollbar">
-              {/* Card de Identificação */}
-              <div className="bg-slate-50/80 border border-slate-200/70 rounded-2xl p-4 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Função / Cargo</span>
-                  <span className="font-semibold text-slate-800">{modalDossie.cargo || modalDossie.nivel || 'Professor PEI'}</span>
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Disciplina</span>
-                  <span className="font-semibold text-slate-800">{modalDossie.disciplina || 'Geral'}</span>
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">E-mail</span>
-                  <span className="font-mono text-[11px] text-slate-700 break-all">{modalDossie.email || '-'}</span>
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Telefone</span>
-                  <span className="font-medium text-slate-800 tabular-nums">{modalDossie.telefone || 'Não informado'}</span>
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Login no Sistema</span>
-                  <span className={`font-semibold ${modalDossie.senha || modalDossie.acesso_login ? 'text-emerald-700' : 'text-slate-500'}`}>
-                    {modalDossie.senha || modalDossie.acesso_login ? 'Habilitado' : 'Sem Senha'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Anotações Visíveis</span>
-                  <span className="font-semibold text-indigo-700 tabular-nums">
-                    {
-                      anotacoesPermitidas.filter(
-                        a => a.professorId === modalDossie.id || a.professorEmail === modalDossie.email
-                      ).length
-                    }
-                  </span>
-                </div>
-              </div>
+              {/* Foto 3x4 (mesmo esquema dos alunos) + Card de Identificação */}
+              {(() => {
+                const fotoDossie = validarFotoDossieDataUrl(modalDossie.foto);
+                const keyDossie = String(modalDossie.id || modalDossie.email || '');
+                const salvandoFotoEste = salvandoFotoProfId === keyDossie;
+                const bytesFoto = fotoDossie ? estimarBytesDataUrl(fotoDossie) : 0;
+                const iniciaisDossie = (modalDossie.nome || 'F')
+                  .split(' ')
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map(p => p[0].toUpperCase())
+                  .join('');
+
+                return (
+                  <div className="bg-slate-50/80 border border-slate-200/70 rounded-2xl p-4 flex flex-col sm:flex-row gap-4 items-start">
+                    <div className="flex sm:flex-col items-center gap-3 shrink-0 w-full sm:w-32">
+                      <div className="w-24 sm:w-28 aspect-[3/4] rounded-xl border border-slate-200 bg-white overflow-hidden flex items-center justify-center relative shadow-2xs shrink-0">
+                        {fotoDossie ? (
+                          <img
+                            src={fotoDossie}
+                            alt={modalDossie.nome}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center text-slate-400 p-2 text-center">
+                            <span className="text-lg font-bold text-indigo-700">{iniciaisDossie}</span>
+                            <span className="text-[10px] mt-0.5">Sem foto 3×4</span>
+                          </div>
+                        )}
+                        {salvandoFotoEste && (
+                          <div className="absolute inset-0 bg-slate-900/60 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-semibold">
+                            <i className="fa-solid fa-spinner animate-spin"></i>
+                            <span>Salvando...</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {!isSomenteLeitura && (
+                        <div className="flex flex-col gap-1.5 w-full">
+                          <button
+                            type="button"
+                            disabled={salvandoFotoEste}
+                            onClick={() => handleAbrirCameraProf(modalDossie)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <i className="fa-solid fa-camera"></i>
+                            <span>Câmera</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={salvandoFotoEste}
+                            onClick={() => handleSelecionarArquivoFotoProf(modalDossie)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 disabled:opacity-50 text-slate-700 font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <i className="fa-solid fa-upload"></i>
+                            <span>Subir Foto</span>
+                          </button>
+                          {fotoDossie && (
+                            <button
+                              type="button"
+                              disabled={salvandoFotoEste}
+                              onClick={() => persistirFotoProf(modalDossie, null)}
+                              className="w-full px-2.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold text-[10px] cursor-pointer"
+                            >
+                              Remover ({formatarTamanhoFotoKb(bytesFoto)})
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex-1 grid grid-cols-2 gap-3 text-xs w-full">
+                      <div>
+                        <span className="text-[11px] font-medium text-slate-400 block">Função / Cargo</span>
+                        <span className="font-semibold text-slate-800">{modalDossie.cargo || modalDossie.nivel || 'Professor PEI'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-medium text-slate-400 block">Disciplina</span>
+                        <span className="font-semibold text-slate-800">{modalDossie.disciplina || 'Geral'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-medium text-slate-400 block">E-mail</span>
+                        <span className="font-mono text-[11px] text-slate-700 break-all">{modalDossie.email || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-medium text-slate-400 block">Telefone</span>
+                        <span className="font-medium text-slate-800 tabular-nums">{modalDossie.telefone || 'Não informado'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-medium text-slate-400 block">Mentor Designado</span>
+                        {!isSomenteLeitura && podeDesignarMentor ? (
+                          <select
+                            value={String(modalDossie.mentorId || '')}
+                            onChange={(e) => {
+                              const mId = e.target.value;
+                              const mObj = mId
+                                ? mentoresDisponiveis.find(m => String(m.id || m.email) === mId) || null
+                                : null;
+                              handleAtribuirMentor(modalDossie, mObj);
+                            }}
+                            className="mt-0.5 w-full p-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer"
+                          >
+                            <option value="">-- Sem mentor designado --</option>
+                            {mentoresDisponiveis.map(m => (
+                              <option key={m.id || m.email} value={m.id || m.email}>
+                                {m.nome} ({m.cargo || m.nivel})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="font-semibold text-indigo-700">
+                            {modalDossie.mentorNome || 'Não designado'}
+                          </span>
+                        )}
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-medium text-slate-400 block">Anotações Visíveis</span>
+                        <span className="font-semibold text-indigo-700 tabular-nums">
+                          {
+                            anotacoesPermitidas.filter(
+                              a => a.professorId === modalDossie.id || a.professorEmail === modalDossie.email
+                            ).length
+                          }
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <h4 className="text-xs font-semibold text-slate-700">
-                  Histórico de Registros Pedagógicos
+                  Histórico de Registros Pedagógicos &amp; Mentorias
                 </h4>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleAbrirImportarApoio(modalDossie)}
-                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <i className="fa-solid fa-file-pdf text-xs"></i>
-                    <span>Importar Apoio (PDF)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAbrirNovaAnotacao(modalDossie)}
-                    className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <i className="fa-solid fa-plus text-xs"></i>
-                    <span>Nova Anotação</span>
-                  </button>
-                </div>
+                {!isSomenteLeitura && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAbrirNovaMentoria(modalDossie)}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <i className="fa-solid fa-handshake-angle text-xs"></i>
+                      <span>Registrar Mentoria</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAbrirImportarApoio(modalDossie)}
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <i className="fa-solid fa-file-pdf text-xs"></i>
+                      <span>Importar Apoio (PDF)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAbrirNovaAnotacao(modalDossie)}
+                      className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <i className="fa-solid fa-plus text-xs"></i>
+                      <span>Nova Anotação</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {modalDossie.acoes_2026 && (
@@ -1899,6 +2484,19 @@ export default function Professores({ userRole }) {
                               )}
                               {anot.apoioMetadata.nomeGestor && (
                                 <span>&bull; <strong>Gestor:</strong> {anot.apoioMetadata.nomeGestor}</span>
+                              )}
+                            </div>
+                          )}
+                          {anot.mentoriaMetadata && (
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-950 bg-emerald-50/70 border border-emerald-200/60 rounded-xl px-2.5 py-1">
+                              <span>
+                                <strong>Ciclo:</strong> {anot.mentoriaMetadata.quinzena || '1'}ª Quinzena &middot; {anot.mentoriaMetadata.mesNome || anot.mentoriaMetadata.mes}/{anot.mentoriaMetadata.ano}
+                              </span>
+                              {anot.mentoriaMetadata.mentorNome && (
+                                <span>&bull; <strong>Mentor:</strong> {anot.mentoriaMetadata.mentorNome}</span>
+                              )}
+                              {anot.mentoriaMetadata.proximaData && (
+                                <span className="ml-auto tabular-nums"><strong>Próxima:</strong> {anot.mentoriaMetadata.proximaData}</span>
                               )}
                             </div>
                           )}
@@ -2105,6 +2703,77 @@ export default function Professores({ userRole }) {
             </div>
 
             <form onSubmit={handleSalvarCadastro} className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
+              {/* Foto 3x4 no Cadastro / Edição */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/70 flex items-center gap-4">
+                <input
+                  ref={fotoCadastroInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={async (ev) => {
+                    const file = ev.target.files?.[0];
+                    ev.target.value = '';
+                    if (!file) return;
+                    try {
+                      const res = await compactarArquivoFotoDossie(file);
+                      setFormCadastro(prev => ({ ...prev, foto: res.dataUrl }));
+                    } catch (err) {
+                      if (typeof window.showToast === 'function') {
+                        window.showToast(err?.message || 'Erro ao compactar foto.', 'error');
+                      }
+                    }
+                  }}
+                  className="hidden"
+                />
+                <div className="w-16 h-20 rounded-xl border border-slate-200 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                  {validarFotoDossieDataUrl(formCadastro.foto) ? (
+                    <img
+                      src={validarFotoDossieDataUrl(formCadastro.foto)}
+                      alt={formCadastro.nome || 'Foto'}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <i className="fa-solid fa-user text-slate-300 text-xl"></i>
+                  )}
+                </div>
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div className="text-xs font-semibold text-slate-800">Foto 3×4 para Crachá e Dossiê</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        abrirModalCameraFotoDossie({
+                          nomePessoa: formCadastro.nome || 'Novo Funcionário',
+                          tituloModal: 'Capturar Foto 3×4 do Funcionário',
+                          onCaptured: (res) => setFormCadastro(prev => ({ ...prev, foto: res.dataUrl })),
+                          onFallbackFileRequest: () => fotoCadastroInputRef.current?.click()
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <i className="fa-solid fa-camera"></i>
+                      <span>Câmera</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fotoCadastroInputRef.current?.click()}
+                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <i className="fa-solid fa-upload"></i>
+                      <span>Subir Foto</span>
+                    </button>
+                    {formCadastro.foto && (
+                      <button
+                        type="button"
+                        onClick={() => setFormCadastro(prev => ({ ...prev, foto: '' }))}
+                        className="px-2 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold text-[11px] cursor-pointer"
+                      >
+                        Remover
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Nome Completo <span className="text-rose-500">*</span>
@@ -2187,6 +2856,24 @@ export default function Professores({ userRole }) {
                     className="w-full p-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-medium text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Gestor Mentor Responsável (Mentoria Quinzenal)
+                </label>
+                <select
+                  value={formCadastro.mentorId || ''}
+                  onChange={e => setFormCadastro({ ...formCadastro, mentorId: e.target.value })}
+                  className="w-full p-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 cursor-pointer"
+                >
+                  <option value="">-- Sem mentor designado --</option>
+                  {mentoresDisponiveis.map(m => (
+                    <option key={m.id || m.email} value={m.id || m.email}>
+                      {m.nome} ({m.cargo || m.nivel})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="p-4 bg-slate-50/80 border border-slate-200/70 rounded-2xl space-y-3">
@@ -2577,6 +3264,26 @@ export default function Professores({ userRole }) {
           </div>
         </div>
       )}
+      {/* MODAL 5: GERADOR DE CRACHÁ FUNCIONAL */}
+      <CrachaFuncionarioModal
+        open={modalCrachaOpen}
+        onClose={() => setModalCrachaOpen(false)}
+        professores={professores}
+        funcionarioInicial={crachaProfInicial}
+        onAbrirFoto={!isSomenteLeitura ? (prof) => handleAbrirCameraProf(prof) : undefined}
+      />
+
+      {/* MODAL 6: REGISTRO DE MENTORIA QUINZENAL */}
+      <MentoriaRegistroModal
+        open={modalMentoriaOpen}
+        onClose={() => setModalMentoriaOpen(false)}
+        onSave={handleSalvarMentoria}
+        professores={professores}
+        mentores={mentoresDisponiveis}
+        initialData={mentoriaPreset}
+        activeUser={activeUser}
+        hierarquiaLabel={`${hierarquiaConfig.nome} · Nível ${viewerNivel}`}
+      />
     </div>
   );
 }

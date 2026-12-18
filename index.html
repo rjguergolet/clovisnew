@@ -1599,47 +1599,73 @@
         <!-- ============================================== -->
         <!-- NATIVE MOBILE APP TOP BAR (Aparência App Mobile) -->
         <!-- ============================================== -->
-        <header class="md:hidden sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3.5 h-14 flex items-center justify-between shadow-[0_1px_3px_rgba(0,0,0,0.03)] shrink-0 select-none">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <button 
-              type="button" 
-              onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(true)" 
-              class="w-9 h-9 p-0.5 rounded-xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-center shrink-0 active:scale-90 transition-transform cursor-pointer ring-1 ring-cyan-400/30"
-              title="Abrir Menu e Perfil"
+        <header class="md:hidden sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-2.5 h-14 flex items-center justify-between gap-2 shrink-0 select-none">
+          <div class="flex items-center gap-2 min-w-0 flex-1">
+            <!-- Logo na Home / Botão Voltar nativo nas sub-telas -->
+            <button
+              type="button"
+              id="btn-mobile-back-home"
+              onclick="window.switchTab('inicio')"
+              class="hidden w-11 h-11 rounded-xl text-slate-700 hover:bg-slate-100 active:bg-slate-200 active:scale-95 flex items-center justify-center shrink-0 transition cursor-pointer"
+              title="Voltar ao Início"
+              aria-label="Voltar ao Início"
+            >
+              <i class="fa-solid fa-arrow-left text-base"></i>
+            </button>
+            <button
+              type="button"
+              id="mobile-brand-logo"
+              onclick="window.switchTab('inicio')"
+              class="w-10 h-10 p-1 rounded-xl bg-slate-50 border border-slate-200/90 flex items-center justify-center shrink-0 active:scale-95 transition cursor-pointer"
+              title="Página Inicial"
+              aria-label="Página Inicial"
             >
               <img src="/logo-clovis.svg" alt="Brasão Clóvis" class="w-full h-full object-contain" />
             </button>
-            <div class="min-w-0 cursor-pointer" onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(true)">
-              <h1 id="mobilePageTitle" class="text-sm font-black text-slate-900 truncate tracking-tight leading-tight">Página Inicial</h1>
-              <div class="flex items-center gap-1.5 mt-0.5">
-                <span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
-                <span id="mobileUserRoleBadge" class="text-[10px] font-bold text-slate-500 uppercase tracking-wider truncate">PROFESSOR · PEI</span>
-              </div>
-            </div>
-          </div>
-          
-          <div class="flex items-center gap-2 shrink-0">
-            <!-- Botão de Sincronização Mobile -->
-            <button 
-              type="button" 
-              onclick="if(window.forcarSincronizacaoGeral) window.forcarSincronizacaoGeral(true)" 
-              class="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 active:scale-90 flex items-center justify-center text-slate-700 transition cursor-pointer shadow-2xs"
-              title="Recarregar Dados"
+            <button
+              type="button"
+              onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(true)"
+              class="min-w-0 flex-1 text-left py-1 pr-1 cursor-pointer active:opacity-75 transition"
+              title="Abrir Menu e Perfil"
             >
-              <i class="fa-solid fa-arrows-rotate text-xs text-cyan-700"></i>
+              <h1 id="mobilePageTitle" class="text-[15px] font-bold text-slate-900 truncate tracking-tight leading-tight">Página Inicial</h1>
+              <span id="mobileUserRoleBadge" class="block text-[11px] font-medium text-slate-500 truncate leading-tight mt-0.5">Professor · PEI</span>
             </button>
-            
-            <!-- Botão Perfil / Menu Sheet Mobile -->
-            <button 
-              type="button" 
-              onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(true)" 
-              class="h-9 pl-1 pr-2 rounded-full bg-slate-100 hover:bg-slate-200 active:scale-95 flex items-center gap-1.5 text-blue-950 transition cursor-pointer border border-slate-200/80 shadow-2xs"
-              title="Menu & Perfil"
+          </div>
+
+          <div class="flex items-center gap-0.5 shrink-0">
+            <!-- Atalho rápido: Novo Registro / Ocorrência -->
+            <button
+              type="button"
+              id="btn-mobile-quick-registro"
+              onclick="window.switchTab('registros')"
+              class="w-11 h-11 rounded-xl hover:bg-slate-100 active:bg-slate-200 active:scale-95 flex items-center justify-center text-blue-700 transition cursor-pointer"
+              title="Novo Registro / Ocorrência"
+              aria-label="Novo Registro"
             >
-              <div id="mobileUserAvatarTile" class="w-7 h-7 p-0.5 rounded-full bg-white border border-slate-300 flex items-center justify-center shadow-xs overflow-hidden">
-                <img src="/logo-clovis.svg" alt="Brasão Clóvis" class="w-full h-full object-contain" />
-              </div>
-              <i class="fa-solid fa-bars text-[11px] text-slate-600"></i>
+              <i class="fa-solid fa-plus text-base"></i>
+            </button>
+
+            <!-- Botão de Sincronização Mobile -->
+            <button
+              type="button"
+              onclick="if(window.forcarSincronizacaoGeral) window.forcarSincronizacaoGeral(true)"
+              class="w-11 h-11 rounded-xl hover:bg-slate-100 active:bg-slate-200 active:scale-95 flex items-center justify-center text-slate-700 transition cursor-pointer"
+              title="Sincronizar Dados"
+              aria-label="Sincronizar Dados"
+            >
+              <i class="fa-solid fa-arrows-rotate text-sm text-cyan-700"></i>
+            </button>
+
+            <!-- Botão Perfil / Menu Sheet Mobile -->
+            <button
+              type="button"
+              onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(true)"
+              class="w-11 h-11 rounded-xl hover:bg-slate-100 active:bg-slate-200 active:scale-95 flex items-center justify-center text-slate-800 transition cursor-pointer"
+              title="Menu e Perfil"
+              aria-label="Abrir Menu e Perfil"
+            >
+              <i class="fa-solid fa-bars text-base"></i>
             </button>
           </div>
         </header>
@@ -1710,16 +1736,27 @@
           </div>
         </header>
 
-        <!-- Banner Fixo de Alerta Global de Segurança (LGPD e ECA) -->
-        <div class="bg-amber-50 border-b border-amber-400 px-3 sm:px-6 py-2 sm:py-2.5 text-[11px] sm:text-xs text-amber-950 font-medium flex items-center justify-between gap-2.5 shrink-0 no-print w-full">
-          <div class="flex items-start sm:items-center gap-2">
-            <i class="fa-solid fa-shield-halved text-amber-600 text-sm shrink-0 mt-0.5 sm:mt-0"></i>
-            <span class="leading-snug"><strong>Atenção:</strong> Os dados presentes neste sistema são sigilosos e protegidos pela LGPD (Lei Geral de Proteção de Dados) e pelo ECA (Estatuto da Criança e do Adolescente). O tratamento inadequado destas informações é estritamente proibido.</span>
+        <!-- Banner Fixo de Alerta Global de Segurança (LGPD e ECA) - Compacto no Mobile -->
+        <div id="banner-lgpd-global" class="bg-amber-50 border-b border-amber-300/80 px-3 sm:px-6 py-1.5 sm:py-2.5 text-[11px] sm:text-xs text-amber-950 font-medium flex items-center justify-between gap-2 shrink-0 no-print w-full">
+          <div class="flex items-center gap-2 min-w-0 flex-1">
+            <i class="fa-solid fa-shield-halved text-amber-600 text-xs sm:text-sm shrink-0"></i>
+            <span class="truncate md:whitespace-normal leading-snug">
+              <strong>LGPD &amp; ECA:</strong> <span class="hidden sm:inline">Os dados presentes neste sistema são sigilosos e protegidos pela LGPD (Lei Geral de Proteção de Dados) e pelo ECA (Estatuto da Criança e do Adolescente). O tratamento inadequado destas informações é estritamente proibido.</span><span class="sm:hidden">Dados escolares sigilosos protegidos pela LGPD e pelo ECA.</span>
+            </span>
           </div>
+          <button
+            type="button"
+            onclick="document.getElementById('banner-lgpd-global')?.classList.add('hidden')"
+            class="md:hidden w-7 h-7 rounded-lg text-amber-800 hover:bg-amber-200/60 flex items-center justify-center shrink-0 cursor-pointer"
+            title="Ocultar aviso"
+            aria-label="Ocultar aviso LGPD"
+          >
+            <i class="fa-solid fa-xmark text-xs"></i>
+          </button>
         </div>
 
         <!-- CONTEÚDO DAS ABAS -->
-        <div class="p-3 sm:p-6 md:p-8 space-y-4 sm:space-y-6 flex-1 w-full max-w-full overflow-x-hidden pb-24 md:pb-8">
+        <div class="p-3 sm:p-6 md:p-8 space-y-4 sm:space-y-6 flex-1 w-full max-w-full overflow-x-hidden pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8">
 
           <!-- ABA: PÁGINA INICIAL & MÓDULOS INTEGRADOS REACT -->
           <div id="content-inicio" class="tab-content space-y-6">
@@ -1956,8 +1993,8 @@
             </div>
 
             <!-- Painel Enxuto de Busca, Filtros de Presença & Ações -->
-            <div class="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 space-y-3.5">
-              <!-- Linha 1: Busca + Ação Principal IA + Novo Aluno + Utilitários -->
+            <div class="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 space-y-3">
+              <!-- Linha 1: Busca + Ações Rápidas (Deslizável no mobile) -->
               <div class="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between">
                 <div class="flex items-center gap-2 flex-1 max-w-xl">
                   <div class="relative flex-1">
@@ -1968,7 +2005,7 @@
                       type="text" 
                       id="searchStudent" 
                       placeholder="Buscar aluno por nome, RA ou turma..." 
-                      class="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 font-medium text-slate-800 transition" 
+                      class="w-full min-h-[42px] md:min-h-0 pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl md:rounded-lg text-sm md:text-xs outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 font-medium text-slate-800 transition" 
                       oninput="const b=document.getElementById('btn-limpar-busca-aluno-tabela');if(b){if(this.value.trim()){b.classList.remove('hidden')}else{b.classList.add('hidden')}}window.debounceFilterStudents()"
                       onkeydown="if(event.key==='Enter'){event.preventDefault();if(typeof window.applyStudentFilters==='function'){window.applyStudentFilters()}else if(typeof window.filterStudents==='function'){window.filterStudents()}}"
                     />
@@ -1976,7 +2013,7 @@
                       type="button"
                       id="btn-limpar-busca-aluno-tabela"
                       onclick="const inp=document.getElementById('searchStudent');if(inp){inp.value='';window.filterStudents();this.classList.add('hidden');inp.focus();}"
-                      class="hidden absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 text-xs cursor-pointer p-0.5"
+                      class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-sm cursor-pointer p-1.5"
                       title="Limpar busca"
                     >
                       <i class="fa-solid fa-circle-xmark"></i>
@@ -1986,7 +2023,7 @@
                     type="button" 
                     id="btn-buscar-aluno-banco" 
                     onclick="window.buscarAlunoDiretoNoBanco()" 
-                    class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0" 
+                    class="min-h-[42px] md:min-h-0 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl md:rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0" 
                     title="Consultar diretamente no banco de dados"
                   >
                     <i class="fa-solid fa-magnifying-glass-arrow-right text-xs text-slate-500"></i>
@@ -1994,12 +2031,12 @@
                   </button>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-2 justify-start lg:justify-end">
+                <div class="flex items-center gap-2 overflow-x-auto no-scrollbar lg:flex-wrap lg:justify-end pb-0.5 lg:pb-0">
                   <button
                     type="button"
                     id="btn-central-prioridades-ba"
                     onclick="window.abrirCentralPrioridadesBa()"
-                    class="hidden px-3.5 py-2 bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold rounded-lg transition flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                    class="hidden min-h-[40px] md:min-h-0 px-3.5 py-2 bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold rounded-xl md:rounded-lg transition flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                     title="Central operacional de prioridades e estudantes sem contato — exclusivo Direção, Vice-Direção e Secretaria"
                   >
                     <i class="fa-solid fa-list-check text-xs"></i>
@@ -2010,16 +2047,16 @@
                     type="button"
                     id="btn-analise-ia-segmentos"
                     onclick="window.abrirAnaliseIaSegmentos()"
-                    class="px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    class="min-h-[40px] md:min-h-0 px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl md:rounded-lg transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                     title="Analisar frequência e busca ativa com IA separando Ensino Fundamental e Ensino Médio"
                   >
                     <i class="fa-solid fa-wand-magic-sparkles text-xs"></i>
                     <span>Análise IA por Segmento</span>
                   </button>
                   <button 
-                    type="button"
+                    type="button" 
                     onclick="abrirModalNovoAluno()" 
-                    class="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    class="min-h-[40px] md:min-h-0 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl md:rounded-lg transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <i class="fa-solid fa-plus text-xs"></i>
                     <span>Novo Aluno</span>
@@ -2028,7 +2065,7 @@
                     type="button"
                     id="btn-toggle-filtros-avancados"
                     onclick="window.toggleFiltrosAvancadosAlunos()"
-                    class="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    class="min-h-[40px] md:min-h-0 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl md:rounded-lg transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                     title="Mostrar ou ocultar filtros secundários e ferramentas de exportação"
                   >
                     <i class="fa-solid fa-sliders text-xs text-slate-500"></i>
@@ -2094,16 +2131,16 @@
                 </div>
 
                 <!-- Filtros Combináveis: Segmento, Turma e Ordenação -->
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 xl:w-auto">
-                  <select id="filter-segmento" onchange="window.applyStudentFilters()" aria-label="Filtrar por Segmento" class="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/30">
-                    <option value="">Todos os Segmentos</option>
-                    <option value="ENSINO FUNDAMENTAL">Ensino Fundamental</option>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 xl:w-auto">
+                  <select id="filter-segmento" onchange="window.applyStudentFilters()" aria-label="Filtrar por Segmento" class="min-h-[40px] md:min-h-0 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl md:rounded-lg text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/30">
+                    <option value="">Todos Segmentos</option>
+                    <option value="ENSINO FUNDAMENTAL">Ens. Fundamental</option>
                     <option value="ENSINO MÉDIO">Ensino Médio</option>
                   </select>
-                  <select id="filter-turma" onchange="if(window.carregarAlunosPorTurma){window.carregarAlunosPorTurma(this.value)}else{window.applyStudentFilters()}" aria-label="Filtrar por Turma" class="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/30 uppercase">
+                  <select id="filter-turma" onchange="if(window.carregarAlunosPorTurma){window.carregarAlunosPorTurma(this.value)}else{window.applyStudentFilters()}" aria-label="Filtrar por Turma" class="min-h-[40px] md:min-h-0 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl md:rounded-lg text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/30 uppercase">
                     <option value="">Todas as Turmas</option>
                   </select>
-                  <select id="sort-order" onchange="window.applyStudentFilters()" aria-label="Ordenação" class="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/30">
+                  <select id="sort-order" onchange="window.applyStudentFilters()" aria-label="Ordenação" class="col-span-2 sm:col-span-1 min-h-[40px] md:min-h-0 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl md:rounded-lg text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/30">
                     <option value="freq-asc" selected>Menor Frequência (Prioridade)</option>
                     <option value="faltas-consec-desc">Faltas Consecutivas (Maior → Menor)</option>
                     <option value="atrasos-desc">Maiores Atrasos Registrados</option>
@@ -2255,17 +2292,17 @@
           <div id="content-registros" class="tab-content hidden space-y-5">
 
             <!-- Cabeçalho do Módulo e Ações Rápidas Coletivas -->
-            <div class="bg-white px-5 py-4 rounded-xl border border-slate-200 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+            <div class="bg-white p-3.5 sm:px-5 sm:py-4 rounded-xl border border-slate-200 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
               <div>
                 <h2 class="text-base font-bold text-slate-900 tracking-tight">Registros Acadêmicos &amp; Ocorrências</h2>
-                <p class="text-xs text-slate-500 mt-0.5">Lançamento individual e coletivo, controle de ciência familiar, protocolo CONVIVA SP e acompanhamento disciplinar e pedagógico.</p>
+                <p class="text-xs text-slate-500 mt-0.5 hidden sm:block">Lançamento individual e coletivo, controle de ciência familiar, protocolo CONVIVA SP e acompanhamento disciplinar e pedagógico.</p>
               </div>
-              <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+              <div class="flex items-center gap-2 overflow-x-auto no-scrollbar lg:flex-wrap lg:w-auto pb-0.5 lg:pb-0">
                 <button
                   type="button"
                   id="btn-tutoria-coletiva-massa"
                   onclick="window.abrirModalTutoriaColetiva()"
-                  class="px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  class="min-h-[40px] md:min-h-0 px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold rounded-xl md:rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   title="Lançamento coletivo de Tutoria por Tutor com remoção de ausentes"
                 >
                   <i class="fa-solid fa-people-roof text-purple-700 text-xs"></i>
@@ -2275,7 +2312,7 @@
                   type="button"
                   id="btn-ocorrencia-coletiva-massa"
                   onclick="window.abrirModalOcorrenciaColetivaMassa()"
-                  class="px-3 py-2 bg-white hover:bg-rose-50 text-rose-800 border border-rose-200 font-semibold rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  class="min-h-[40px] md:min-h-0 px-3 py-2 bg-white hover:bg-rose-50 text-rose-800 border border-rose-200 font-semibold rounded-xl md:rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   title="Lançamento de Ocorrência Disciplinar para múltiplos alunos ao mesmo tempo"
                 >
                   <i class="fa-solid fa-triangle-exclamation text-rose-600 text-xs"></i>
@@ -2285,7 +2322,7 @@
                   type="button"
                   id="btn-lancar-atrasos-massa"
                   onclick="window.abrirModalLancarAtrasosMassa()"
-                  class="px-3 py-2 bg-white hover:bg-amber-50 text-amber-900 border border-amber-200 font-semibold rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  class="min-h-[40px] md:min-h-0 px-3 py-2 bg-white hover:bg-amber-50 text-amber-900 border border-amber-200 font-semibold rounded-xl md:rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   title="Lançamento coletivo de atrasos de alunos com hora real de chegada"
                 >
                   <i class="fa-solid fa-clock-rotate-left text-amber-600 text-xs"></i>
@@ -2294,7 +2331,7 @@
                 <button
                   type="button"
                   onclick="window.abrirModalConselhoClasse()"
-                  class="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  class="min-h-[40px] md:min-h-0 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl md:rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   title="Exportar ou Projetar Dossiê da Turma para Conselho de Classe"
                 >
                   <i class="fa-solid fa-users-rectangle text-xs"></i>
@@ -4101,7 +4138,7 @@
         <!-- ============================================== -->
         <!-- NATIVE MOBILE BOTTOM NAVIGATION TAB BAR        -->
         <!-- ============================================== -->
-        <nav id="mobileBottomNav" class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-4px_24px_rgba(0,0,0,0.06)] pb-[env(safe-area-inset-bottom)] select-none">
+        <nav id="mobileBottomNav" class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] pb-[env(safe-area-inset-bottom)] select-none">
           <div class="grid grid-cols-5 h-16 max-w-lg mx-auto items-center px-1">
             
             <!-- 1. INÍCIO -->
@@ -4109,13 +4146,13 @@
               type="button" 
               id="mobile-tab-inicio"
               onclick="window.switchTab('inicio')"
-              class="mobile-nav-btn group flex flex-col items-center justify-center h-full relative cursor-pointer active:scale-90 transition-transform text-cyan-600"
+              class="mobile-nav-btn group flex flex-col items-center justify-center min-h-[48px] h-full relative cursor-pointer active:scale-95 transition-transform text-blue-700"
             >
-              <div class="mobile-nav-icon-wrapper w-10 h-7 flex items-center justify-center rounded-full transition-colors bg-cyan-50 text-cyan-700">
-                <i class="fa-solid fa-house text-base"></i>
+              <span class="mobile-active-dot absolute top-0 w-7 h-0.5 rounded-full bg-blue-700"></span>
+              <div class="mobile-nav-icon-wrapper w-8 h-6 flex items-center justify-center transition-colors text-blue-700">
+                <i class="fa-solid fa-house text-[17px]"></i>
               </div>
-              <span class="text-[10px] font-black tracking-tight mt-0.5">Início</span>
-              <span class="mobile-active-dot w-1.5 h-1.5 rounded-full bg-cyan-600 mt-0.5"></span>
+              <span class="text-[11px] font-bold tracking-tight mt-0.5">Início</span>
             </button>
 
             <!-- 2. MURAL -->
@@ -4123,14 +4160,14 @@
               type="button" 
               id="mobile-tab-mural"
               onclick="window.switchTab('mural')"
-              class="mobile-nav-btn group flex flex-col items-center justify-center h-full relative cursor-pointer active:scale-90 transition-transform text-slate-400"
+              class="mobile-nav-btn group flex flex-col items-center justify-center min-h-[48px] h-full relative cursor-pointer active:scale-95 transition-transform text-slate-500"
             >
-              <div class="mobile-nav-icon-wrapper w-10 h-7 flex items-center justify-center rounded-full transition-colors relative">
-                <i class="fa-solid fa-bullhorn text-base"></i>
-                <span id="badge-mobile-mural" class="hidden absolute -top-1 -right-1 px-1.5 py-0.2 text-[9px] font-black rounded-full bg-rose-500 text-white shadow-xs">0</span>
+              <span class="mobile-active-dot hidden absolute top-0 w-7 h-0.5 rounded-full bg-blue-700"></span>
+              <div class="mobile-nav-icon-wrapper w-8 h-6 flex items-center justify-center transition-colors relative">
+                <i class="fa-solid fa-bullhorn text-[17px]"></i>
+                <span id="badge-mobile-mural" class="hidden absolute -top-1 -right-2 px-1 text-[9px] font-bold rounded-full bg-rose-600 text-white tabular-nums">0</span>
               </div>
-              <span class="text-[10px] font-bold tracking-tight mt-0.5">Mural</span>
-              <span class="mobile-active-dot hidden w-1.5 h-1.5 rounded-full bg-cyan-600 mt-0.5"></span>
+              <span class="text-[11px] font-semibold tracking-tight mt-0.5">Mural</span>
             </button>
 
             <!-- 3. ALUNOS -->
@@ -4138,28 +4175,29 @@
               type="button" 
               id="mobile-tab-alunos"
               onclick="window.switchTab('alunos')"
-              class="mobile-nav-btn group flex flex-col items-center justify-center h-full relative cursor-pointer active:scale-90 transition-transform text-slate-400"
+              class="mobile-nav-btn group flex flex-col items-center justify-center min-h-[48px] h-full relative cursor-pointer active:scale-95 transition-transform text-slate-500"
             >
-              <div class="mobile-nav-icon-wrapper w-10 h-7 flex items-center justify-center rounded-full transition-colors relative">
-                <i class="fa-solid fa-user-graduate text-base"></i>
-                <span id="badge-mobile-alunos" class="hidden absolute -top-1 -right-1 px-1.5 py-0.2 text-[9px] font-black rounded-full bg-amber-500 text-white shadow-xs">0</span>
+              <span class="mobile-active-dot hidden absolute top-0 w-7 h-0.5 rounded-full bg-blue-700"></span>
+              <div class="mobile-nav-icon-wrapper w-8 h-6 flex items-center justify-center transition-colors relative">
+                <i class="fa-solid fa-user-graduate text-[17px]"></i>
+                <span id="badge-mobile-alunos" class="hidden absolute -top-1 -right-2 px-1 text-[9px] font-bold rounded-full bg-amber-600 text-white tabular-nums">0</span>
               </div>
-              <span class="text-[10px] font-bold tracking-tight mt-0.5">Alunos</span>
-              <span class="mobile-active-dot hidden w-1.5 h-1.5 rounded-full bg-cyan-600 mt-0.5"></span>
+              <span class="text-[11px] font-semibold tracking-tight mt-0.5">Alunos</span>
             </button>
 
-            <!-- 4. HORÁRIOS -->
+            <!-- 4. HORÁRIOS (ou Secretaria se perfil sem Horários) -->
             <button 
               type="button" 
               id="mobile-tab-horarios"
-              onclick="window.switchTab('horarios')"
-              class="mobile-nav-btn group flex flex-col items-center justify-center h-full relative cursor-pointer active:scale-90 transition-transform text-slate-400"
+              onclick="window.switchTab(this.dataset.targetTab || 'horarios')"
+              data-target-tab="horarios"
+              class="mobile-nav-btn group flex flex-col items-center justify-center min-h-[48px] h-full relative cursor-pointer active:scale-95 transition-transform text-slate-500"
             >
-              <div class="mobile-nav-icon-wrapper w-10 h-7 flex items-center justify-center rounded-full transition-colors">
-                <i class="fa-solid fa-clock text-base"></i>
+              <span class="mobile-active-dot hidden absolute top-0 w-7 h-0.5 rounded-full bg-blue-700"></span>
+              <div class="mobile-nav-icon-wrapper w-8 h-6 flex items-center justify-center transition-colors">
+                <i id="mobile-tab-slot4-icon" class="fa-solid fa-clock text-[17px]"></i>
               </div>
-              <span class="text-[10px] font-bold tracking-tight mt-0.5">Horários</span>
-              <span class="mobile-active-dot hidden w-1.5 h-1.5 rounded-full bg-cyan-600 mt-0.5"></span>
+              <span id="mobile-tab-slot4-label" class="text-[11px] font-semibold tracking-tight mt-0.5">Horários</span>
             </button>
 
             <!-- 5. MAIS / MENU (Abre o Bottom Sheet) -->
@@ -4167,13 +4205,13 @@
               type="button" 
               id="mobile-tab-mais"
               onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(true)"
-              class="mobile-nav-btn group flex flex-col items-center justify-center h-full relative cursor-pointer active:scale-90 transition-transform text-slate-400"
+              class="mobile-nav-btn group flex flex-col items-center justify-center min-h-[48px] h-full relative cursor-pointer active:scale-95 transition-transform text-slate-500"
             >
-              <div class="mobile-nav-icon-wrapper w-10 h-7 flex items-center justify-center rounded-full transition-colors">
-                <i class="fa-solid fa-bars-staggered text-base"></i>
+              <span class="mobile-active-dot hidden absolute top-0 w-7 h-0.5 rounded-full bg-blue-700"></span>
+              <div class="mobile-nav-icon-wrapper w-8 h-6 flex items-center justify-center transition-colors">
+                <i class="fa-solid fa-grid-2 fa-table-cells-large text-[17px]"></i>
               </div>
-              <span class="text-[10px] font-bold tracking-tight mt-0.5">Mais</span>
-              <span class="mobile-active-dot hidden w-1.5 h-1.5 rounded-full bg-cyan-600 mt-0.5"></span>
+              <span class="text-[11px] font-semibold tracking-tight mt-0.5">Mais</span>
             </button>
 
           </div>
@@ -4184,48 +4222,84 @@
     <!-- ============================================== -->
     <!-- NATIVE MOBILE ACTION SHEET / BOTTOM MENU DRAWER -->
     <!-- ============================================== -->
-    <div id="mobileMenuSheetBackdrop" onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(false)" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs transition-opacity duration-300 md:hidden"></div>
+    <div id="mobileMenuSheetBackdrop" onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(false)" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs transition-opacity duration-200 md:hidden"></div>
 
-    <div id="mobileMenuSheet" class="hidden fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl shadow-2xl border-t border-slate-200/90 max-h-[88vh] flex flex-col overflow-hidden transition-transform duration-300 ease-out translate-y-full md:hidden">
-      <!-- Handle de arrasto nativo -->
-      <div class="w-full pt-3 pb-1 flex justify-center cursor-pointer" onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(false)">
+    <div id="mobileMenuSheet" class="hidden fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl shadow-2xl border-t border-slate-200/90 max-h-[90dvh] flex flex-col overflow-hidden transition-transform duration-200 ease-out translate-y-full md:hidden pb-[env(safe-area-inset-bottom)]">
+      <!-- Handle de arrasto nativo (Swipe down para fechar) -->
+      <div id="mobileMenuSheetDragZone" class="w-full pt-3 pb-1.5 flex justify-center cursor-pointer touch-none" onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(false)">
         <div class="w-12 h-1.5 rounded-full bg-slate-300"></div>
       </div>
 
       <!-- Header do Usuário -->
-      <div class="px-5 py-3 border-b border-slate-100 flex items-center justify-between">
+      <div class="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
         <div class="flex items-center gap-3 min-w-0">
-          <div class="w-11 h-11 p-1 rounded-2xl bg-white border border-slate-200 ring-2 ring-cyan-400/40 flex items-center justify-center shadow-md shrink-0" id="mobileSheetAvatar">
+          <div class="w-10 h-10 p-1 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0" id="mobileSheetAvatar">
             <img src="/logo-clovis.svg" alt="Brasão Clóvis" class="w-full h-full object-contain" />
           </div>
           <div class="min-w-0">
-            <p class="text-xs font-black text-slate-900 truncate" id="mobileSheetEmail">usuario@escola.com</p>
-            <div class="flex items-center gap-1.5 mt-0.5">
-              <span class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-900 border border-cyan-200" id="mobileSheetRole">
-                PROFESSOR
-              </span>
-              <span class="text-[10px] text-slate-400 font-medium">· EE Clóvis de Lucca</span>
-            </div>
+            <p class="text-xs font-bold text-slate-900 truncate" id="mobileSheetEmail">usuario@escola.com</p>
+            <p class="text-[11px] font-medium text-slate-500 truncate mt-0.5">
+              <span id="mobileSheetRole" class="font-semibold text-blue-700">Professor</span> · EE Clóvis de Lucca
+            </p>
           </div>
         </div>
         <button 
           type="button" 
           onclick="if(typeof window.toggleMobileMenuSheet === 'function') window.toggleMobileMenuSheet(false)"
-          class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center cursor-pointer active:scale-95"
+          class="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer active:scale-95 shrink-0"
+          aria-label="Fechar menu"
         >
-          <i class="fa-solid fa-xmark text-sm"></i>
+          <i class="fa-solid fa-xmark text-base"></i>
         </button>
       </div>
 
+      <!-- Busca Rápida de Módulos -->
+      <div class="px-4 pt-3 pb-1 shrink-0">
+        <div class="relative">
+          <span class="absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400 pointer-events-none">
+            <i class="fa-solid fa-magnifying-glass text-xs"></i>
+          </span>
+          <input
+            type="search"
+            id="mobile-sheet-search"
+            placeholder="Encontrar módulo (ex: presença, guia, atas...)"
+            oninput="if(window.filtrarModulosMobileSheet) window.filtrarModulosMobileSheet(this.value)"
+            class="w-full min-h-[42px] pl-9 pr-3 py-2 bg-slate-100/90 border border-slate-200/80 rounded-xl text-sm font-medium text-slate-800 placeholder-slate-400 outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/30"
+          />
+        </div>
+      </div>
+
       <!-- Conteúdo com Scroll Suave -->
-      <div class="p-4 space-y-4 overflow-y-auto custom-scrollbar flex-1 pb-8">
+      <div class="p-4 space-y-4 overflow-y-auto custom-scrollbar flex-1 pb-6">
         
+        <!-- Ações Rápidas de Campo (1 toque) -->
+        <div class="grid grid-cols-2 gap-2" id="mobile-sheet-quick-actions">
+          <button
+            type="button"
+            id="mob-quick-novo-registro"
+            onclick="window.switchTab('registros'); window.toggleMobileMenuSheet(false);"
+            class="min-h-[44px] px-3 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
+          >
+            <i class="fa-solid fa-pen-to-square text-xs"></i>
+            <span>Novo Registro</span>
+          </button>
+          <button
+            type="button"
+            id="mob-quick-busca-ativa"
+            onclick="window.switchTab('busca-ativa'); window.toggleMobileMenuSheet(false);"
+            class="min-h-[44px] px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
+          >
+            <i class="fa-solid fa-user-check text-xs"></i>
+            <span>Busca Ativa</span>
+          </button>
+        </div>
+
         <!-- Simulador de Cargo (visível exclusivamente quando Diretor) -->
         <div id="mobile-sheet-simulador-container" class="hidden bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
-          <label for="mobile-simulador-cargo" class="block text-[10px] font-black text-slate-700 uppercase tracking-wider mb-1.5">
+          <label for="mobile-simulador-cargo" class="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
             Simular Nível de Acesso (Direção)
           </label>
-          <select id="mobile-simulador-cargo" class="w-full p-2.5 bg-white border border-slate-300 text-slate-900 font-bold text-xs rounded-xl outline-none focus:ring-2 focus:ring-cyan-400 cursor-pointer">
+          <select id="mobile-simulador-cargo" class="w-full min-h-[42px] p-2.5 bg-white border border-slate-300 text-slate-900 font-semibold text-xs rounded-xl outline-none focus:ring-2 focus:ring-cyan-400 cursor-pointer">
             <option value="DIRETOR">DIRETOR (Acesso Total)</option>
             <option value="SENIOR_GOE">SÊNIOR/GOE (Direção sem Configurações)</option>
             <option value="VICE_DIRETOR">VICE_DIRETOR</option>
@@ -4241,174 +4315,173 @@
 
         <!-- Grid de Módulos do Aplicativo (Estilo Launcher Nativo) -->
         <div>
-          <span class="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-2.5 px-1">
-            Módulos Escolares
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block mb-2.5 px-1">
+            Todos os Módulos
           </span>
-          <div class="grid grid-cols-4 gap-2.5 text-center" id="mobile-apps-grid">
+          <div class="grid grid-cols-4 gap-2 text-center" id="mobile-apps-grid">
             
             <!-- Início -->
-            <button type="button" onclick="window.switchTab('inicio'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-inicio">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-cyan-500 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="inicio home painel inicial" onclick="window.switchTab('inicio'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-inicio">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-cyan-500 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-house"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Início</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Início</span>
             </button>
 
             <!-- Mural -->
-            <button type="button" onclick="window.switchTab('mural'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-mural">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="mural recados avisos comunicados" onclick="window.switchTab('mural'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-mural">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-bullhorn"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Mural</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Mural</span>
             </button>
 
             <!-- Alunos -->
-            <button type="button" onclick="window.switchTab('alunos'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-alunos">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-600 to-blue-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="alunos estudantes dossie matricula" onclick="window.switchTab('alunos'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-alunos">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-600 to-blue-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-user-graduate"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Alunos</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Alunos</span>
             </button>
 
             <!-- Busca Ativa -->
-            <button type="button" onclick="window.switchTab('busca-ativa'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-rose-50 transition cursor-pointer" id="mob-grid-busca-ativa">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-600 to-red-700 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="busca ativa faltas frequencia risco" onclick="window.switchTab('busca-ativa'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-rose-50 transition cursor-pointer" id="mob-grid-busca-ativa">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-600 to-red-700 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-user-check"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Busca Ativa</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Busca Ativa</span>
             </button>
 
             <!-- Registros & Ocorrências -->
-            <button type="button" onclick="window.switchTab('registros'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-registros">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-600 to-indigo-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="registros ocorrencias atrasos tutoria conviva" onclick="window.switchTab('registros'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-registros">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-600 to-indigo-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-clipboard-list"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Registros</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Registros</span>
             </button>
 
-            <!-- Presença Diária & IA 2027 -->
-            <button type="button" onclick="window.switchTab('presenca-diaria'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-presenca-diaria">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-500 to-blue-700 text-white flex items-center justify-center text-lg shadow-sm">
+            <!-- Presença Diária & IA -->
+            <button type="button" data-search="presenca diaria chamada faltas ia" onclick="window.switchTab('presenca-diaria'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-presenca-diaria">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-500 to-blue-700 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-clipboard-user"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Presença IA</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Presença IA</span>
             </button>
 
             <!-- Horários PEI -->
-            <button type="button" onclick="window.switchTab('horarios'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-horarios">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-600 to-cyan-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="horarios grade aulas pei" onclick="window.switchTab('horarios'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-horarios">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-600 to-cyan-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-clock"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Horários</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Horários</span>
+            </button>
+
+            <!-- Documentos (Guia de Aprendizagem e PEI) -->
+            <button type="button" data-search="documentos guia aprendizagem pei" onclick="window.switchTab('documentos'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-sky-50 transition cursor-pointer" id="mob-grid-documentos">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-800 to-sky-600 text-white flex items-center justify-center text-lg shadow-xs">
+                <i class="fa-solid fa-file-lines"></i>
+              </div>
+              <span class="text-[11px] font-semibold text-slate-900 truncate w-full">Documentos</span>
             </button>
 
             <!-- Tarefas PDCA -->
-            <button type="button" onclick="window.switchTab('rotina-pdca'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-rotina-pdca">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 to-blue-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="tarefas rotina pdca" onclick="window.switchTab('rotina-pdca'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-rotina-pdca">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 to-blue-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-list-check"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Tarefas</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Tarefas</span>
             </button>
 
             <!-- Agenda PEI -->
-            <button type="button" onclick="window.switchTab('agenda'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-agenda">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-yellow-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="agenda eventos calendario pei" onclick="window.switchTab('agenda'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-agenda">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-yellow-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-calendar-days"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Agenda</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Agenda</span>
             </button>
 
             <!-- Central de Inteligência e Dashboards -->
-            <button type="button" onclick="window.switchTab('dash-evasao'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-dash-evasao">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-700 to-indigo-800 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="central bi dashboards indicadores graficos retencao aprovacao" onclick="window.switchTab('dash-evasao'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-dash-evasao">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-700 to-indigo-800 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-chart-pie"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Central BI</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Central BI</span>
             </button>
 
             <!-- Substituição PEI -->
-            <button type="button" onclick="window.switchTab('substituicao-pei'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-substituicao-pei">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="substituicao eventuais aulas pei" onclick="window.switchTab('substituicao-pei'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-substituicao-pei">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-user-gear"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Substituição</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Substituição</span>
             </button>
 
             <!-- Gerador de Atas -->
-            <button type="button" onclick="window.switchTab('gerador-atas'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-gerador-atas">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-600 to-orange-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="atas reuniao gerador ia" onclick="window.switchTab('gerador-atas'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-gerador-atas">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-600 to-orange-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-file-signature"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Atas IA</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Atas IA</span>
             </button>
 
             <!-- Professores -->
-            <button type="button" onclick="window.switchTab('professores'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-professores">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-600 to-pink-600 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="professores docentes equipe" onclick="window.switchTab('professores'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-professores">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-600 to-pink-600 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-chalkboard-user"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Professores</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Professores</span>
             </button>
 
             <!-- Secretaria -->
-            <button type="button" onclick="window.switchTab('secretaria'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-secretaria">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-700 to-slate-900 text-white flex items-center justify-center text-lg shadow-sm">
+            <button type="button" data-search="secretaria sed documentacao declaracao" onclick="window.switchTab('secretaria'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-secretaria">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-700 to-slate-900 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-building-columns"></i>
               </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Secretaria</span>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Secretaria</span>
             </button>
 
-            <!-- Busca Ativa unificada no módulo Alunos & Dossiê -->
-
-            <!-- Configurações -->
-            <button type="button" onclick="window.switchTab('admin'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-admin">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-800 to-zinc-900 text-white flex items-center justify-center text-lg shadow-sm">
-                <i class="fa-solid fa-gear"></i>
-              </div>
-              <span class="text-[11px] font-bold text-slate-700 truncate w-full">Config</span>
-            </button>
-
-            <!-- Especial: Conselho de Bimestre (Sigiloso - Direção, Vice e CGPG) -->
-            <button type="button" onclick="window.switchTab('conselho-especial'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-rose-50 transition cursor-pointer" id="mob-grid-conselho-especial">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-700 to-slate-900 text-white flex items-center justify-center text-lg shadow-sm">
-                <i class="fa-solid fa-lock"></i>
-              </div>
-              <span class="text-[11px] font-bold text-rose-800 truncate w-full">Especial</span>
-            </button>
-
-            <!-- Especial Direção: Gerador de Horários (Exclusivo Direção) -->
-            <button type="button" onclick="window.switchTab('gerador-horario-direcao'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-cyan-50 transition cursor-pointer" id="mob-grid-gerador-horario-direcao">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-800 to-cyan-900 text-white flex items-center justify-center text-lg shadow-sm">
-                <i class="fa-solid fa-table-cells"></i>
-              </div>
-              <span class="text-[11px] font-bold text-slate-800 truncate w-full">Gerador Grade</span>
-            </button>
-
-            <!-- Módulo Documentos (Guia de Aprendizagem e PEI) -->
-            <button type="button" onclick="window.switchTab('documentos'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-sky-50 transition cursor-pointer" id="mob-grid-documentos">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-800 to-sky-600 text-white flex items-center justify-center text-lg shadow-sm">
-                <i class="fa-solid fa-file-lines"></i>
-              </div>
-              <span class="text-[11px] font-bold text-slate-900 truncate w-full">Documentos</span>
-            </button>
-
-            <!-- Módulo AEE (Prof AEE, CGPG, Vice e Direção) -->
-            <button type="button" onclick="window.switchTab('aee'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-fuchsia-50 transition cursor-pointer" id="mob-grid-aee">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-fuchsia-700 to-indigo-900 text-white flex items-center justify-center text-lg shadow-sm">
+            <!-- Módulo AEE -->
+            <button type="button" data-search="aee educacao especial paee inclusao" onclick="window.switchTab('aee'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-fuchsia-50 transition cursor-pointer" id="mob-grid-aee">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-fuchsia-700 to-indigo-900 text-white flex items-center justify-center text-lg shadow-xs">
                 <i class="fa-solid fa-universal-access"></i>
               </div>
-              <span class="text-[11px] font-bold text-fuchsia-900 truncate w-full">AEE</span>
+              <span class="text-[11px] font-semibold text-fuchsia-900 truncate w-full">AEE</span>
+            </button>
+
+            <!-- Conselho de Bimestre Especial -->
+            <button type="button" data-search="conselho especial bimestre notas" onclick="window.switchTab('conselho-especial'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-rose-50 transition cursor-pointer" id="mob-grid-conselho-especial">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-700 to-slate-900 text-white flex items-center justify-center text-lg shadow-xs">
+                <i class="fa-solid fa-lock"></i>
+              </div>
+              <span class="text-[11px] font-semibold text-rose-800 truncate w-full">Especial</span>
+            </button>
+
+            <!-- Gerador de Horários Direção -->
+            <button type="button" data-search="gerador grade horario direcao" onclick="window.switchTab('gerador-horario-direcao'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile hidden flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-cyan-50 transition cursor-pointer" id="mob-grid-gerador-horario-direcao">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-800 to-cyan-900 text-white flex items-center justify-center text-lg shadow-xs">
+                <i class="fa-solid fa-table-cells"></i>
+              </div>
+              <span class="text-[11px] font-semibold text-slate-800 truncate w-full">Gerador Grade</span>
+            </button>
+
+            <!-- Configurações -->
+            <button type="button" data-search="configuracoes admin usuarios permissoes" onclick="window.switchTab('admin'); window.toggleMobileMenuSheet(false);" class="mobile-app-tile flex flex-col items-center gap-1.5 p-1.5 rounded-2xl hover:bg-slate-50 transition cursor-pointer" id="mob-grid-admin">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-800 to-zinc-900 text-white flex items-center justify-center text-lg shadow-xs">
+                <i class="fa-solid fa-gear"></i>
+              </div>
+              <span class="text-[11px] font-semibold text-slate-700 truncate w-full">Config</span>
             </button>
 
           </div>
+          <p id="mobile-sheet-no-results" class="hidden text-center text-xs text-slate-400 py-4">Nenhum módulo encontrado para essa busca.</p>
         </div>
 
         <!-- Rodapé de Ações Rápidas -->
-        <div class="pt-2 border-t border-slate-100 flex items-center gap-2">
+        <div class="pt-3 border-t border-slate-100 flex items-center gap-2">
           <button 
             type="button" 
             onclick="if(window.forcarSincronizacaoGeral) { window.forcarSincronizacaoGeral(true); window.toggleMobileMenuSheet(false); }"
-            class="flex-1 py-2.5 bg-slate-100 hover:bg-cyan-50 text-slate-800 text-xs font-bold rounded-xl border border-slate-200 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
+            class="flex-1 min-h-[44px] py-2.5 bg-slate-100 hover:bg-cyan-50 text-slate-800 text-xs font-semibold rounded-xl border border-slate-200 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
           >
             <i class="fa-solid fa-arrows-rotate text-cyan-600 text-xs"></i>
             <span>Sincronizar</span>
@@ -4418,7 +4491,7 @@
             type="button" 
             id="btnLogoutMobileSheet"
             onclick="const b = document.getElementById('btnLogoutHeader') || document.getElementById('btnLogout'); if(b) b.click(); window.toggleMobileMenuSheet(false);"
-            class="flex-1 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-xl border border-rose-200 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
+            class="flex-1 min-h-[44px] py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold rounded-xl border border-rose-200 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition"
           >
             <i class="fa-solid fa-right-from-bracket text-xs"></i>
             <span>Sair</span>
@@ -4429,61 +4502,61 @@
     </div>
 
     <!-- Modal da Ficha do Aluno (Dossiê Completo, Busca Ativa & Histórico) -->
-    <div id="modal-ficha-aluno" class="fixed inset-0 bg-slate-900/60 z-50 hidden flex items-center justify-center p-3 sm:p-4">
-      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
-        <div class="bg-slate-900 px-5 py-3.5 text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div class="min-w-0">
+    <div id="modal-ficha-aluno" class="fixed inset-0 bg-slate-900/60 z-50 hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-none sm:rounded-2xl shadow-xl border border-slate-200 w-full max-w-4xl overflow-hidden flex flex-col h-[100dvh] sm:h-auto sm:max-h-[92vh]">
+        <div class="bg-slate-900 px-3.5 sm:px-5 py-3 text-white flex items-center justify-between gap-2 shrink-0">
+          <div class="min-w-0 flex-1">
             <span class="text-[11px] font-medium text-slate-300 block">Dossiê do Estudante &amp; Busca Ativa</span>
-            <h3 id="modal-aluno-nome-header" class="text-sm sm:text-base font-bold text-white leading-snug">Ficha do Aluno</h3>
+            <h3 id="modal-aluno-nome-header" class="text-sm sm:text-base font-bold text-white leading-snug truncate">Ficha do Aluno</h3>
           </div>
-          <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="flex items-center gap-1.5 shrink-0">
             <button 
               type="button" 
               onclick="window.imprimirDossieAluno()" 
-              class="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white font-semibold rounded-lg text-xs transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              class="min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white font-semibold rounded-lg text-xs transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               title="Imprimir Dossiê Completo"
             >
               <i class="fa-solid fa-print text-xs"></i>
-              <span>Imprimir</span>
+              <span class="hidden sm:inline">Imprimir</span>
             </button>
             <button 
               type="button" 
               data-btn-salvar-dossie-pdf
               onclick="window.salvarDossieAlunoPdf(this)" 
-              class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg text-xs transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              class="min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg text-xs transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               title="Salvar Dossiê diretamente em PDF"
             >
               <i class="fa-solid fa-file-pdf text-xs"></i>
-              <span>Salvar PDF</span>
+              <span class="hidden sm:inline">Salvar PDF</span>
             </button>
-            <button id="btn-fechar-modal" type="button" class="text-slate-300 hover:text-white text-lg font-bold p-1.5 cursor-pointer transition ml-1" aria-label="Fechar dossiê">
+            <button id="btn-fechar-modal" type="button" class="w-10 h-10 sm:w-auto sm:h-auto text-slate-300 hover:text-white text-lg font-bold p-1.5 cursor-pointer transition flex items-center justify-center rounded-lg hover:bg-white/10" aria-label="Fechar dossiê">
               <i class="fa-solid fa-xmark"></i>
             </button>
           </div>
         </div>
 
         <!-- Navegação Interna do Modal (Abas Limpas e Enxutas) -->
-        <div class="flex border-b border-slate-200 bg-slate-50 px-5 pt-2 shrink-0 gap-1 overflow-x-auto">
-          <button type="button" id="tab-btn-dossie" onclick="switchModalTab('dossie')" class="px-3.5 py-2 border-b-2 border-blue-700 font-semibold text-xs text-blue-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
+        <div class="flex border-b border-slate-200 bg-slate-50 px-3 sm:px-5 pt-1.5 shrink-0 gap-1 overflow-x-auto no-scrollbar">
+          <button type="button" id="tab-btn-dossie" onclick="switchModalTab('dossie')" class="min-h-[44px] sm:min-h-0 px-3 sm:px-3.5 py-2 border-b-2 border-blue-700 font-semibold text-xs text-blue-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
             <i class="fa-solid fa-address-card text-xs"></i>
             <span>Dossiê Cadastral</span>
           </button>
-          <button type="button" id="tab-btn-busca-ativa" onclick="switchModalTab('busca-ativa')" class="px-3.5 py-2 border-b-2 border-transparent font-medium text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
+          <button type="button" id="tab-btn-busca-ativa" onclick="switchModalTab('busca-ativa')" class="min-h-[44px] sm:min-h-0 px-3 sm:px-3.5 py-2 border-b-2 border-transparent font-medium text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
             <i class="fa-solid fa-user-check text-amber-600 text-xs"></i>
-            <span>Busca Ativa &amp; Frequência (<span id="modal-badge-count-ba" class="font-mono tabular-nums">0</span>)</span>
+            <span>Busca Ativa (<span id="modal-badge-count-ba" class="font-mono tabular-nums">0</span>)</span>
           </button>
-          <button type="button" id="tab-btn-boletim" onclick="switchModalTab('boletim')" class="px-3.5 py-2 border-b-2 border-transparent font-medium text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
+          <button type="button" id="tab-btn-boletim" onclick="switchModalTab('boletim')" class="min-h-[44px] sm:min-h-0 px-3 sm:px-3.5 py-2 border-b-2 border-transparent font-medium text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
             <i class="fa-solid fa-graduation-cap text-indigo-600 text-xs"></i>
             <span>Boletim</span>
           </button>
-          <button type="button" id="tab-btn-acoes" onclick="switchModalTab('acoes')" class="px-3.5 py-2 border-b-2 border-transparent font-medium text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
+          <button type="button" id="tab-btn-acoes" onclick="switchModalTab('acoes')" class="min-h-[44px] sm:min-h-0 px-3 sm:px-3.5 py-2 border-b-2 border-transparent font-medium text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0">
             <i class="fa-solid fa-clock-rotate-left text-slate-500 text-xs"></i>
-            <span>Histórico Geral (<span id="modal-badge-count-acoes" class="font-mono tabular-nums">0</span>)</span>
+            <span>Histórico (<span id="modal-badge-count-acoes" class="font-mono tabular-nums">0</span>)</span>
           </button>
         </div>
 
         <!-- Conteúdo Aba 1: Dossiê Cadastral -->
-        <div id="modal-content-dossie" class="modal-tab-content p-6 overflow-y-auto custom-scrollbar flex-1">
+        <div id="modal-content-dossie" class="modal-tab-content p-4 sm:p-6 overflow-y-auto custom-scrollbar flex-1 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
           <form id="form-modal-ficha" class="space-y-4">
             <input type="hidden" id="modal-aluno-ra-hidden" />
 

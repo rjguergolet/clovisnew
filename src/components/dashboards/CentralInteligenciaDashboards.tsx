@@ -526,7 +526,7 @@ export default function CentralInteligenciaDashboards({
       </div>
 
       {/* Navegação dos 8 Dashboards em Ordem de Prioridade */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 print:hidden">
+      <div className="flex overflow-x-auto no-scrollbar gap-2 pb-1 sm:pb-0 sm:grid sm:grid-cols-4 print:hidden">
         {abasPermitidas.map((tab) => {
           const ativo = tabAtivaValida === tab.id;
           return (
@@ -534,7 +534,7 @@ export default function CentralInteligenciaDashboards({
               key={tab.id}
               type="button"
               onClick={() => navegarParaAba(tab.id)}
-              className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              className={`min-w-[168px] sm:min-w-0 shrink-0 min-h-[48px] p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                 ativo
                   ? 'bg-[#1d2b4f] text-white border-[#1d2b4f] shadow-md'
                   : 'bg-white text-slate-700 border-slate-200 hover:border-cyan-400 hover:bg-slate-50'

@@ -264,8 +264,132 @@ export async function salvarFotoAlunoNoBanco(
   };
 }
 
+export async function salvarFotoFuncionarioNoBanco(
+  usuarioId: string,
+  fotoDataUrl: string | null,
+  contextInfo?: { nome?: string; email?: string }
+): Promise<{ foto: string | null; bytes: number }> {
+  const idClean = String(usuarioId || '').trim();
+  if (!idClean) throw new Error('Identificador do funcionário não encontrado.');
+
+  const fotoValidada = fotoDataUrl ? validarFotoDossieDataUrl(fotoDataUrl) : null;
+  if (fotoDataUrl && !fotoValidada) {
+    throw new Error('Formato de imagem inválido para salvamento.');
+  }
+
+  const usuarioAtivo = obterUsuarioAtivoCompleto();
+  const agoraIso = new Date().toISOString();
+
+  // REGRA CRÍTICA: Nunca incluir id ou _id no payload enviado ao banco
+  const payload = {
+    foto: fotoValidada,
+    fotoAtualizadaEm: agoraIso,
+    fotoAtualizadaPor: usuarioAtivo?.nome || usuarioAtivo?.email || 'Gestão Escolar'
+  };
+
+  if (!idClean.startsWith('usr-')) {
+    await updateDoc(doc(db, 'usuarios', idClean), payload);
+  }
+
+  if (typeof window !== 'undefined') {
+    const w = window as any;
+    if (Array.isArray(w.usuariosCache)) {
+      w.usuariosCache = w.usuariosCache.map((u: any) =>
+        String(u?.id || '').trim() === idClean ||
+        (contextInfo?.email && String(u?.email || '').trim().toLowerCase() === contextInfo.email.toLowerCase())
+          ? { ...u, ...payload }
+          : u
+      );
+    }
+    try {
+      const raw = localStorage.getItem('usuarios_cadastrados_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const updated = parsed.map((u: any) =>
+            String(u?.id || '').trim() === idClean ||
+            (contextInfo?.email && String(u?.email || '').trim().toLowerCase() === contextInfo.email.toLowerCase())
+              ? { ...u, ...payload }
+              : u
+          );
+          localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated));
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    foto: fotoValidada,
+    bytes: fotoValidada ? estimarBytesDataUrl(fotoValidada) : 0
+  };
+}
+
+export async function salvarMentorFuncionarioNoBanco(
+  usuarioId: string,
+  mentor: { id: string; nome: string; email?: string; cargo?: string } | null,
+  contextInfo?: { email?: string }
+): Promise<{
+  mentorId: string;
+  mentorNome: string;
+  mentorEmail: string;
+  mentorCargo: string;
+  mentorAtualizadoEm: string;
+  mentorAtualizadoPor: string;
+}> {
+  const idClean = String(usuarioId || '').trim();
+  if (!idClean) throw new Error('Identificador do funcionário não encontrado.');
+
+  const usuarioAtivo = obterUsuarioAtivoCompleto();
+  const agoraIso = new Date().toISOString();
+
+  // REGRA CRÍTICA: Nunca incluir id ou _id no payload enviado ao banco
+  const payload = {
+    mentorId: mentor ? String(mentor.id || '').trim() : '',
+    mentorNome: mentor ? String(mentor.nome || '').trim() : '',
+    mentorEmail: mentor ? String(mentor.email || '').trim().toLowerCase() : '',
+    mentorCargo: mentor ? String(mentor.cargo || '').trim() : '',
+    mentorAtualizadoEm: agoraIso,
+    mentorAtualizadoPor: usuarioAtivo?.nome || usuarioAtivo?.email || 'Gestão Escolar'
+  };
+
+  if (!idClean.startsWith('usr-')) {
+    await updateDoc(doc(db, 'usuarios', idClean), payload);
+  }
+
+  if (typeof window !== 'undefined') {
+    const w = window as any;
+    if (Array.isArray(w.usuariosCache)) {
+      w.usuariosCache = w.usuariosCache.map((u: any) =>
+        String(u?.id || '').trim() === idClean ||
+        (contextInfo?.email && String(u?.email || '').trim().toLowerCase() === contextInfo.email.toLowerCase())
+          ? { ...u, ...payload }
+          : u
+      );
+    }
+    try {
+      const raw = localStorage.getItem('usuarios_cadastrados_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const updated = parsed.map((u: any) =>
+            String(u?.id || '').trim() === idClean ||
+            (contextInfo?.email && String(u?.email || '').trim().toLowerCase() === contextInfo.email.toLowerCase())
+              ? { ...u, ...payload }
+              : u
+          );
+          localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated));
+        }
+      }
+    } catch {}
+  }
+
+  return payload;
+}
+
 export function abrirModalCameraFotoDossie(options: {
   nomeAluno?: string;
+  nomePessoa?: string;
+  tituloModal?: string;
   onCaptured: (result: FotoCompactadaResult) => Promise<void> | void;
   onFallbackFileRequest?: () => void;
 }): void {
@@ -294,14 +418,16 @@ export function abrirModalCameraFotoDossie(options: {
   overlay.className =
     'fixed inset-0 z-[80] bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4';
 
-  const nomeSeguro = String(options.nomeAluno || 'Estudante')
+  const nomeSeguro = String(options.nomePessoa || options.nomeAluno || 'Estudante')
+    .replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c] || c));
+  const tituloSeguro = String(options.tituloModal || 'Capturar Foto 3×4')
     .replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c] || c));
 
   overlay.innerHTML = `
     <div class="bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden flex flex-col">
       <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
         <div class="min-w-0 pr-2">
-          <h4 class="text-sm font-bold text-slate-900 truncate">Capturar Foto 3×4</h4>
+          <h4 class="text-sm font-bold text-slate-900 truncate">${tituloSeguro}</h4>
           <p class="text-[11px] text-slate-500 truncate">${nomeSeguro}</p>
         </div>
         <button type="button" id="btn-cam-fechar" class="w-8 h-8 rounded-lg bg-slate-200/70 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer" aria-label="Fechar câmera">

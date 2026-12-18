@@ -3369,13 +3369,13 @@
 
       // Matrix de Permissão de Abas por Nível de Acesso (RBAC - Presença Diária & IA liberada para todos os perfis)
       window.PERMISSOES_ABAS = {
-        DIRETOR: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
-        SENIOR_GOE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        GOE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        EXTENDIDO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        ESTENDIDO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"],
-        VICE_DIRETOR: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
-        "VICE-DIRETOR": ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial", "gerador-horario-direcao"],
+        DIRETOR: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial", "gerador-horario-direcao"],
+        SENIOR_GOE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        GOE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        EXTENDIDO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        ESTENDIDO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
+        VICE_DIRETOR: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial", "gerador-horario-direcao"],
+        "VICE-DIRETOR": ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial", "gerador-horario-direcao"],
         CGPG: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
         CGPCG: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"],
         PROFESSOR_PAAC: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "agenda", "admin", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas"],
@@ -3384,7 +3384,7 @@
         PROF_AEE: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
         PROF_RECOMPOSICAO: ["inicio", "mural", "documentos", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-aprovacao", "registros", "agenda", "admin", "horarios"],
         SECRETARIA: ["inicio", "mural", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-docente", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "admin", "horarios", "substituicao-pei"],
-        SUPERVISOR_ENSINO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "auditoria", "conselho-especial"]
+        SUPERVISOR_ENSINO: ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "rotina-pdca", "horarios", "substituicao-pei", "gerador-atas", "conselho-especial"]
       };
 
       // Normaliza qualquer string de cargo/nível para um dos perfis oficiais
@@ -4296,37 +4296,144 @@
         });
       };
 
+      window.atualizarCabecalhoMobileUsuario = function() {
+        const roleRaw = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
+        const role = String(roleRaw || "PROFESSOR").toUpperCase().trim();
+        const realRole = String(window.realUserRole || role).toUpperCase().trim();
+        const roleLabels = {
+          DIRETOR: "Direção",
+          SENIOR_GOE: "Sênior / GOE",
+          VICE_DIRETOR: "Vice-Direção",
+          CGPG: "CGPG",
+          PAAC: "PAAC",
+          PROFESSOR: "Professor",
+          PROF_AEE: "Prof. AEE",
+          PROF_RECOMPOSICAO: "Prof. Recomposição",
+          SECRETARIA: "Secretaria",
+          SUPERVISOR_ENSINO: "Supervisor (Leitura)"
+        };
+        const labelAmigavel = roleLabels[role] || role;
+        const isSimulado = realRole === "DIRETOR" && role !== "DIRETOR";
+
+        let userEmail = "";
+        let userName = "";
+        try {
+          if (typeof window.obterUsuarioAtivoCompleto === "function") {
+            const ativo = window.obterUsuarioAtivoCompleto();
+            if (ativo) {
+              userEmail = ativo.email || "";
+              userName = ativo.nome || "";
+            }
+          }
+          if (!userEmail && typeof localStorage !== "undefined") {
+            const rawSaved = localStorage.getItem("usuarioLogado");
+            if (rawSaved) {
+              const uObj = JSON.parse(rawSaved);
+              userEmail = uObj.email || uObj.nome || "";
+              userName = userName || uObj.nome || "";
+            }
+          }
+        } catch (e) {}
+
+        const mobileRoleBadge = document.getElementById("mobileUserRoleBadge");
+        if (mobileRoleBadge) {
+          const firstName = userName ? userName.trim().split(/\s+/)[0] : "";
+          mobileRoleBadge.textContent = isSimulado
+            ? `${labelAmigavel} (Simulado)`
+            : (firstName ? `${firstName} · ${labelAmigavel}` : `${labelAmigavel} · PEI`);
+        }
+
+        const mobileSheetEmail = document.getElementById("mobileSheetEmail");
+        if (mobileSheetEmail) {
+          mobileSheetEmail.textContent = userName || userEmail || "Usuário Conectado";
+        }
+        const mobileSheetRole = document.getElementById("mobileSheetRole");
+        if (mobileSheetRole) {
+          mobileSheetRole.textContent = isSimulado ? `${labelAmigavel} (Simulação)` : labelAmigavel;
+        }
+      };
+
       // Função de Atualização Global de Permissões e Visibilidade de Abas (RBAC Estrito no DOM)
       window.atualizarVisibilidadeAbasEPermissoes = function() {
         const roleRaw = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
         const role = String(roleRaw || "").toUpperCase().trim();
-        const abasPermitidas = (window.PERMISSOES_ABAS && (window.PERMISSOES_ABAS[role] || window.PERMISSOES_ABAS[window.normalizarUserRole(role)])) || ["inicio", "mural", "documentos", "alunos", "registros"];
+        const roleNorm = window.normalizarUserRole ? window.normalizarUserRole(role) : role;
+        const isSupervisor = roleNorm === "SUPERVISOR_ENSINO" || role === "SUPERVISOR_ENSINO";
+        const abasPermitidas = (window.PERMISSOES_ABAS && (window.PERMISSOES_ABAS[role] || window.PERMISSOES_ABAS[roleNorm])) || ["inicio", "mural", "documentos", "alunos", "registros"];
 
-        const todasAbas = ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "rotina-pdca", "agenda", "registros", "horarios", "substituicao-pei", "gerador-atas", "secretaria", "admin", "auditoria", "conselho-especial", "gerador-horario-direcao"];
+        const todasAbas = ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "rotina-pdca", "agenda", "registros", "horarios", "substituicao-pei", "gerador-atas", "secretaria", "admin", "conselho-especial", "gerador-horario-direcao"];
 
         todasAbas.forEach(tab => {
           const ehPermitida = abasPermitidas.includes(tab);
           const navEl = document.getElementById(`nav-${tab}`);
           if (navEl) {
-            if (ehPermitida) {
-              navEl.classList.remove("hidden");
-            } else {
-              navEl.classList.add("hidden");
-            }
+            navEl.classList.toggle("hidden", !ehPermitida);
           }
           const mobEl = document.getElementById(`mob-grid-${tab}`);
           if (mobEl) {
-            if (ehPermitida) {
-              mobEl.classList.remove("hidden");
-            } else {
-              mobEl.classList.add("hidden");
-            }
+            mobEl.dataset.rbacHidden = ehPermitida ? "false" : "true";
+            mobEl.classList.toggle("hidden", !ehPermitida);
           }
         });
 
         const mobBuscaAtivaEl = document.getElementById("mob-grid-busca-ativa");
         if (mobBuscaAtivaEl) {
-          mobBuscaAtivaEl.classList.toggle("hidden", !abasPermitidas.includes("alunos"));
+          const showBa = abasPermitidas.includes("alunos");
+          mobBuscaAtivaEl.dataset.rbacHidden = showBa ? "false" : "true";
+          mobBuscaAtivaEl.classList.toggle("hidden", !showBa);
+        }
+
+        // Ações rápidas mobile no header e bottom sheet conforme RBAC e perfil somente leitura
+        const podeNovoRegMobile = abasPermitidas.includes("registros") && !isSupervisor;
+        const btnMobileQuickReg = document.getElementById("btn-mobile-quick-registro");
+        if (btnMobileQuickReg) {
+          btnMobileQuickReg.classList.toggle("hidden", !podeNovoRegMobile);
+        }
+        const mobQuickNovoReg = document.getElementById("mob-quick-novo-registro");
+        if (mobQuickNovoReg) {
+          mobQuickNovoReg.classList.toggle("hidden", !podeNovoRegMobile);
+        }
+        const mobQuickBuscaAtiva = document.getElementById("mob-quick-busca-ativa");
+        if (mobQuickBuscaAtiva) {
+          mobQuickBuscaAtiva.classList.toggle("hidden", !abasPermitidas.includes("alunos"));
+        }
+        const mobQuickContainer = document.getElementById("mobile-sheet-quick-actions");
+        if (mobQuickContainer) {
+          mobQuickContainer.classList.toggle("hidden", !podeNovoRegMobile && !abasPermitidas.includes("alunos"));
+        }
+
+        // Bottom Nav RBAC e Slot 4 dinâmico (Horários ou Secretaria/Registros)
+        const mobileTabMural = document.getElementById("mobile-tab-mural");
+        if (mobileTabMural) mobileTabMural.classList.toggle("hidden", !abasPermitidas.includes("mural"));
+        const mobileTabAlunos = document.getElementById("mobile-tab-alunos");
+        if (mobileTabAlunos) mobileTabAlunos.classList.toggle("hidden", !abasPermitidas.includes("alunos"));
+
+        const mobileSlot4 = document.getElementById("mobile-tab-horarios");
+        const mobileSlot4Icon = document.getElementById("mobile-tab-slot4-icon");
+        const mobileSlot4Label = document.getElementById("mobile-tab-slot4-label");
+        if (mobileSlot4 && mobileSlot4Icon && mobileSlot4Label) {
+          if (abasPermitidas.includes("horarios")) {
+            mobileSlot4.dataset.targetTab = "horarios";
+            mobileSlot4Icon.className = "fa-solid fa-clock text-[17px]";
+            mobileSlot4Label.textContent = "Horários";
+            mobileSlot4.classList.remove("hidden");
+          } else if (abasPermitidas.includes("secretaria")) {
+            mobileSlot4.dataset.targetTab = "secretaria";
+            mobileSlot4Icon.className = "fa-solid fa-building-columns text-[17px]";
+            mobileSlot4Label.textContent = "Secretaria";
+            mobileSlot4.classList.remove("hidden");
+          } else if (abasPermitidas.includes("registros")) {
+            mobileSlot4.dataset.targetTab = "registros";
+            mobileSlot4Icon.className = "fa-solid fa-clipboard-list text-[17px]";
+            mobileSlot4Label.textContent = "Registros";
+            mobileSlot4.classList.remove("hidden");
+          } else {
+            mobileSlot4.classList.add("hidden");
+          }
+        }
+
+        if (typeof window.atualizarCabecalhoMobileUsuario === "function") {
+          window.atualizarCabecalhoMobileUsuario();
         }
 
         // Módulo AEE agora é exclusivo para Prof AEE, CGPG, Vice e Direção (PEI foi migrado para Documentos)
@@ -6095,14 +6202,14 @@
           `;
 
           mobileHtml += `
-            <div class="p-3.5 space-y-2.5 ${countReinc > 1 ? 'bg-amber-50/70' : 'bg-white'}">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="flex items-center flex-wrap gap-1">
+            <article class="p-3.5 space-y-2.5 ${countReinc > 1 ? 'bg-amber-50/70' : 'bg-white'}">
+              <div class="flex items-start justify-between gap-2.5">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center flex-wrap gap-1.5">
                     <button
                       type="button"
                       onclick="window.navegarEAbrirFichaAluno('${oc.ra || ra}')"
-                      class="text-left font-bold text-xs text-blue-700 hover:underline leading-snug cursor-pointer"
+                      class="text-left font-bold text-sm text-slate-900 hover:text-blue-700 leading-snug cursor-pointer"
                     >
                       ${nome}
                     </button>
@@ -6112,24 +6219,24 @@
                     ${turma} · RA ${ra} · ${dataFmt}
                   </div>
                 </div>
-                <span class="px-2 py-0.5 ${tipoTag} border rounded text-[10px] font-bold uppercase tracking-wider shrink-0">
+                <span class="px-2 py-0.5 ${tipoTag} border rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0">
                   ${tipo}
                 </span>
               </div>
               ${dispensaPeriodoHtml}
               <p class="text-xs text-slate-700 leading-relaxed break-words">${desc}</p>
-              <div class="flex flex-wrap items-center gap-2 pt-1">
+              <div class="flex flex-wrap items-center gap-2 pt-0.5">
                 ${htmlCiencia}
                 ${isDisciplinarRow ? htmlConviva : ''}
               </div>
               <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
                 <span class="text-[11px] text-slate-500 truncate">Por: ${usuario}</span>
-                <div class="inline-flex items-center gap-1 shrink-0">
+                <div class="inline-flex items-center gap-1.5 shrink-0">
                   ${btnEditarHtml}
                   ${btnExcluirHtml}
                 </div>
               </div>
-            </div>
+            </article>
           `;
         });
 
@@ -16742,9 +16849,35 @@ Yasmin Seline`;
             `;
           }
 
+          const rawTelefone = String(aluno.telefone || aluno.celular || aluno.telefones_adicionais || aluno.contato || "").trim();
+          const digitsTelefone = rawTelefone.replace(/\D/g, "");
+          const hasValidWa = digitsTelefone.length >= 10;
+          const waNumber = digitsTelefone.startsWith("55") ? digitsTelefone : `55${digitsTelefone}`;
+          const iniciaisAluno = nome
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map(p => p[0])
+            .join("") || "AL";
+          const avatarBgClass = !isAtivo
+            ? "bg-slate-200 text-slate-600"
+            : resumoPres.isBuscaAtivaAlert
+            ? "bg-rose-100 text-rose-700"
+            : resumoPres.isAtrasosRecorrentes
+            ? "bg-amber-100 text-amber-800"
+            : "bg-blue-50 text-blue-700";
+
           mobileHtml += `
-            <div class="p-3.5 space-y-2.5 ${!isAtivo ? 'bg-slate-50/90 opacity-80' : (resumoPres.isBuscaAtivaAlert ? 'bg-rose-50/30' : 'bg-white')}">
-              <div class="flex items-start justify-between gap-2.5">
+            <article class="p-3.5 space-y-2.5 ${!isAtivo ? 'bg-slate-50/90 opacity-85' : (resumoPres.isBuscaAtivaAlert ? 'bg-rose-50/25' : 'bg-white')}">
+              <div class="flex items-start gap-3">
+                <button
+                  type="button"
+                  onclick="window.abrirFichaAluno('${raEsc}', 'dossie')"
+                  class="w-10 h-10 rounded-full ${avatarBgClass} font-bold text-xs flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition"
+                  aria-label="Abrir dossiê de ${nome}"
+                >
+                  ${iniciaisAluno}
+                </button>
                 <div class="min-w-0 flex-1">
                   <button
                     type="button"
@@ -16757,9 +16890,8 @@ Yasmin Seline`;
                     <span class="font-semibold text-slate-700 uppercase">${turma}</span>
                     <span>·</span>
                     <span class="font-mono">RA ${ra}</span>
-                    ${metaInline ? `<span>·</span><span>${metaInline}</span>` : ''}
+                    ${tutor2026 ? `<span>·</span><span class="truncate max-w-[140px]">Tutor: ${tutor2026}</span>` : ''}
                   </div>
-                  ${tutor2026 ? `<div class="text-[11px] text-slate-500 mt-0.5 truncate">Tutor: <span class="font-medium text-slate-700">${tutor2026}</span></div>` : ''}
                 </div>
                 <div class="text-right shrink-0">
                   <span class="text-sm font-mono tabular-nums ${freqColor} block leading-tight">${resumoPres.freqStr}</span>
@@ -16767,10 +16899,11 @@ Yasmin Seline`;
                 </div>
               </div>
 
-              <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                <div class="min-w-0">
-                  <span class="text-xs ${resumoPres.statusClass} block leading-tight">${resumoPres.statusLabel}</span>
-                  ${resumoPres.subDetail ? `<span class="text-[11px] text-slate-500 font-mono tabular-nums block mt-0.5">${resumoPres.subDetail}</span>` : ''}
+              <div class="flex flex-wrap items-center justify-between gap-2 text-xs pl-[52px]">
+                <div class="min-w-0 flex items-center flex-wrap gap-x-2 gap-y-0.5">
+                  <span class="${resumoPres.statusClass} leading-tight">${resumoPres.statusLabel}</span>
+                  ${resumoPres.subDetail ? `<span class="text-[11px] text-slate-500 font-mono tabular-nums">${resumoPres.subDetail}</span>` : ''}
+                  ${metaInline && !isAtivo ? `<span class="text-[11px] text-slate-400">${metaInline}</span>` : ''}
                 </div>
                 <div class="shrink-0">${evolucaoObj.html}</div>
               </div>
@@ -16779,22 +16912,33 @@ Yasmin Seline`;
                 <button
                   type="button"
                   onclick="window.abrirFichaAluno('${raEsc}', 'dossie')"
-                  class="flex-1 py-2 px-3 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5"
+                  class="flex-1 min-h-[44px] py-2 px-3 bg-white hover:bg-slate-100 active:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  <i class="fa-solid fa-address-card text-[11px] text-slate-500"></i>
+                  <i class="fa-solid fa-address-card text-xs text-slate-500"></i>
                   <span>Dossiê</span>
                 </button>
                 ${podeVerBaDossie ? `
                 <button
                   type="button"
                   onclick="window.abrirFichaAluno('${raEsc}', 'busca-ativa')"
-                  class="flex-1 py-2 px-3 ${resumoPres.isBuscaAtivaAlert ? 'bg-rose-600 hover:bg-rose-700 text-white' : (resumoPres.isAtrasosRecorrentes ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-slate-900 hover:bg-slate-800 text-white')} rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5"
+                  class="flex-1 min-h-[44px] py-2 px-3 ${resumoPres.isBuscaAtivaAlert ? 'bg-rose-600 hover:bg-rose-700 text-white' : (resumoPres.isAtrasosRecorrentes ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-slate-900 hover:bg-slate-800 text-white')} rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  <i class="fa-solid fa-user-check text-[11px]"></i>
+                  <i class="fa-solid fa-user-check text-xs"></i>
                   <span>Busca Ativa</span>
                 </button>` : ''}
+                ${hasValidWa ? `
+                <a
+                  href="https://wa.me/${waNumber}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="w-11 min-h-[44px] bg-emerald-50 hover:bg-emerald-100 active:bg-emerald-200 text-emerald-700 border border-emerald-200 rounded-xl flex items-center justify-center shrink-0 transition"
+                  title="Conversar via WhatsApp com responsável"
+                  aria-label="WhatsApp de ${nome}"
+                >
+                  <i class="fa-brands fa-whatsapp text-base"></i>
+                </a>` : ''}
               </div>
-            </div>
+            </article>
           `;
         });
 
@@ -26387,6 +26531,9 @@ Yasmin Seline`;
         if (typeof window.atualizarVisibilidadeAbasEPermissoes === "function") {
           window.atualizarVisibilidadeAbasEPermissoes();
         }
+        if (typeof window.atualizarCabecalhoMobileUsuario === "function") {
+          window.atualizarCabecalhoMobileUsuario();
+        }
 
         const tabDestino = window.currentActiveTab || "inicio";
         if (typeof window.switchTab === "function") {
@@ -26597,7 +26744,6 @@ Yasmin Seline`;
         "substituicao-pei",
         "gerador-atas",
         "professores",
-        "auditoria",
         "dash-evasao",
         "dash-academico",
         "dash-pontualidade",
@@ -26658,7 +26804,7 @@ Yasmin Seline`;
         contents.forEach(el => el.classList.add("hidden"));
 
         // Atualizar estilos dos botões e manter a ocultação visual estrita (RBAC)
-        const todasAbas = ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "auditoria", "conselho-especial", "gerador-horario-direcao"];
+        const todasAbas = ["inicio", "mural", "documentos", "aee", "alunos", "dash-evasao", "dash-academico", "dash-pontualidade", "dash-convivencia", "dash-pei", "dash-docente", "dash-governanca", "dash-aprovacao", "presenca-diaria", "professores", "registros", "secretaria", "agenda", "horarios", "substituicao-pei", "gerador-atas", "admin", "rotina-pdca", "conselho-especial", "gerador-horario-direcao"];
         const isDashboardUnificadoAtivo = UNIFIED_DASHBOARD_TABS.includes(tabName);
         todasAbas.forEach(tab => {
           const ehPermitida = abasPermitidas.includes(tab);
@@ -26678,17 +26824,16 @@ Yasmin Seline`;
           }
           const mobEl = document.getElementById(`mob-grid-${tab}`);
           if (mobEl) {
-            if (ehPermitida) {
-              mobEl.classList.remove("hidden");
-            } else {
-              mobEl.classList.add("hidden");
-            }
+            mobEl.dataset.rbacHidden = ehPermitida ? "false" : "true";
+            mobEl.classList.toggle("hidden", !ehPermitida);
           }
         });
 
         const mobBuscaAtivaBtn = document.getElementById("mob-grid-busca-ativa");
         if (mobBuscaAtivaBtn) {
-          mobBuscaAtivaBtn.classList.toggle("hidden", !abasPermitidas.includes("alunos"));
+          const showBa = abasPermitidas.includes("alunos");
+          mobBuscaAtivaBtn.dataset.rbacHidden = showBa ? "false" : "true";
+          mobBuscaAtivaBtn.classList.toggle("hidden", !showBa);
         }
 
         if (typeof window.syncSidebarFloatingMenus === "function") {
@@ -26714,9 +26859,20 @@ Yasmin Seline`;
         // Disparar evento para que o React atualize seu estado
         window.dispatchEvent(new CustomEvent('taborrolechange', { detail: { tab: tabName } }));
 
-        // Atualizar título do cabeçalho (Desktop e Mobile)
+        // Atualizar título do cabeçalho (Desktop e Mobile) + botão Voltar nativo
         const pageTitle = document.getElementById("pageTitle");
         const mobilePageTitle = document.getElementById("mobilePageTitle");
+        const btnMobileBackHome = document.getElementById("btn-mobile-back-home");
+        const mobileBrandLogo = document.getElementById("mobile-brand-logo");
+        if (btnMobileBackHome && mobileBrandLogo) {
+          const isHomeTab = tabName === "inicio";
+          btnMobileBackHome.classList.toggle("hidden", isHomeTab);
+          mobileBrandLogo.classList.toggle("hidden", !isHomeTab);
+        }
+        if (typeof window.atualizarCabecalhoMobileUsuario === "function") {
+          window.atualizarCabecalhoMobileUsuario();
+        }
+
         const titles = {
           inicio: "Página Inicial & Painel do Usuário",
           "presenca-diaria": `Presença Diária & Inteligência Comportamental ${window.obterAnoLetivoVigente ? window.obterAnoLetivoVigente() : 2026}`,
@@ -26747,9 +26903,9 @@ Yasmin Seline`;
         const mobileShortTitles = {
           inicio: "Página Inicial",
           mural: "Mural de Recados",
-          documentos: "Documentos",
+          documentos: "Documentos PEI",
           aee: "Atendimento AEE",
-          alunos: abrirComFiltroBuscaAtiva ? "Busca Ativa" : "Alunos & Busca Ativa",
+          alunos: abrirComFiltroBuscaAtiva ? "Busca Ativa" : "Alunos & Dossiê",
           registros: "Registros & Ocorrências",
           horarios: "Horários PEI",
           "presenca-diaria": "Presença Diária",
@@ -26761,7 +26917,15 @@ Yasmin Seline`;
           "substituicao-pei": "Substituição PEI",
           "gerador-atas": "Gerador de Atas",
           "conselho-especial": "Conselho Especial",
-          "gerador-horario-direcao": "Gerador de Horários"
+          "gerador-horario-direcao": "Gerador de Horários",
+          "dash-evasao": "Central BI · Evasão",
+          "dash-academico": "Central BI · Acadêmico",
+          "dash-pontualidade": "Central BI · Pontualidade",
+          "dash-convivencia": "Central BI · Conviva SP",
+          "dash-pei": "Central BI · PEI",
+          "dash-docente": "Central BI · Docente",
+          "dash-governanca": "Central BI · Governança",
+          "dash-aprovacao": "Central BI · Aprovação SP"
         };
         if (pageTitle && titles[tabName]) {
           pageTitle.textContent = titles[tabName];
@@ -26771,18 +26935,25 @@ Yasmin Seline`;
         }
 
         // Atualizar destaque ativo na barra inferior mobile (#mobileBottomNav)
-        const mobilePrimaryTabs = ["inicio", "mural", "alunos", "horarios"];
-        const activeMobileBottomKey = mobilePrimaryTabs.includes(tabName) ? tabName : "mais";
+        const mobileSlot4El = document.getElementById("mobile-tab-horarios");
+        const mobileSlot4Target = (mobileSlot4El && mobileSlot4El.dataset && mobileSlot4El.dataset.targetTab) || "horarios";
+        const slot4Active = !mobileSlot4El?.classList.contains("hidden") && tabName === mobileSlot4Target;
+        let activeMobileBottomKey = "mais";
+        if (tabName === "inicio") activeMobileBottomKey = "inicio";
+        else if (tabName === "mural") activeMobileBottomKey = "mural";
+        else if (tabName === "alunos") activeMobileBottomKey = "alunos";
+        else if (slot4Active) activeMobileBottomKey = "horarios";
+
         ["inicio", "mural", "alunos", "horarios", "mais"].forEach(key => {
           const btn = document.getElementById(`mobile-tab-${key}`);
           if (!btn) return;
           const isActive = key === activeMobileBottomKey;
-          btn.classList.toggle("text-cyan-600", isActive);
-          btn.classList.toggle("text-slate-400", !isActive);
+          btn.classList.toggle("text-blue-700", isActive);
+          btn.classList.toggle("font-bold", isActive);
+          btn.classList.toggle("text-slate-500", !isActive);
           const iconWrap = btn.querySelector(".mobile-nav-icon-wrapper");
           if (iconWrap) {
-            iconWrap.classList.toggle("bg-cyan-50", isActive);
-            iconWrap.classList.toggle("text-cyan-700", isActive);
+            iconWrap.classList.toggle("text-blue-700", isActive);
           }
           const dot = btn.querySelector(".mobile-active-dot");
           if (dot) {
@@ -26915,16 +27086,87 @@ Yasmin Seline`;
         }
       };
 
+      // Filtro ao vivo de módulos no Bottom Sheet Mobile (respeitando RBAC)
+      window.filtrarModulosMobileSheet = function(rawQuery) {
+        const q = String(rawQuery || "")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .trim();
+        const tiles = document.querySelectorAll("#mobile-apps-grid .mobile-app-tile");
+        let visiveis = 0;
+        tiles.forEach(tile => {
+          if (tile.dataset.rbacHidden === "true") {
+            tile.classList.add("hidden");
+            return;
+          }
+          if (!q) {
+            tile.classList.remove("hidden");
+            visiveis += 1;
+            return;
+          }
+          const searchHaystack = `${tile.dataset.search || ""} ${tile.textContent || ""}`
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toLowerCase();
+          const match = searchHaystack.includes(q);
+          tile.classList.toggle("hidden", !match);
+          if (match) visiveis += 1;
+        });
+        const noResEl = document.getElementById("mobile-sheet-no-results");
+        if (noResEl) {
+          noResEl.classList.toggle("hidden", visiveis > 0);
+        }
+      };
+
       // Função Global para Alternar o Menu Inferior (Action Sheet) no Mobile
       window.toggleMobileMenuSheet = function(forceState) {
         const sheet = document.getElementById("mobileMenuSheet");
         const backdrop = document.getElementById("mobileMenuSheetBackdrop");
         if (!sheet) return;
 
+        // Configura gesto de swipe-down uma única vez na alça/cabeçalho
+        const dragZone = document.getElementById("mobileMenuSheetDragZone");
+        if (dragZone && !dragZone.dataset.swipeBound) {
+          dragZone.dataset.swipeBound = "true";
+          let startY = 0;
+          let deltaY = 0;
+          dragZone.addEventListener("touchstart", function(e) {
+            if (e.touches && e.touches.length === 1) {
+              startY = e.touches[0].clientY;
+              deltaY = 0;
+              sheet.style.transition = "none";
+            }
+          }, { passive: true });
+          dragZone.addEventListener("touchmove", function(e) {
+            if (!startY || !e.touches || e.touches.length !== 1) return;
+            deltaY = Math.max(0, e.touches[0].clientY - startY);
+            sheet.style.transform = `translateY(${deltaY}px)`;
+          }, { passive: true });
+          dragZone.addEventListener("touchend", function() {
+            sheet.style.transition = "";
+            sheet.style.transform = "";
+            if (deltaY > 70) {
+              window.toggleMobileMenuSheet(false);
+            }
+            startY = 0;
+            deltaY = 0;
+          });
+        }
+
         const isClosed = sheet.classList.contains("translate-y-full") || sheet.classList.contains("hidden");
         const newState = forceState !== undefined ? Boolean(forceState) : isClosed;
 
+        const searchInput = document.getElementById("mobile-sheet-search");
+        if (searchInput) {
+          searchInput.value = "";
+          window.filtrarModulosMobileSheet("");
+        }
+
         if (newState) {
+          if (typeof window.atualizarCabecalhoMobileUsuario === "function") {
+            window.atualizarCabecalhoMobileUsuario();
+          }
           if (backdrop) backdrop.classList.remove("hidden");
           sheet.classList.remove("hidden");
           requestAnimationFrame(function() {

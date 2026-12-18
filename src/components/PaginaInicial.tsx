@@ -1705,11 +1705,8 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
     if (isSecretaria) {
       actions.push({ label: 'Secretaria', icon: 'fa-building-columns', tab: 'secretaria' });
     }
-    if (isDirecao) {
-      actions.push({ label: 'Auditoria', icon: 'fa-shield-halved', tab: 'auditoria' });
-    }
     return actions;
-  }, [isSecretaria, isProfessor, canAccessRotinaPDCA, isAuthorizedAEE, isPdcaLeadership, isDirecao]);
+  }, [isSecretaria, isProfessor, canAccessRotinaPDCA, isAuthorizedAEE, isPdcaLeadership]);
 
   const dataExtensoHoje = useMemo(
     () =>
@@ -1743,9 +1740,9 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   return (
     <div className="min-h-screen bg-[#F8FAFC] p-3 sm:p-5 space-y-4 max-w-7xl mx-auto text-slate-800 antialiased">
       {/* 1. CABEÇALHO COMPACTO & SIMULAÇÃO GLOBAL SINCRONIZADA */}
-      <header className="bg-white rounded-2xl p-4 sm:px-5 sm:py-4 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200 p-1.5 flex items-center justify-center shrink-0">
+      <header className="bg-white rounded-2xl p-3.5 sm:px-5 sm:py-4 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-slate-50 border border-slate-200 p-1.5 flex items-center justify-center shrink-0">
             <img
               src={customLogoUrl}
               alt="Brasão EE Clóvis de Lucca"
@@ -1766,7 +1763,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
               <button
                 type="button"
                 onClick={() => carregarDadosCompletos(true, modoVisualizacao)}
-                className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-indigo-700 cursor-pointer"
+                className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-indigo-700 cursor-pointer py-1"
                 title="Sincronizar dados agora"
               >
                 <i className={`fa-solid fa-arrows-rotate text-[10px] ${revalidando || carregandoAnalitico ? 'animate-spin text-indigo-600' : 'text-slate-400'}`}></i>
@@ -1789,12 +1786,12 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
         {/* Controles à direita: Simulação Global (se Diretor real) + Modo Foco/Analítico */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {ehDiretorRealState && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-0">
               <select
                 aria-label="Simular funcionário em todo o sistema"
                 value={simSelectValue}
                 onChange={(e) => handleTrocarSimulacaoHeader(e.target.value)}
-                className="max-w-[230px] px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 outline-none focus:border-slate-400 cursor-pointer"
+                className="w-full sm:max-w-[230px] min-h-[42px] px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 outline-none focus:border-slate-400 cursor-pointer"
               >
                 <option value="">Visão: Meu Perfil (Direção)</option>
                 <optgroup label="Funcionários da Escola">
@@ -1816,7 +1813,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                 <button
                   type="button"
                   onClick={() => definirUsuarioSimulado(null)}
-                  className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  className="min-h-[42px] px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   Sair Simulação
                 </button>
@@ -1827,14 +1824,14 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
           <div
             role="tablist"
             aria-label="Modo de carregamento"
-            className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200"
+            className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200"
           >
             <button
               type="button"
               role="tab"
               aria-selected={modoVisualizacao === 'foco'}
               onClick={() => toggleModoVisualizacao('foco')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 modoVisualizacao === 'foco' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1845,7 +1842,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
               role="tab"
               aria-selected={modoVisualizacao === 'completo'}
               onClick={() => toggleModoVisualizacao('completo')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 modoVisualizacao === 'completo' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1872,13 +1869,13 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
       </section>
 
       {/* 3. BARRA COMPACTA DE ACESSO RÁPIDO AOS MÓDULOS */}
-      <nav aria-label="Atalhos rápidos" className="flex items-center gap-2 overflow-x-auto pb-1">
+      <nav aria-label="Atalhos rápidos" className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
         {quickActions.map((act) => (
           <button
             key={act.tab + act.label}
             type="button"
             onClick={() => navegarPara(act.tab, act.subtab)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 active:scale-95 border border-slate-200 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer transition"
           >
             <i className={`fa-solid ${act.icon} text-slate-400 text-[11px]`}></i>
             <span>{act.label}</span>
@@ -1891,12 +1888,12 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
         {/* COLUNA ESQUERDA: WORKSPACE CENTRAL COM ABAS */}
         <section className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 overflow-hidden">
           {/* Navegação por abas do Workspace */}
-          <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/60 flex items-center justify-between gap-2 overflow-x-auto">
+          <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-200 bg-slate-50/60 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
             <div className="inline-flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => handleOpenWorkspaceTab('pendencias')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                   activeWorkspaceTab === 'pendencias'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:bg-slate-200/70'
@@ -1909,7 +1906,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                 <button
                   type="button"
                   onClick={() => handleOpenWorkspaceTab('secretaria')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                     activeWorkspaceTab === 'secretaria'
                       ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:bg-slate-200/70'
@@ -1923,7 +1920,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                 <button
                   type="button"
                   onClick={() => handleOpenWorkspaceTab('pdca')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                     activeWorkspaceTab === 'pdca'
                       ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:bg-slate-200/70'
@@ -1936,7 +1933,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
               <button
                 type="button"
                 onClick={() => handleOpenWorkspaceTab('alunos')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                   activeWorkspaceTab === 'alunos'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:bg-slate-200/70'
@@ -1948,7 +1945,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
               <button
                 type="button"
                 onClick={() => handleOpenWorkspaceTab('mural')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                   activeWorkspaceTab === 'mural'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:bg-slate-200/70'
@@ -1998,37 +1995,37 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                 ) : (
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                     {pendenciasFiltradas.map((item) => (
-                      <div key={item.uid} className="p-3 sm:px-4 hover:bg-slate-50/70 transition-colors space-y-2">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
+                      <div key={item.uid} className="p-3.5 sm:px-4 hover:bg-slate-50/70 transition-colors space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span
                                 className={`w-2 h-2 rounded-full shrink-0 ${
                                   item.urgente ? 'bg-rose-500' : 'bg-indigo-500'
                                 }`}
                               />
-                              <span className="text-xs font-bold text-slate-900 truncate">{item.titulo}</span>
+                              <span className="text-xs font-bold text-slate-900 leading-snug">{item.titulo}</span>
                               {item.meta && (
                                 <span className="text-[11px] text-slate-500 shrink-0">· {item.meta}</span>
                               )}
                             </div>
-                            <p className="text-xs text-slate-600 mt-0.5 pl-4">{item.subtitulo}</p>
+                            <p className="text-xs text-slate-600 mt-0.5 pl-4 leading-relaxed">{item.subtitulo}</p>
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0 pl-4 sm:pl-0">
                             {item.kind === 'recado' && (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => setModalRecado(item.raw)}
-                                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                                 >
                                   Ler
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleConfirmarCiencia(item.raw.id)}
-                                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                                 >
                                   Dar Ciência
                                 </button>
@@ -2040,14 +2037,14 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                                 <button
                                   type="button"
                                   onClick={() => setModalOcorrencia(item.raw)}
-                                  className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                                 >
                                   Detalhes
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleAtenderNotificacaoPedagogica(item.raw.id)}
-                                  className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                                 >
                                   Atender
                                 </button>
@@ -2058,7 +2055,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                               <button
                                 type="button"
                                 onClick={() => handleToggleTarefa(item.raw.id, Boolean(item.raw._statusInfo?.concluida))}
-                                className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                               >
                                 Concluir
                               </button>
@@ -2068,7 +2065,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                               <button
                                 type="button"
                                 onClick={() => navegarPara('substituicao-pei')}
-                                className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                               >
                                 Atribuir
                               </button>
@@ -2078,7 +2075,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                               <button
                                 type="button"
                                 onClick={() => setModalAluno(item.raw)}
-                                className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                               >
                                 Ver Dossiê
                               </button>
@@ -2303,7 +2300,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                             key={al.id || al.ra}
                             type="button"
                             onClick={() => setModalAluno(al)}
-                            className="w-full px-3.5 py-2.5 flex items-center justify-between text-left text-xs hover:bg-slate-50 cursor-pointer"
+                            className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between text-left text-xs hover:bg-slate-50 cursor-pointer"
                           >
                             <div className="min-w-0 pr-3">
                               <p className="font-semibold text-slate-900 truncate">{al.nome}</p>
@@ -2586,7 +2583,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                       key={`${au.id || au.periodoId}-${idx}`}
                       type="button"
                       onClick={() => setModalAula(au)}
-                      className="w-full px-4 py-2.5 flex items-center justify-between text-left text-xs hover:bg-slate-50 cursor-pointer"
+                      className="w-full min-h-[48px] px-4 py-2.5 flex items-center justify-between text-left text-xs hover:bg-slate-50 cursor-pointer"
                     >
                       <div className="min-w-0 pr-2">
                         <p className="font-semibold text-slate-900 truncate tabular-nums">
@@ -2686,7 +2683,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                     key={ev.id || idx}
                     type="button"
                     onClick={() => setModalEvento(ev)}
-                    className="w-full px-4 py-2.5 flex items-start justify-between gap-2 text-left text-xs hover:bg-slate-50 cursor-pointer"
+                    className="w-full min-h-[48px] px-4 py-2.5 flex items-start justify-between gap-2 text-left text-xs hover:bg-slate-50 cursor-pointer"
                   >
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-900 truncate">{ev.titulo}</p>

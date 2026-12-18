@@ -141,9 +141,9 @@ export default function BarraSimulacaoGlobal() {
 
   if (!simulado) {
     return createPortal(
-      <div className="fixed bottom-4 right-4 z-[90] print:hidden">
+      <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-4 right-3 md:right-4 z-[35] md:z-[90] print:hidden">
         {expandido ? (
-          <div className="bg-slate-950 text-white rounded-xl border border-slate-700 shadow-2xl p-3 w-[320px] space-y-2.5">
+          <div className="bg-slate-950 text-white rounded-xl border border-slate-700 shadow-2xl p-3 w-[min(320px,calc(100vw-1.5rem))] space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-cyan-300">
                 <Users className="w-3.5 h-3.5" />
@@ -152,7 +152,7 @@ export default function BarraSimulacaoGlobal() {
               <button
                 type="button"
                 onClick={() => setExpandido(false)}
-                className="text-slate-400 hover:text-white text-xs px-1.5 py-0.5 cursor-pointer"
+                className="text-slate-400 hover:text-white text-xs min-h-[36px] px-2 py-1 cursor-pointer"
               >
                 Fechar
               </button>
@@ -160,7 +160,7 @@ export default function BarraSimulacaoGlobal() {
             <select
               value=""
               onChange={(e) => handleTrocarSimulacao(e.target.value)}
-              className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white font-medium outline-none focus:border-cyan-400 cursor-pointer"
+              className="w-full min-h-[42px] px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white font-medium outline-none focus:border-cyan-400 cursor-pointer"
             >
               <option value="">Escolher funcionário ou perfil...</option>
               <optgroup label="Funcionários Cadastrados">
@@ -184,9 +184,9 @@ export default function BarraSimulacaoGlobal() {
             type="button"
             onClick={() => setExpandido(true)}
             title="Simular visão de qualquer funcionário em todo o sistema"
-            className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900/95 hover:bg-slate-800 text-slate-200 border border-slate-700 shadow-lg text-xs font-semibold transition cursor-pointer"
+            className="flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl bg-slate-900/95 hover:bg-slate-800 text-slate-200 border border-slate-700 shadow-lg text-xs font-semibold transition cursor-pointer"
           >
-            <Eye className="w-3.5 h-3.5 text-cyan-400" />
+            <Eye className="w-4 h-4 md:w-3.5 md:h-3.5 text-cyan-400" />
             <span className="hidden sm:inline">Simular Funcionário</span>
           </button>
         )}
@@ -196,7 +196,7 @@ export default function BarraSimulacaoGlobal() {
   }
 
   return createPortal(
-    <div className="fixed bottom-3 right-3 left-3 sm:left-auto z-[95] print:hidden">
+    <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-3 right-3 left-3 sm:left-auto z-[35] md:z-[95] print:hidden">
       <div className="bg-slate-950 text-white rounded-xl border border-amber-400/60 shadow-2xl px-3.5 py-2.5 flex flex-wrap items-center gap-2.5 sm:gap-3 max-w-full sm:max-w-[680px]">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
@@ -206,7 +206,7 @@ export default function BarraSimulacaoGlobal() {
             <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
               Simulação Global Ativa
             </div>
-            <div className="text-xs font-semibold text-white truncate max-w-[220px] sm:max-w-[240px]">
+            <div className="text-xs font-semibold text-white truncate max-w-[200px] sm:max-w-[240px]">
               {simulado.isGenericRole
                 ? `Perfil ${obterRotuloCargoAmigavel(simulado.roleNorm)}`
                 : `${simulado.nome} · ${obterRotuloCargoAmigavel(simulado.roleNorm)}`}
@@ -218,7 +218,7 @@ export default function BarraSimulacaoGlobal() {
           aria-label="Trocar funcionário simulado"
           value={selectValue}
           onChange={(e) => handleTrocarSimulacao(e.target.value)}
-          className="flex-1 min-w-[170px] sm:max-w-[230px] px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 font-medium outline-none focus:border-amber-400 cursor-pointer"
+          className="flex-1 min-w-[160px] min-h-[40px] sm:max-w-[230px] px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 font-medium outline-none focus:border-amber-400 cursor-pointer"
         >
           <option value="">Voltar para Meu Perfil (Direção)</option>
           <optgroup label="Funcionários Cadastrados">
@@ -240,7 +240,7 @@ export default function BarraSimulacaoGlobal() {
         <button
           type="button"
           onClick={() => definirUsuarioSimulado(null)}
-          className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Voltar Direção</span>

@@ -2316,7 +2316,7 @@ export default function PresencaDiariaIA() {
   }, [textoMensagemWhatsapp]);
 
   return (
-    <div className="w-full min-h-screen bg-[#F8FAFC] text-slate-800 p-3 sm:p-6 lg:p-8 space-y-5">
+    <div className="w-full min-h-screen bg-[#F8FAFC] text-slate-800 p-3 pb-24 sm:p-6 lg:p-8 lg:pb-8 space-y-4 sm:space-y-5">
       {/* ============================================================== */}
       {/* CABEÇALHO DO MÓDULO (GLASSMORPHIC + OPERACIONAL 2027)          */}
       {/* ============================================================== */}
@@ -2327,8 +2327,8 @@ export default function PresencaDiariaIA() {
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold text-[11px]">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span className="inline-flex items-center gap-1.5 text-slate-700 font-semibold text-[11px]">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                 Ano Letivo {ANO_LETIVO_OPERACAO}
               </span>
               <span className="text-slate-300" aria-hidden="true">·</span>
@@ -2380,12 +2380,12 @@ export default function PresencaDiariaIA() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto shrink-0">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar xl:flex-wrap w-full xl:w-auto shrink-0 pb-0.5 xl:pb-0">
           <button
             type="button"
             onClick={handleMarcarTodosPresentes}
             disabled={!podeEditarAgora}
-            className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 disabled:opacity-40 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[42px] px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 disabled:opacity-40 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             title="Confirma restantes como presentes preservando dispensas e atrasos já lançados"
           >
             <i className="fa-solid fa-check-double text-xs text-emerald-600"></i>
@@ -2395,7 +2395,7 @@ export default function PresencaDiariaIA() {
           <button
             type="button"
             onClick={() => handleGerarMensagemWhatsapp()}
-            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
+            className="min-h-[42px] px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
           >
             <i className="fa-brands fa-whatsapp text-sm"></i>
             <span>Mensagem Pais (IA)</span>
@@ -2404,7 +2404,7 @@ export default function PresencaDiariaIA() {
           <button
             type="button"
             onClick={handleExecutarAnaliseIa}
-            className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[42px] px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <i className="fa-solid fa-brain text-xs"></i>
             <span>Análise IA {ANO_LETIVO_OPERACAO}</span>
@@ -2414,7 +2414,7 @@ export default function PresencaDiariaIA() {
             type="button"
             onClick={() => handleSalvarChamada('parcial')}
             disabled={salvando || !podeEditarAgora}
-            className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="min-h-[42px] px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             title="Salva o andamento parcial das turmas já conferidas sem sobrescrever outras turmas"
           >
             <i className="fa-solid fa-bookmark text-xs text-indigo-600"></i>
@@ -2425,7 +2425,7 @@ export default function PresencaDiariaIA() {
             type="button"
             onClick={() => handleSalvarChamada('final')}
             disabled={salvando || !podeEditarAgora}
-            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0 shadow-2xs"
+            className="min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0 shadow-2xs"
             title="Salva agora no banco de dados com mesclagem segura (auto-save roda a cada 3 minutos)"
           >
             <i className={`fa-solid ${salvando || estadoAutoSave === 'salvando' ? 'fa-spinner animate-spin text-indigo-300' : 'fa-floppy-disk text-emerald-400'} text-xs`}></i>
@@ -2435,19 +2435,19 @@ export default function PresencaDiariaIA() {
       </header>
 
       {/* ============================================================== */}
-      {/* SINCRONIZAÇÃO COM AGENDA PEI (SOFT BADGE BORDER-L-4)           */}
+      {/* SINCRONIZAÇÃO COM AGENDA PEI                                    */}
       {/* ============================================================== */}
       <div
-        className={`rounded-2xl p-4 border border-l-4 shadow-[0_2px_15px_-3px_rgba(15,23,42,0.03)] flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 ${
+        className={`rounded-2xl p-4 border shadow-[0_2px_15px_-3px_rgba(15,23,42,0.03)] flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 ${
           dayStatus.hasFeriado
-            ? 'bg-rose-50/90 text-rose-900 border-rose-200/60 border-l-rose-500'
+            ? 'bg-rose-50/90 text-rose-900 border-rose-200/80'
             : dayStatus.isWeekend && !dayStatus.hasReposicao
-            ? 'bg-slate-100/90 text-slate-800 border-slate-200/80 border-l-slate-400'
+            ? 'bg-slate-100/90 text-slate-800 border-slate-200/80'
             : dayStatus.hasReposicao
-            ? 'bg-emerald-50/90 text-emerald-900 border-emerald-200/60 border-l-emerald-500'
+            ? 'bg-emerald-50/90 text-emerald-900 border-emerald-200/80'
             : dayStatus.hasProvao
-            ? 'bg-purple-50/90 text-purple-900 border-purple-200/60 border-l-purple-600'
-            : 'bg-white text-slate-800 border-slate-200/80 border-l-indigo-600'
+            ? 'bg-purple-50/90 text-purple-900 border-purple-200/80'
+            : 'bg-white text-slate-800 border-slate-200/80'
         }`}
       >
         <div className="flex items-start sm:items-center gap-3">
@@ -2626,7 +2626,7 @@ export default function PresencaDiariaIA() {
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-rose-200/70 border-l-4 border-l-rose-500 shadow-[0_2px_15px_-3px_rgba(15,23,42,0.04)] flex flex-col justify-between">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-rose-200/90 shadow-[0_2px_15px_-3px_rgba(15,23,42,0.04)] flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-rose-800">3ª Métrica · Faltas Efetivas</span>
             <div className="w-9 h-9 rounded-xl bg-rose-500/10 text-rose-600 flex items-center justify-center text-sm shrink-0">
@@ -2705,10 +2705,10 @@ export default function PresencaDiariaIA() {
               })}
             </div>
             <span
-              className={`px-2.5 py-0.5 rounded-full border-l-4 ${
+              className={`px-2.5 py-0.5 rounded-lg border ${
                 statusSalvamentoDoc === 'concluida'
-                  ? 'bg-emerald-50/90 text-emerald-900 border-emerald-200/60 border-l-emerald-500'
-                  : 'bg-amber-50/90 text-amber-900 border-amber-200/60 border-l-amber-500'
+                  ? 'bg-emerald-50/90 text-emerald-900 border-emerald-200/80'
+                  : 'bg-amber-50/90 text-amber-900 border-amber-200/80'
               }`}
             >
               {statusSalvamentoDoc === 'concluida'
@@ -2980,26 +2980,26 @@ export default function PresencaDiariaIA() {
                                   RA {aluno.ra} · Tutor: <span className="font-medium text-slate-700">{aluno.tutor}</span>
                                 </div>
                                 {aluno.dispensaAtiva && (
-                                  <div className="mt-1.5 inline-block px-2 py-0.5 rounded-md border-l-4 bg-indigo-50/90 text-indigo-900 border-l-indigo-500 text-[11px] font-medium">
+                                  <div className="mt-1.5 inline-block px-2 py-0.5 rounded-md border border-indigo-200 bg-indigo-50/90 text-indigo-900 text-[11px] font-medium">
                                     Dispensa ({aluno.dispensaAtiva.motivo}): {formatarDiaCurtoBr(aluno.dispensaAtiva.dataInicio)} a {formatarDiaCurtoBr(aluno.dispensaAtiva.dataFim)}
                                   </div>
                                 )}
                                 {aluno.atrasoOcorrencia && (
-                                  <div className="mt-1 inline-block px-2 py-0.5 rounded-md border-l-4 bg-amber-50/90 text-amber-900 border-l-amber-500 text-[11px] font-medium">
+                                  <div className="mt-1 inline-block px-2 py-0.5 rounded-md border border-amber-200 bg-amber-50/90 text-amber-900 text-[11px] font-medium">
                                     Atraso Ocorrências às {aluno.atrasoOcorrencia.horario}
                                   </div>
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-1 shrink-0">
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 <a
                                   href={waHref}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center"
+                                  className="w-10 h-10 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center"
                                   title="Enviar WhatsApp"
                                 >
-                                  <i className="fa-brands fa-whatsapp text-sm"></i>
+                                  <i className="fa-brands fa-whatsapp text-base"></i>
                                 </a>
                                 <button
                                   type="button"
@@ -3010,10 +3010,10 @@ export default function PresencaDiariaIA() {
                                       (window as any).navegarEAbrirFichaAluno(aluno.ra);
                                     }
                                   }}
-                                  className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center cursor-pointer"
+                                  className="w-10 h-10 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center justify-center cursor-pointer"
                                   title="Abrir Dossiê"
                                 >
-                                  <i className="fa-solid fa-address-card text-xs"></i>
+                                  <i className="fa-solid fa-address-card text-sm"></i>
                                 </button>
                               </div>
                             </div>
@@ -3023,7 +3023,7 @@ export default function PresencaDiariaIA() {
                               <button
                                 type="button"
                                 onClick={() => handleAlterarStatus(aluno.ra, 'presente')}
-                                className={`py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
                                   aluno.status === 'presente' && aluno.verificado
                                     ? 'bg-emerald-600 text-white'
                                     : aluno.status === 'presente'
@@ -3040,7 +3040,7 @@ export default function PresencaDiariaIA() {
                                   const horaAtual = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
                                   handleAlterarStatus(aluno.ra, 'atrasado', { horarioAtraso: aluno.horarioAtraso || horaAtual });
                                 }}
-                                className={`py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
                                   aluno.status === 'atrasado' ? 'bg-amber-500 text-slate-950' : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
@@ -3050,7 +3050,7 @@ export default function PresencaDiariaIA() {
                               <button
                                 type="button"
                                 onClick={() => handleAlterarStatus(aluno.ra, 'falta')}
-                                className={`py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
                                   aluno.status === 'falta' ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
@@ -3062,7 +3062,7 @@ export default function PresencaDiariaIA() {
                                 onClick={() =>
                                   handleAlterarStatus(aluno.ra, 'licenca', { motivoLicenca: aluno.motivoLicenca || 'Atestado Médico' })
                                 }
-                                className={`py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
                                   aluno.status === 'licenca' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
@@ -3081,7 +3081,7 @@ export default function PresencaDiariaIA() {
                                   onChange={(e) =>
                                     handleAlterarStatus(aluno.ra, 'atrasado', { horarioAtraso: e.target.value })
                                   }
-                                  className="w-20 px-2 py-1 text-xs font-mono font-semibold text-center border border-amber-300 rounded-lg bg-white tabular-nums"
+                                  className="w-24 min-h-[38px] px-2 py-1 text-xs font-mono font-semibold text-center border border-amber-300 rounded-lg bg-white tabular-nums"
                                 />
                               </div>
                             )}
@@ -3092,7 +3092,7 @@ export default function PresencaDiariaIA() {
                                 onChange={(e) =>
                                   handleAlterarStatus(aluno.ra, 'licenca', { motivoLicenca: e.target.value })
                                 }
-                                className="w-full text-xs font-medium border border-indigo-200 rounded-xl px-2.5 py-1.5 bg-white text-indigo-900"
+                                className="w-full min-h-[40px] text-xs font-medium border border-indigo-200 rounded-xl px-2.5 py-1.5 bg-white text-indigo-900"
                               >
                                 <option value="Atestado Médico">Atestado Médico</option>
                                 <option value="Licença Saúde / Internação">Licença Saúde / Internação</option>
@@ -3116,15 +3116,15 @@ export default function PresencaDiariaIA() {
                                     type="button"
                                     onClick={() => handleAjustarLicencaExtra(aluno.ra, -1, aluno.licencasAfastamentos)}
                                     disabled={aluno.licencasAfastamentos <= 0}
-                                    className="w-5 h-5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold disabled:opacity-30"
+                                    className="w-7 h-7 rounded-md bg-slate-100 text-slate-700 text-xs font-bold disabled:opacity-30 cursor-pointer"
                                   >
                                     -
                                   </button>
-                                  <span className="font-semibold text-indigo-700">{aluno.licencasAfastamentos}d</span>
+                                  <span className="font-semibold text-indigo-700 px-0.5">{aluno.licencasAfastamentos}d</span>
                                   <button
                                     type="button"
                                     onClick={() => handleAjustarLicencaExtra(aluno.ra, 1, aluno.licencasAfastamentos)}
-                                    className="w-5 h-5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold"
+                                    className="w-7 h-7 rounded-md bg-indigo-50 text-indigo-700 text-xs font-bold cursor-pointer"
                                   >
                                     +
                                   </button>
@@ -3745,6 +3745,29 @@ export default function PresencaDiariaIA() {
                 Fechar Painel
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Barra Flutuante Mobile para Salvar Alterações Pendentes com 1 Toque */}
+      {qtdAlteracoesPendentes > 0 && podeEditarAgora && (
+        <div className="md:hidden fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-3 z-30 print:hidden">
+          <div className="bg-slate-900 text-white rounded-2xl shadow-xl border border-slate-700 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <p className="text-xs font-bold leading-tight tabular-nums">
+                {qtdAlteracoesPendentes} alteração(ões) pendente(s)
+              </p>
+              <p className="text-[11px] text-slate-300 truncate">Toque para salvar a chamada no banco</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSalvarChamada('final')}
+              disabled={salvando}
+              className="min-h-[42px] px-4 py-2 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-bold text-xs rounded-xl shrink-0 cursor-pointer flex items-center gap-1.5"
+            >
+              <i className={`fa-solid ${salvando ? 'fa-spinner animate-spin' : 'fa-floppy-disk'} text-xs`}></i>
+              <span>{salvando ? 'Salvando...' : 'Salvar'}</span>
+            </button>
           </div>
         </div>
       )}

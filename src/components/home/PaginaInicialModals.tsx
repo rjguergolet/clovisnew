@@ -114,7 +114,7 @@ export default function PaginaInicialModals({
     <>
       {modalRecado && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden">
             <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="min-w-0 pr-3">
                 <h3 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
@@ -139,7 +139,7 @@ export default function PaginaInicialModals({
               {modalRecado.conteudo || modalRecado.mensagem || modalRecado.descricao}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+            <div className="px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
               <span className="text-xs text-slate-500 tabular-nums">
                 Ciências registradas: <strong className="text-slate-800">{(modalRecado.cientes || []).length}</strong>
               </span>
@@ -147,7 +147,7 @@ export default function PaginaInicialModals({
                 <button
                   type="button"
                   onClick={() => setModalRecado(null)}
-                  className="px-4 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
                 >
                   Fechar
                 </button>
@@ -157,7 +157,7 @@ export default function PaginaInicialModals({
                     onConfirmarCiencia(modalRecado.id);
                     setModalRecado(null);
                   }}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg cursor-pointer flex items-center gap-1.5"
+                  className="min-h-[42px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl cursor-pointer flex items-center gap-1.5"
                 >
                   <i className="fa-solid fa-check"></i>
                   <span>Confirmar Ciência Agora</span>
@@ -170,7 +170,7 @@ export default function PaginaInicialModals({
 
       {modalNovaTarefa && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 shrink-0">
               <div>
                 <h3 className="text-base font-bold text-slate-900 tracking-tight">Nova Tarefa PDCA</h3>
@@ -322,17 +322,17 @@ export default function PaginaInicialModals({
                 </div>
               </div>
 
-              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <div className="px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setModalNovaTarefa(false)}
-                  className="px-4 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
                 >
                   Criar Tarefa PDCA
                 </button>
@@ -344,7 +344,7 @@ export default function PaginaInicialModals({
 
       {modalAula && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 shrink-0">
               <div>
                 <h3 className="text-base font-bold text-slate-900 tracking-tight tabular-nums">
@@ -391,7 +391,7 @@ export default function PaginaInicialModals({
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setModalAula(null)}
@@ -416,7 +416,7 @@ export default function PaginaInicialModals({
 
       {modalEvento && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden">
             <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="min-w-0 pr-3">
                 <p className="text-xs text-slate-500">{modalEvento.categoria || 'Agenda Escolar PEI'}</p>
@@ -473,7 +473,7 @@ export default function PaginaInicialModals({
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setModalEvento(null)}
@@ -498,7 +498,7 @@ export default function PaginaInicialModals({
 
       {modalAluno && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden">
             <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="min-w-0 pr-3">
                 <p className="text-xs text-slate-500 tabular-nums">
@@ -581,7 +581,7 @@ export default function PaginaInicialModals({
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setModalAluno(null)}
@@ -611,7 +611,7 @@ export default function PaginaInicialModals({
 
       {modalOcorrencia && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden">
             <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="min-w-0 pr-3">
                 <p className="text-xs text-rose-700 font-semibold">
@@ -664,7 +664,7 @@ export default function PaginaInicialModals({
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setModalOcorrencia(null)}

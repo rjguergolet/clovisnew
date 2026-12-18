@@ -3423,7 +3423,7 @@ export default function Horarios() {
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
                     : 'bg-amber-50 text-amber-700 border-amber-200/70'
                 }`}>
-                  <span className={`w-1.5 h-1.5 rounded-full ${isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}></span>
+                  <span className={`w-1.5 h-1.5 rounded-full ${isRealtimeConnected ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
                   {isRealtimeConnected ? 'Sincronizado' : 'Conectando...'}
                 </span>
               </div>
@@ -3438,7 +3438,7 @@ export default function Horarios() {
             <button
               type="button"
               onClick={() => carregarGradeHorarios(true)}
-              className="inline-flex items-center gap-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium px-3 py-2 rounded-xl border border-slate-200/80 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[42px] bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium px-3 py-2 rounded-xl border border-slate-200/80 transition cursor-pointer"
               title="Forçar atualização da Grade Horária a partir do servidor"
             >
               <i className="fa-solid fa-arrows-rotate text-slate-500"></i>
@@ -3448,7 +3448,7 @@ export default function Horarios() {
             <button
               type="button"
               onClick={handleImprimir}
-              className="inline-flex items-center gap-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium px-3 py-2 rounded-xl border border-slate-200/80 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[42px] bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium px-3 py-2 rounded-xl border border-slate-200/80 transition cursor-pointer"
             >
               <i className="fa-solid fa-print text-slate-500"></i>
               <span>Imprimir</span>
@@ -3458,13 +3458,13 @@ export default function Horarios() {
               <button
                 type="button"
                 onClick={() => handleAbrirModalNovo()}
-                className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2 rounded-xl transition shadow-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[42px] bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2 rounded-xl transition shadow-xs cursor-pointer"
               >
                 <i className="fa-solid fa-plus"></i>
                 <span>Novo Horário</span>
               </button>
             ) : (
-              <div className="inline-flex items-center gap-1.5 bg-slate-100 text-slate-600 text-xs font-medium px-3 py-2 rounded-xl border border-slate-200/80" title="Modo somente leitura para docentes">
+              <div className="inline-flex items-center gap-1.5 min-h-[42px] bg-slate-100 text-slate-600 text-xs font-medium px-3 py-2 rounded-xl border border-slate-200/80" title="Modo somente leitura para docentes">
                 <i className="fa-solid fa-eye text-slate-500"></i>
                 <span>Somente Leitura</span>
               </div>
@@ -4515,7 +4515,7 @@ export default function Horarios() {
                               <div className="flex items-center gap-1.5">
                                 {isAulaAtual && (
                                   <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[10px] px-2 py-0.5 rounded-lg flex items-center gap-1.5">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
                                     Aula Atual
                                   </span>
                                 )}
