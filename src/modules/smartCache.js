@@ -6,7 +6,7 @@
  * dados em memória RAM e localStorage com TTL inteligente e invalidação automática sob mutações.
  */
 
-const CACHE_SCHEMA_VERSION = '2026-11-17-dossie-limpo-v2';
+const CACHE_SCHEMA_VERSION = '2027-01-virada-limpa-v3';
 
 class SmartCacheManager {
   constructor() {
@@ -14,14 +14,30 @@ class SmartCacheManager {
     this.leiturasEconomizadas = 0;
     this.prefix = 'clovis_cache_';
 
-    // Invalida caches antigos de navegadores que ainda contenham gatilhos/logs automáticos pré-migração
+    // Invalida caches antigos de navegadores (incluindo pós-virada 2026->2027) antes de qualquer tela hidratar dados
     try {
       const versaoAtual = localStorage.getItem('clovis_cache_schema_version');
       if (versaoAtual !== CACHE_SCHEMA_VERSION) {
+        const legacyExactKeys = new Set([
+          'alunos_cache',
+          'ocorrencias_cache',
+          'busca_ativa_cache',
+          'professores_anotacoes_cache',
+          'mural_recados_cache',
+          'audit_logs_cache',
+          'clovis_home_cache'
+        ]);
         const keysToRemove = [];
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
-          if (k && (k.startsWith(this.prefix) || k === 'alunos_cache' || k.startsWith('clovis_alunos_') || k.startsWith('clovis_ocorrencias_'))) {
+          if (
+            k &&
+            (k.startsWith(this.prefix) ||
+              legacyExactKeys.has(k) ||
+              k.startsWith('clovis_alunos_') ||
+              k.startsWith('clovis_ocorrencias_') ||
+              k.startsWith('clovis_home_'))
+          ) {
             keysToRemove.push(k);
           }
         }
@@ -133,6 +149,13 @@ class SmartCacheManager {
   }
 
   /**
+   * Alias de compatibilidade para invalidateAll()
+   */
+  clear() {
+    this.invalidateAll();
+  }
+
+  /**
    * Invalida todas as chaves de dados escolares (Sincronização forçada)
    */
   invalidateAll() {
@@ -141,11 +164,16 @@ class SmartCacheManager {
       const keysToRemove = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith(this.prefix)) {
+        if (k && (k.startsWith(this.prefix) || k === 'alunos_cache' || k === 'ocorrencias_cache' || k === 'busca_ativa_cache')) {
           keysToRemove.push(k);
         }
       }
       keysToRemove.forEach(k => localStorage.removeItem(k));
+      try {
+        sessionStorage.removeItem('clovis_home_cache');
+        sessionStorage.removeItem('clovis_alunos_cache_v2');
+        sessionStorage.removeItem('clovis_ocorrencias_cache_v2');
+      } catch (e) {}
     } catch (e) {}
   }
 

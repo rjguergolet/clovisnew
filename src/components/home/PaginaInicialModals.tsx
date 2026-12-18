@@ -530,11 +530,11 @@ export default function PaginaInicialModals({
                     const f = getRealStudentFreq(modalAluno);
                     return (
                       <span
-                        className={`tabular-nums font-bold ${
-                          f !== null && f < 75 ? 'text-rose-600' : f !== null ? 'text-emerald-700' : 'text-slate-500'
+                        className={`tabular-nums ${
+                          f !== null && f < 75 ? 'font-bold text-rose-600' : f !== null ? 'font-bold text-emerald-700' : 'font-medium italic text-slate-500'
                         }`}
                       >
-                        {f !== null ? `${f.toFixed(1).replace('.', ',')}%` : 'Não informada'}
+                        {f !== null ? `${f.toFixed(1).replace('.', ',')}%` : 'Sem informação'}
                       </span>
                     );
                   })()}

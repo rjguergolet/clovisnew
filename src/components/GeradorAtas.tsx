@@ -3,6 +3,7 @@ import { db, collection, getDocs, deleteDoc, doc } from '../lib/database';
 import { gerarLivroAtaPdf, imprimirLivroAta, AtaExportData } from '../utils/ataPdfExport';
 import { ATA_TIPOS_CONFIG, TIPOS_ATA, getTipoAtaConfig } from '../modules/atasTiposConfig';
 import { isPerfilSomenteLeitura } from '../modules/authHelper';
+import { ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
 
 interface EstudanteItem {
   id: string;
@@ -236,6 +237,7 @@ export default function GeradorAtas() {
           const snapAtas = await getDocs(collection(db, 'atas_escolares'));
           atasRaw = snapAtas.docs
             .map(d => ({ id: d.id, ...(d.data() as any) }))
+            .filter((item: any) => ehRegistroDoAnoVigente(item))
             .sort((a: any, b: any) => {
               const da = String(a?.criadoEm || a?.dataAta || '');
               const dbStr = String(b?.criadoEm || b?.dataAta || '');

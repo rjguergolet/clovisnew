@@ -39,12 +39,99 @@ export function definirAnoLetivoVigenteLocal(ano: number): void {
   }
 }
 
+const STALE_OPERATIONAL_LS_KEYS = [
+  'ocorrencias_cache',
+  'busca_ativa_cache',
+  'professores_anotacoes_cache',
+  'alunos_cache',
+  'mural_recados_cache',
+  'audit_logs_cache'
+];
+
+export function limparCachesLocaisVirada(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    STALE_OPERATIONAL_LS_KEYS.forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // ignore
+      }
+    });
+    const prefixKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('clovis_cache_') || k.startsWith('clovis_alunos_') || k.startsWith('clovis_ocorrencias_') || k.startsWith('clovis_home_'))) {
+        prefixKeys.push(k);
+      }
+    }
+    prefixKeys.forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // ignore
+      }
+    });
+    try {
+      sessionStorage.removeItem('clovis_home_cache');
+      sessionStorage.removeItem('clovis_alunos_cache_v2');
+      sessionStorage.removeItem('clovis_ocorrencias_cache_v2');
+    } catch {
+      // ignore
+    }
+    try {
+      (window as any).smartCache?.invalidateAll?.();
+    } catch {
+      // ignore
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function obterUltimaViradaEm(): string {
+  if (typeof window === 'undefined') return '';
+  const winVal = String((window as any).__ultimaViradaEm || '').trim();
+  if (winVal) return winVal;
+  try {
+    return String(localStorage.getItem('clovis_ultima_virada_em') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export async function sincronizarAnoLetivoComServidor(): Promise<number> {
   try {
-    const res = await fetch('/api/config/ano-letivo');
+    const res = await fetch('/api/config/ano-letivo', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       const ano = Number(data?.anoLetivo);
+      const ultimaViradaSrv = String(data?.ultimaViradaEm || '').trim();
+      if (typeof window !== 'undefined') {
+        const prevAno = localStorage.getItem('clovis_ano_letivo');
+        const prevVirada = localStorage.getItem('clovis_ultima_virada_sync') || '';
+        const virouOuMudou =
+          (Number.isFinite(ano) && prevAno && String(ano) !== prevAno) ||
+          (ultimaViradaSrv && ultimaViradaSrv !== prevVirada);
+
+        if (ultimaViradaSrv) {
+          (window as any).__ultimaViradaEm = ultimaViradaSrv;
+          try {
+            localStorage.setItem('clovis_ultima_virada_em', ultimaViradaSrv);
+          } catch {
+            // ignore
+          }
+        }
+
+        if (virouOuMudou) {
+          limparCachesLocaisVirada();
+          try {
+            if (ultimaViradaSrv) localStorage.setItem('clovis_ultima_virada_sync', ultimaViradaSrv);
+          } catch {
+            // ignore
+          }
+        }
+      }
       if (Number.isFinite(ano) && ano >= 2024 && ano <= 2100) {
         definirAnoLetivoVigenteLocal(ano);
         return ano;
@@ -114,7 +201,19 @@ export function ehRegistroDoAnoVigente(doc: any, anoVigenteParam?: number): bool
   if (doc.encerradoNaVirada === true || doc.arquivadoVirada === true) return false;
 
   const anoVigente = anoVigenteParam || obterAnoLetivoVigente();
-  if (doc.anoCorteVigencia && Number(doc.anoCorteVigencia) > anoVigente) {
+
+  // Se o documento tem anoLetivo explícito, respeita-o prioritariamente
+  const anoExplicito = Number(
+    doc.anoLetivoRegistro ?? doc.anoLetivo ?? doc.ano_letivo ?? doc.anoLetivoAlvo ?? doc.ano ?? 0
+  );
+  if (Number.isFinite(anoExplicito) && anoExplicito >= 2020 && anoExplicito <= 2100) {
+    return anoExplicito >= anoVigente;
+  }
+
+  // Se foi criado após a última Virada de Ano (mesmo no calendário civil de dezembro), pertence ao novo ano letivo
+  const ultimaVirada = obterUltimaViradaEm();
+  const criadoIso = String(doc.criadoEm || doc.dataCriacao || '').trim();
+  if (ultimaVirada && criadoIso && criadoIso > ultimaVirada) {
     return true;
   }
 

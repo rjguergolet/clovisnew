@@ -31,6 +31,7 @@ import {
 import * as XLSX from 'xlsx';
 import { getAuthHeaders } from '../lib/auth';
 import { db, collection, getDocs } from '../lib/database';
+import { ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
 import {
   AlunoConselhoClassificado,
   AtaConselhoTurmaData,
@@ -297,18 +298,24 @@ export default function ConselhoBimestreEspecial() {
       ]);
       if (ocRes.status === 'fulfilled') {
         const listaOc: any[] = [];
-        ocRes.value.forEach(d => listaOc.push({ id: d.id, ...d.data() }));
+        ocRes.value.forEach(d => {
+          const item = { id: d.id, ...d.data() };
+          if (ehRegistroDoAnoVigente(item, anoLetivo)) listaOc.push(item);
+        });
         setOcorrenciasBase(listaOc);
       }
       if (baRes.status === 'fulfilled') {
         const listaBa: any[] = [];
-        baRes.value.forEach(d => listaBa.push({ id: d.id, ...d.data() }));
+        baRes.value.forEach(d => {
+          const item = { id: d.id, ...d.data() };
+          if (ehRegistroDoAnoVigente(item, anoLetivo)) listaBa.push(item);
+        });
         setBuscaAtivaBase(listaBa);
       }
     } catch (e) {
       console.warn('[ConselhoEspecial] Aviso ao carregar ocorrências/busca ativa:', e);
     }
-  }, []);
+  }, [anoLetivo]);
 
   useEffect(() => {
     autoBimestreAjustadoRef.current = false;

@@ -116,7 +116,7 @@ export default function Dashboard1Evasao({
     return base;
   }, [alunos, filtroTabela, ordenacao]);
 
-  const formatPct = (v: number | null) => (v !== null ? `${v.toFixed(1)}%` : '—');
+  const formatPct = (v: number | null) => (v !== null ? `${v.toFixed(1)}%` : 'Sem informação');
 
   const abrirFicha = (ra: string) => {
     if (typeof (window as any).abrirFichaAluno === 'function') {
@@ -170,19 +170,19 @@ export default function Dashboard1Evasao({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Média SED (Oficial)</div>
-          <div className="mt-1 text-2xl font-extrabold text-[#1d2b4f] tabular-nums">{formatPct(kpis.mediaSed)}</div>
+          <div className={`mt-1 font-extrabold tabular-nums ${kpis.mediaSed === null ? 'text-base text-slate-400 italic font-semibold' : 'text-2xl text-[#1d2b4f]'}`}>{formatPct(kpis.mediaSed)}</div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">{kpis.qtdSed} alunos com registro SED</div>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Média Mapão (Conselho)</div>
-          <div className="mt-1 text-2xl font-extrabold text-cyan-700 tabular-nums">{formatPct(kpis.mediaMapao)}</div>
+          <div className={`mt-1 font-extrabold tabular-nums ${kpis.mediaMapao === null ? 'text-base text-slate-400 italic font-semibold' : 'text-2xl text-cyan-700'}`}>{formatPct(kpis.mediaMapao)}</div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">{kpis.qtdMapao} boletins consolidados</div>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Média Chamada Diária</div>
-          <div className="mt-1 text-2xl font-extrabold text-indigo-700 tabular-nums">{formatPct(kpis.mediaDiaria)}</div>
+          <div className={`mt-1 font-extrabold tabular-nums ${kpis.mediaDiaria === null ? 'text-base text-slate-400 italic font-semibold' : 'text-2xl text-indigo-700'}`}>{formatPct(kpis.mediaDiaria)}</div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">{kpis.qtdDiaria} alunos chamados</div>
         </div>
 

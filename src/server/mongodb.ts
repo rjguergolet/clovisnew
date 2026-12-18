@@ -60,7 +60,21 @@ async function ensurePerformanceIndexes(db: Db): Promise<void> {
   try {
     const oc = db.collection('ocorrencias');
     const alunosCol = db.collection('alunos');
+    const baCol = db.collection('busca_ativa');
+    const profAnotCol = db.collection('professores_anotacoes');
+    const notifCol = db.collection('notificacoes_tutor');
+    const freqCol = db.collection('frequencia_diaria');
+    const atasCol = db.collection('atas_escolares');
+    const muralCol = db.collection('mural_recados_memoria');
+    const eventosCol = db.collection('agenda_eventos');
+    const tarefasCol = db.collection('tarefas_equipe');
+    const conselhosCol = db.collection('conselhos_bimestre');
+    const guiasCol = db.collection('guias_aprendizagem');
+
     await Promise.allSettled([
+      oc.createIndex({ encerradoNaVirada: 1, criadoEm: -1 }, { background: true }),
+      oc.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      oc.createIndex({ ra: 1 }, { background: true }),
       oc.createIndex({ criadoEm: -1 }, { background: true }),
       oc.createIndex({ data: -1 }, { background: true }),
       oc.createIndex({ notificarDirecao: 1, notificacaoAtendida: 1 }, { background: true }),
@@ -68,7 +82,22 @@ async function ensurePerformanceIndexes(db: Db): Promise<void> {
       oc.createIndex({ notificar_direcao: 1, notificacaoAtendida: 1 }, { background: true }),
       alunosCol.createIndex({ ra: 1 }, { background: true }),
       alunosCol.createIndex({ id: 1 }, { background: true }),
-      alunosCol.createIndex({ turma: 1 }, { background: true })
+      alunosCol.createIndex({ turma: 1 }, { background: true }),
+      baCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      baCol.createIndex({ ra: 1 }, { background: true }),
+      profAnotCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      profAnotCol.createIndex({ criadoEm: -1 }, { background: true }),
+      notifCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      notifCol.createIndex({ ra: 1 }, { background: true }),
+      freqCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      atasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      muralCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      eventosCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      tarefasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      conselhosCol.createIndex({ anoLetivo: 1 }, { background: true }),
+      conselhosCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      guiasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      guiasCol.createIndex({ anoLetivo: 1 }, { background: true })
     ]);
   } catch (_) {}
 }
@@ -267,23 +296,52 @@ interface CacheEntry {
 const DISABLED_AUDIT_COLLECTIONS = new Set(['audit_logs', 'logs_auditoria']);
 const ALUNOS_NOTAS_CACHE_KEY = 'alunos__notas';
 
-// Projeção enxuta de alunos (~2.1 MB em vez de 22.6 MB — exclui ocorrências embutidas, fechamento_notas e fotos)
+// Coleções operacionais sujeitas à Virada de Ano Letivo: consultas gerais retornam apenas o ano vigente
+// (encerradoNaVirada !== true), eliminando varreduras pesadas de anos encerrados e impedindo contagens antigas.
+// Consultas individuais por RA em 'ocorrencias' / 'busca_ativa' ou com includeHistorico=true continuam retornando o dossiê completo.
+export const OPERATIONAL_VIRADA_COLLECTIONS = new Set([
+  'ocorrencias',
+  'busca_ativa',
+  'professores_anotacoes',
+  'frequencia_diaria',
+  'notificacoes_tutor',
+  'auditoria_frequencia',
+  'substituicoes_diarias',
+  'substituicoes_pei',
+  'atas_escolares',
+  'historico_atrasos',
+  'fechamento_notas',
+  'mural_recados_memoria',
+  'agenda_eventos',
+  'tarefas_equipe',
+  'guias_aprendizagem'
+]);
+
+const ACTIVE_VIRADA_FILTER: Filter<Document> = {
+  encerradoNaVirada: { $ne: true },
+  arquivadoVirada: { $ne: true }
+};
+
+// Projeção enxuta de alunos (~1.5 MB em vez de 15+ MB — exclui ocorrências embutidas, fechamento_notas, boletim e fotos)
 const ALUNOS_LITE_PROJECTION: Record<string, 0> = {
   ocorrencias: 0,
   fechamento_notas: 0,
   fechamentos: 0,
   notas: 0,
+  boletim: 0,
   foto: 0,
   historico_ocorrencias: 0,
-  registros: 0
+  registros: 0,
+  acoes: 0
 };
 
-// Projeção intermediária de alunos com notas (~11.3 MB — inclui fechamento_notas para BI/Conselho, exclui ocorrências duplicadas e fotos)
+// Projeção intermediária de alunos com notas (inclui fechamento_notas para BI/Conselho, exclui ocorrências duplicadas e fotos)
 const ALUNOS_NOTAS_PROJECTION: Record<string, 0> = {
   ocorrencias: 0,
   foto: 0,
   historico_ocorrencias: 0,
-  registros: 0
+  registros: 0,
+  acoes: 0
 };
 
 const ALUNOS_LITE_OMIT_KEYS = new Set(Object.keys(ALUNOS_LITE_PROJECTION));
@@ -326,10 +384,11 @@ async function fetchLargeCollectionChunked(
   chunkSize: number,
   maxConcurrency = 6,
   projection?: Record<string, 0 | 1>,
-  markLite = false
+  markLite = false,
+  baseFilter: Filter<Document> = {}
 ): Promise<any[]> {
   const db = await getDatabase();
-  const idDocs = await db.collection(realName).find({}, { projection: { _id: 1 }, batchSize: 5000 }).toArray();
+  const idDocs = await db.collection(realName).find(baseFilter, { projection: { _id: 1 }, batchSize: 5000 }).toArray();
   if (!idDocs || idDocs.length === 0) return [];
 
   const findOpts: Record<string, any> = { batchSize: chunkSize };
@@ -343,7 +402,7 @@ async function fetchLargeCollectionChunked(
   };
 
   if (idDocs.length <= chunkSize) {
-    const rawDocs = await db.collection(realName).find({}, findOpts).toArray();
+    const rawDocs = await db.collection(realName).find(baseFilter, findOpts).toArray();
     return rawDocs.map(formatItem).filter(Boolean);
   }
 
@@ -373,7 +432,7 @@ async function fetchLargeCollectionChunked(
 export function isCollectionCached(collectionName: string): boolean {
   const realName = collectionName === ALUNOS_NOTAS_CACHE_KEY ? ALUNOS_NOTAS_CACHE_KEY : resolveCollectionName(collectionName);
   const entry = collectionCache.get(realName);
-  return Boolean(entry && Array.isArray(entry.docs) && entry.docs.length > 0);
+  return Boolean(entry && Array.isArray(entry.docs) && (entry.timestamp > 0));
 }
 
 /**
@@ -384,16 +443,17 @@ async function fetchCollectionFromDb(cacheKey: string): Promise<any[]> {
     return [];
   }
   if (cacheKey === 'alunos') {
-    return fetchLargeCollectionChunked('alunos', 100, 7, ALUNOS_LITE_PROJECTION, true);
+    return fetchLargeCollectionChunked('alunos', 120, 7, ALUNOS_LITE_PROJECTION, true);
   }
   if (cacheKey === ALUNOS_NOTAS_CACHE_KEY) {
     return fetchLargeCollectionChunked('alunos', 120, 6, ALUNOS_NOTAS_PROJECTION, true);
   }
   if (cacheKey === 'ocorrencias') {
-    return fetchLargeCollectionChunked('ocorrencias', 500, 6);
+    return fetchLargeCollectionChunked('ocorrencias', 500, 6, undefined, false, ACTIVE_VIRADA_FILTER);
   }
   const db = await getDatabase();
-  const rawDocs = await db.collection(cacheKey).find({}, { batchSize: 5000 }).toArray();
+  const baseFilter = OPERATIONAL_VIRADA_COLLECTIONS.has(cacheKey) ? ACTIVE_VIRADA_FILTER : {};
+  const rawDocs = await db.collection(cacheKey).find(baseFilter, { batchSize: 5000 }).toArray();
   return rawDocs.map(doc => formatMongoDoc(doc)!).filter(Boolean);
 }
 
@@ -639,7 +699,7 @@ export async function prewarmCache(): Promise<void> {
     })
   );
 
-  // 1º: alunos enxuto (~2.1 MB, ~8s) para desbloquear todas as telas imediatamente
+  // 1º: alunos enxuto para desbloquear todas as telas imediatamente
   try {
     const docs = await getDocs('alunos');
     console.log(`[MongoDB Prewarm] 'alunos (lite)': ${docs.length} registros em RAM.`);
@@ -647,19 +707,15 @@ export async function prewarmCache(): Promise<void> {
     console.warn(`[MongoDB Prewarm] Aviso ao carregar 'alunos (lite)':`, err?.message || err);
   }
 
-  // 2º: ocorrencias e alunos com notas (BI/Conselho) de forma escalonada em segundo plano sem saturar o Atlas M0
+  // 2º: ocorrências e busca_ativa do ano letivo vigente (ultrarrápido via índice encerradoNaVirada)
   try {
-    const docsOc = await getDocs('ocorrencias');
-    console.log(`[MongoDB Prewarm] 'ocorrencias': ${docsOc.length} registros em RAM.`);
+    const [docsOc, docsBa] = await Promise.all([
+      getDocs('ocorrencias'),
+      getDocs('busca_ativa')
+    ]);
+    console.log(`[MongoDB Prewarm] 'ocorrencias' (vigente): ${docsOc.length} | 'busca_ativa' (vigente): ${docsBa.length} em RAM.`);
   } catch (err: any) {
-    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'ocorrencias':`, err?.message || err);
-  }
-
-  try {
-    const docsNotas = await getDocs('alunos', {}, { include: 'notas' });
-    console.log(`[MongoDB Prewarm] 'alunos (notas)': ${docsNotas.length} registros em RAM.`);
-  } catch (err: any) {
-    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'alunos (notas)':`, err?.message || err);
+    console.warn(`[MongoDB Prewarm] Aviso ao carregar 'ocorrencias'/'busca_ativa':`, err?.message || err);
   }
 }
 
@@ -669,7 +725,7 @@ export async function prewarmCache(): Promise<void> {
 export async function getDocs<T = Record<string, any>>(
   collectionName: string, 
   filter: Record<string, any> = {},
-  options: { sort?: Record<string, any>; limit?: number; include?: 'lite' | 'notas' | 'full' } = {}
+  options: { sort?: Record<string, any>; limit?: number; include?: 'lite' | 'notas' | 'full'; includeHistorico?: boolean } = {}
 ): Promise<T[]> {
   const realName = resolveCollectionName(collectionName);
   if (DISABLED_AUDIT_COLLECTIONS.has(realName)) {
@@ -680,6 +736,52 @@ export async function getDocs<T = Record<string, any>>(
   if (realName === 'alunos' && options.include === 'full') {
     const fullDocs = await fetchLargeCollectionChunked('alunos', 150, 5);
     return fullDocs as T[];
+  }
+
+  // Consulta individual de histórico do aluno por RA em ocorrencias / busca_ativa (preserva 100% do histórico de 2026 no Dossiê)
+  const rawRaFilter = filter?.ra ?? filter?.alunoRa ?? filter?.raAluno;
+  const hasScalarRaFilter =
+    (typeof rawRaFilter === 'string' || typeof rawRaFilter === 'number') &&
+    String(rawRaFilter).trim().length > 0;
+  if (
+    (realName === 'ocorrencias' || realName === 'busca_ativa') &&
+    hasScalarRaFilter
+  ) {
+    const raStr = String(rawRaFilter).trim();
+    const raDigits = raStr.replace(/\D/g, '');
+    const raCandidates: any[] = [raStr];
+    if (raDigits && raDigits !== raStr) raCandidates.push(raDigits);
+    if (raDigits && !isNaN(Number(raDigits))) raCandidates.push(Number(raDigits));
+    const raQuery: Filter<Document> = {
+      $or: [
+        { ra: { $in: raCandidates } },
+        { alunoRa: { $in: raCandidates } },
+        { raAluno: { $in: raCandidates } }
+      ]
+    };
+    const db = await getDatabase();
+    let cursor = db.collection(realName).find(raQuery);
+    if (options.sort) cursor = cursor.sort(options.sort);
+    if (options.limit && options.limit > 0) cursor = cursor.limit(options.limit);
+    const rawDocs = await cursor.toArray();
+    return rawDocs.map(doc => formatMongoDoc<T>(doc)!).filter(Boolean) as T[];
+  }
+
+  // Consulta explicitamente com histórico (ou backup full) em coleções operacionais
+  if (OPERATIONAL_VIRADA_COLLECTIONS.has(realName) && (options.includeHistorico === true || options.include === 'full')) {
+    const db = await getDatabase();
+    const safeFilter: Filter<Document> = {};
+    for (const [k, v] of Object.entries(filter || {})) {
+      if (k.startsWith('$') || k.startsWith('_')) continue;
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+        safeFilter[k] = v;
+      }
+    }
+    let cursor = db.collection(realName).find(safeFilter);
+    if (options.sort) cursor = cursor.sort(options.sort);
+    if (options.limit && options.limit > 0) cursor = cursor.limit(options.limit);
+    const rawDocs = await cursor.toArray();
+    return rawDocs.map(doc => formatMongoDoc<T>(doc)!).filter(Boolean) as T[];
   }
 
   const cacheKey =
@@ -880,6 +982,7 @@ export async function countDocs(
   filter: Record<string, any> = {}
 ): Promise<number> {
   const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return 0;
   const cachedEntry = collectionCache.get(realName);
   const filterKeys = Object.keys(filter).filter(k => filter[k] !== undefined && filter[k] !== null && filter[k] !== '');
 
@@ -888,7 +991,17 @@ export async function countDocs(
   }
 
   const db = await getDatabase();
-  return db.collection(realName).countDocuments(filter);
+  const safeFilter: Filter<Document> = OPERATIONAL_VIRADA_COLLECTIONS.has(realName)
+    ? { ...ACTIVE_VIRADA_FILTER }
+    : {};
+  for (const k of filterKeys) {
+    if (k.startsWith('$') || k.startsWith('_')) continue;
+    const v = filter[k];
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      safeFilter[k] = v;
+    }
+  }
+  return db.collection(realName).countDocuments(safeFilter);
 }
 
 /**
@@ -1046,6 +1159,21 @@ export async function addDoc(
     atualizadoEm: new Date().toISOString()
   };
   delete payload._id;
+
+  // Garante anoLetivo vigente em novos registros operacionais (evita classificação indevida se a Virada foi feita em dezembro)
+  if (OPERATIONAL_VIRADA_COLLECTIONS.has(realName) && !payload.anoLetivo && !payload.anoLetivoRegistro) {
+    try {
+      const cfgDoc = await db.collection('config_escola').findOne({
+        $or: [{ id: 'ano_letivo_vigente' }, { docId: 'ano_letivo_vigente' }]
+      });
+      const anoVig = Number(cfgDoc?.anoLetivo);
+      if (Number.isFinite(anoVig) && anoVig >= 2024 && anoVig <= 2100) {
+        payload.anoLetivo = anoVig;
+      }
+    } catch {
+      // ignora silenciosamente se config não existir
+    }
+  }
 
   const result = await col.insertOne(payload);
   const id = result.insertedId.toHexString ? result.insertedId.toHexString() : result.insertedId.toString();

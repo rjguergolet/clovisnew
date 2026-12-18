@@ -43,6 +43,7 @@
         }
       }
 
+      import "./modules/smartCache";
       import { initializeApp, deleteApp, getApps, getApp } from "./lib/appBridge";
       import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, updatePassword, getAuthHeaders } from "./lib/auth";
       import { initializeDatabase, memoryLocalCache, doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, collection, getDocs, getCountFromServer, query, where, limit, orderBy, startAfter, writeBatch, onSnapshot, arrayUnion, getDatabaseClient } from "./lib/database";
@@ -9764,7 +9765,7 @@ Yasmin Seline`;
         if (elRa) elRa.textContent = aluno.ra || "-";
         if (elTurma) elTurma.textContent = (aluno.turma || "Não informada").toUpperCase();
         if (elFreq) {
-          const freqVal = formatarPresencaVal(aluno.presenca_anual || aluno.presenca_26_06 || aluno.presenca_15_06 || "100%");
+          const freqVal = formatarPresencaVal(aluno.frequencia_atual?.valor ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06);
           elFreq.textContent = freqVal;
         }
 
@@ -9804,7 +9805,7 @@ Yasmin Seline`;
         const nomeAluno = (aluno.nome || "Aluno").toUpperCase();
         const raAluno = aluno.ra || "000000000000";
         const turmaAluno = (aluno.turma || "Não informada").toUpperCase();
-        const freqVal = formatarPresencaVal(aluno.presenca_anual || aluno.presenca_26_06 || aluno.presenca_15_06 || "100%");
+        const freqVal = formatarPresencaVal(aluno.frequencia_atual?.valor ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06);
 
         // Determina segmento (Ensino Fundamental vs Ensino Médio)
         const segDoc = typeof window.obterSegmentoAlunoNormalizado === "function"
@@ -9872,17 +9873,20 @@ Yasmin Seline`;
         const nomeAluno = (aluno.nome || "Aluno").toUpperCase();
         const raAluno = String(aluno.ra || "000000000000");
         const turmaAluno = (aluno.turma || "Não informada").toUpperCase();
-        const freqVal = formatarPresencaVal(aluno.presenca_anual || aluno.presenca_26_06 || aluno.presenca_15_06 || "100%");
+        const freqVal = formatarPresencaVal(aluno.frequencia_atual?.valor ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06);
         
         const responsavel = aluno.mae || aluno.pai || aluno.responsavel || aluno.filiacao || "________________________________________________";
         const telefone = aluno.telefone || aluno.celular || "________________________";
 
-        // Busca tentativas anteriores de contato no Banco de Dados (Busca Ativa)
+        // Busca tentativas anteriores de contato no Banco de Dados (Busca Ativa — apenas ano letivo vigente)
         let contatosBa = [];
         try {
           const qBa = query(collection(db, "busca_ativa"), where("ra", "==", raAluno));
           const qSnap = await getDocs(qBa);
-          qSnap.forEach(d => contatosBa.push(d.data()));
+          qSnap.forEach(d => {
+            const item = d.data();
+            if (ehRegistroDoAnoVigente(item)) contatosBa.push(item);
+          });
           contatosBa.sort((a, b) => new Date(b.data || b.dataRegistro || 0) - new Date(a.data || a.dataRegistro || 0));
         } catch (err) {
           console.error("Erro ao consultar busca ativa para o Termo:", err);
@@ -10030,20 +10034,24 @@ Yasmin Seline`;
         return isNaN(numVal) ? 0 : numVal;
       };
 
-      window.parseFreqObj = function(obj, defaultDate = "Sem data") {
-        if (!obj) return { valorNum: null, valorStr: "—", dataStr: defaultDate };
+      window.parseFreqObj = function(obj, defaultDate = "Sem informação") {
+        if (!obj) return { valorNum: null, valorStr: "Sem informação", dataStr: defaultDate };
         if (typeof obj === "object" && obj !== null) {
           const val = obj.valor !== undefined ? obj.valor : "";
-          const num = val !== "" && val !== null && val !== "—" ? window.parsePresencaNum(val) : null;
+          const sVal = val !== null && val !== undefined ? String(val).trim() : "";
+          const vazio = sVal === "" || sVal === "—" || sVal === "-" || sVal.toLowerCase() === "sem informação";
+          const num = !vazio ? window.parsePresencaNum(val) : null;
           const date = obj.data || defaultDate;
           return {
             valorNum: num,
-            valorStr: val !== "" && val !== null ? (typeof val === "number" ? val.toFixed(1) + "%" : String(val)) : "—",
+            valorStr: !vazio ? (typeof val === "number" ? val.toFixed(1) + "%" : sVal) : "Sem informação",
             dataStr: date
           };
         } else {
-          const num = obj !== "" && obj !== null && obj !== "—" ? window.parsePresencaNum(obj) : null;
-          const valStr = typeof obj === "number" ? obj.toFixed(1) + "%" : (obj ? String(obj) : "—");
+          const sVal = String(obj).trim();
+          const vazio = sVal === "" || sVal === "—" || sVal === "-" || sVal.toLowerCase() === "sem informação";
+          const num = !vazio ? window.parsePresencaNum(obj) : null;
+          const valStr = !vazio ? (typeof obj === "number" ? obj.toFixed(1) + "%" : sVal) : "Sem informação";
           return {
             valorNum: num,
             valorStr: valStr,
@@ -10194,11 +10202,18 @@ Yasmin Seline`;
           if (btnLimparBaBusca) btnLimparBaBusca.classList.remove("hidden");
 
           const studentsPool = ((window.allStudentsData || []) || []).filter(student => {
+            if (typeof window.isAlunoEgressoOuFormado === "function" && window.isAlunoEgressoOuFormado(student)) {
+              return false;
+            }
             const status = String(student.status || "ATIVO").trim().toUpperCase();
             if (status !== "ATIVO") return true; // permite evadidos/transferidos para acompanhamento
-            const presencaRaw = student.presenca ?? student.presenca_anual ?? student.presenca_26_06 ?? student.presenca_15_06 ?? student.frequencia ?? "0";
-            const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
-            return numPresenca <= 75; // Omitir quem tem mais de 75% de frequência na Busca Ativa
+            const numPresenca = typeof window.obterPresencaValidaAlunoBa === "function"
+              ? window.obterPresencaValidaAlunoBa(student)
+              : null;
+            const infoFaltas = typeof window.obterInfoFaltasConsecutivasAluno === "function"
+              ? window.obterInfoFaltasConsecutivasAluno(student)
+              : { isGatilho3: false };
+            return (numPresenca !== null && numPresenca <= 75) || infoFaltas.isGatilho3;
           });
           const matches = studentsPool.filter(student => {
             const nome = (student.nome || "").toLowerCase();
@@ -10699,11 +10714,11 @@ Yasmin Seline`;
         const badge = document.getElementById("ba-freq-tendencia-badge");
         if (!grid) return;
 
-        const fAnt = window.parseFreqObj(aluno.frequencia_anterior || aluno.presenca_anterior, "Penúltima");
-        const fAtual = window.parseFreqObj(aluno.frequencia_atual || aluno.presenca_anual, "Última SED");
+        const fAnt = window.parseFreqObj(aluno.frequencia_anterior || aluno.presenca_anterior, "Sem informação");
+        const fAtual = window.parseFreqObj(aluno.frequencia_atual || aluno.presenca_anual, "Sem informação");
 
         const numAnt = fAnt.valorNum;
-        const numAtual = fAtual.valorNum !== null ? fAtual.valorNum : (aluno.presenca_anual ? window.parsePresencaNum(aluno.presenca_anual) : 100);
+        const numAtual = fAtual.valorNum !== null ? fAtual.valorNum : (typeof window.obterPresencaValidaAlunoBa === "function" ? window.obterPresencaValidaAlunoBa(aluno) : null);
 
         let diff = (numAtual !== null && numAnt !== null) ? (numAtual - numAnt) : null;
         let isInconsistente = false;
@@ -10718,20 +10733,20 @@ Yasmin Seline`;
           <div class="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
             <div class="flex items-center justify-between text-[11px] mb-1">
               <span class="font-bold text-slate-600 uppercase">Penúltima SED (${fAnt.dataStr})</span>
-              <span class="font-mono font-bold ${numAnt !== null && numAnt < 75 ? 'text-red-600' : 'text-slate-800'}">${fAnt.valorStr}</span>
+              <span class="font-mono ${numAnt === null ? 'text-slate-400 italic font-medium' : (numAnt < 75 ? 'font-bold text-red-600' : 'font-bold text-slate-800')}">${fAnt.valorStr}</span>
             </div>
             <div class="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
               <div class="h-full ${numAnt !== null && numAnt < 75 ? 'bg-red-500' : 'bg-blue-600'}" style="width: ${numAnt !== null ? Math.min(100, Math.max(0, numAnt)) : 0}%"></div>
             </div>
           </div>
 
-          <div class="p-2.5 bg-amber-50/80 border border-amber-300 rounded-lg">
+          <div class="p-2.5 ${numAtual === null ? 'bg-slate-50 border-slate-200' : 'bg-amber-50/80 border-amber-300'} border rounded-lg">
             <div class="flex items-center justify-between text-[11px] mb-1">
-              <span class="font-black text-amber-900 uppercase">Última SED (${fAtual.dataStr})</span>
-              <span class="font-mono font-extrabold ${numAtual < 75 ? 'text-red-700' : 'text-amber-900'}">${numAtual !== null ? numAtual.toFixed(1) + '%' : '—'}</span>
+              <span class="font-black ${numAtual === null ? 'text-slate-600' : 'text-amber-900'} uppercase">Última SED (${fAtual.dataStr})</span>
+              <span class="font-mono ${numAtual === null ? 'text-slate-400 italic font-medium' : (numAtual < 75 ? 'font-extrabold text-red-700' : 'font-extrabold text-amber-900')}">${numAtual !== null ? numAtual.toFixed(1) + '%' : 'Sem informação'}</span>
             </div>
             <div class="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
-              <div class="h-full ${numAtual < 75 ? 'bg-red-600' : 'bg-emerald-500'}" style="width: ${numAtual !== null ? Math.min(100, Math.max(0, numAtual)) : 0}%"></div>
+              <div class="h-full ${numAtual !== null && numAtual < 75 ? 'bg-red-600' : 'bg-emerald-500'}" style="width: ${numAtual !== null ? Math.min(100, Math.max(0, numAtual)) : 0}%"></div>
             </div>
           </div>
         `;
@@ -10748,7 +10763,10 @@ Yasmin Seline`;
         grid.innerHTML = html;
 
         if (badge) {
-          if (isInconsistente) {
+          if (numAtual === null) {
+            badge.className = "px-2.5 py-0.5 bg-slate-100 text-slate-600 font-bold text-[10px] rounded-full uppercase border border-slate-200";
+            badge.innerHTML = `<i class="fa-solid fa-circle-info mr-1 text-slate-400"></i> Sem informação`;
+          } else if (isInconsistente) {
             badge.className = "px-2.5 py-0.5 bg-amber-100 text-amber-900 font-extrabold text-[10px] rounded-full uppercase border border-amber-300";
             badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation mr-1 text-amber-700"></i> ⚠️ Inconsistência SED`;
           } else if (numAtual < 75) {
@@ -11213,7 +11231,7 @@ Yasmin Seline`;
             return item.isAtraso === true;
           };
 
-          const atrasosOcorrenciasCount = ocorrenciasDossie.filter(isAtrasoItem).length;
+          const atrasosOcorrenciasCount = ocorrenciasDossie.filter(oc => ehRegistroDoAnoVigente(oc.rawDoc || oc) && isAtrasoItem(oc)).length;
           const atrasosCampoAluno = parseInt(String(stObj?.atrasos || stObj?.total_atrasos || 0).replace(/\D/g, ""), 10) || 0;
           const totalAtrasos = Math.max(atrasosOcorrenciasCount, atrasosCampoAluno);
 
@@ -11392,10 +11410,11 @@ Yasmin Seline`;
 
           if (tasks.length > 0) {
             await Promise.all(tasks);
-            // Mescla contatos BA extras no cache em RAM sem apagar os demais estudantes
-            if (extraBaDocs.length > 0 && Array.isArray(window.todosContatosBaCache) && window.todosContatosBaCache.length > 0) {
+            // Mescla apenas contatos BA do ano letivo vigente no cache operacional em RAM (preserva 2026 só no Dossiê do aluno)
+            const extraBaVigentes = extraBaDocs.filter(c => ehRegistroDoAnoVigente(c));
+            if (extraBaVigentes.length > 0 && Array.isArray(window.todosContatosBaCache) && window.todosContatosBaCache.length > 0) {
               const mapaBa = new Map(window.todosContatosBaCache.map(c => [String(c.id), c]));
-              extraBaDocs.forEach(c => { if (c.id) mapaBa.set(String(c.id), c); });
+              extraBaVigentes.forEach(c => { if (c.id) mapaBa.set(String(c.id), c); });
               window.todosContatosBaCache = Array.from(mapaBa.values());
               if (typeof window.indexarContatosBuscaAtiva === "function") {
                 window.indexarContatosBuscaAtiva(window.todosContatosBaCache);
@@ -12472,10 +12491,16 @@ Yasmin Seline`;
           const todosAlunos = (window.allStudentsData || []);
           
           let alunosSemContato = todosAlunos.filter(aluno => {
-            const freqNum = window.parsePresencaNum(aluno.presenca_anual || aluno.presenca_26_06 || aluno.presenca_15_06 || "100%");
+            if (!isAlunoAtivo(aluno)) return false;
+            const freqNum = typeof window.obterPresencaValidaAlunoBa === "function"
+              ? window.obterPresencaValidaAlunoBa(aluno)
+              : null;
+            const infoFaltas = typeof window.obterInfoFaltasConsecutivasAluno === "function"
+              ? window.obterInfoFaltasConsecutivasAluno(aluno)
+              : { isGatilho3: false };
+            const emRisco = (freqNum !== null && freqNum <= 75) || infoFaltas.isGatilho3;
             const semRegistro = !RAsComContato.has(String(aluno.ra));
-            const statusSla = (aluno.sla_busca_ativa || "SEM_ACOES").toUpperCase();
-            return semRegistro && (freqNum < 75 || statusSla === "SEM_ACOES");
+            return semRegistro && emRisco;
           });
 
           if (queryText) {
@@ -12487,17 +12512,23 @@ Yasmin Seline`;
           }
 
           // Converte para itens sintetizados na tabela
-          const listaSemAcoes = alunosSemContato.map(a => ({
-            id: 'sem_acao_' + a.ra,
-            isSemAcao: true,
-            ra: String(a.ra),
-            nomeAluno: a.nome || "ESTUDANTE",
-            turma: a.turma || "—",
-            data: null,
-            tipoContato: "Nenhum",
-            houveResposta: "⚪ Sem Ações Feitas",
-            descricao: `Frequência de ${window.parsePresencaNum(a.presenca_anual || a.presenca_26_06 || "100%")}% - Estudante em situação de risco sem registros de contato.`
-          }));
+          const listaSemAcoes = alunosSemContato.map(a => {
+            const freqNum = typeof window.obterPresencaValidaAlunoBa === "function"
+              ? window.obterPresencaValidaAlunoBa(a)
+              : null;
+            const freqTexto = freqNum !== null ? `${freqNum.toFixed(1)}%` : "sem lançamento";
+            return {
+              id: 'sem_acao_' + a.ra,
+              isSemAcao: true,
+              ra: String(a.ra),
+              nomeAluno: a.nome || "ESTUDANTE",
+              turma: a.turma || "—",
+              data: null,
+              tipoContato: "Nenhum",
+              houveResposta: "⚪ Sem Ações Feitas",
+              descricao: `Frequência de ${freqTexto} - Estudante em situação de risco sem registros de contato.`
+            };
+          });
 
           window.renderizarPainelGeralContatosBa(listaSemAcoes);
           return;
@@ -15837,13 +15868,15 @@ Yasmin Seline`;
       }
 
       function calcularEvolucaoPresenca(aluno) {
-        if (!aluno) return { html: `<span class="text-slate-400 font-medium text-xs">—</span>`, diff: 0, isInconsistente: false };
+        if (!aluno) return { html: `<span class="text-slate-400 italic font-medium text-xs">Sem informação</span>`, diff: 0, isInconsistente: false };
 
         const fAnt = window.parseFreqObj(aluno.frequencia_anterior || aluno.presenca_anterior, "Penúltima");
         const fAtual = window.parseFreqObj(aluno.frequencia_atual || aluno.presenca_anual, "Última");
 
-        const recentVal = fAtual.valorNum !== null ? fAtual.valorNum : window.parsePresencaNum(aluno.presenca_anual || aluno.presenca_26_06);
-        const previousVal = fAnt.valorNum !== null ? fAnt.valorNum : window.parsePresencaNum(aluno.presenca_15_06 || aluno.presenca_2025);
+        const recentRaw = aluno.presenca_anual ?? aluno.presenca_26_06;
+        const prevRaw = aluno.presenca_15_06 ?? aluno.presenca_2025;
+        const recentVal = fAtual.valorNum !== null ? fAtual.valorNum : (recentRaw !== undefined && recentRaw !== null && String(recentRaw).trim() !== "" && String(recentRaw).trim() !== "—" ? window.parsePresencaNum(recentRaw) : null);
+        const previousVal = fAnt.valorNum !== null ? fAnt.valorNum : (prevRaw !== undefined && prevRaw !== null && String(prevRaw).trim() !== "" && String(prevRaw).trim() !== "—" ? window.parsePresencaNum(prevRaw) : null);
 
         if (recentVal !== null && previousVal !== null) {
           const diff = recentVal - previousVal;
@@ -15971,7 +16004,7 @@ Yasmin Seline`;
         return {
           diff: 0,
           isInconsistente: false,
-          html: `<span class="text-slate-400 font-medium text-xs">—</span>`
+          html: `<span class="text-slate-400 italic font-medium text-xs">Sem informação</span>`
         };
       }
 
@@ -16576,7 +16609,7 @@ Yasmin Seline`;
         const raClean = String(aluno?.ra || aluno?.id || "").replace(/\D/g, "");
         const presencaRaw = aluno?.frequencia_atual?.valor ?? aluno?.presenca_anual ?? aluno?.presenca_26_06 ?? aluno?.presenca_15_06 ?? aluno?.presenca ?? aluno?.presenca_atual;
         let freqNum = NaN;
-        let freqStr = "—";
+        let freqStr = "Sem informação";
         if (presencaRaw !== undefined && presencaRaw !== null && String(presencaRaw).trim() !== "" && String(presencaRaw).trim() !== "—") {
           const parsed = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim());
           if (!isNaN(parsed)) {
@@ -16613,8 +16646,8 @@ Yasmin Seline`;
         const temAtrasosRegistrados = totalAtrasos >= 1;
         const isRegular = !isBuscaAtivaAlert && !isAtrasosRecorrentes;
 
-        let statusLabel = "Presença regular";
-        let statusClass = "text-emerald-700";
+        let statusLabel = isNaN(freqNum) ? "Sem informação" : "Presença regular";
+        let statusClass = isNaN(freqNum) ? "text-slate-400 italic font-medium" : "text-emerald-700";
         const detalhes = [];
 
         if (sla === "ENCAMINHADO_CONSELHO") {
@@ -16633,7 +16666,7 @@ Yasmin Seline`;
           statusLabel = `Atrasos recorrentes`;
           statusClass = "text-amber-700 font-semibold";
         } else if (totalAtrasos === 1) {
-          statusLabel = "Regular (1 atraso)";
+          statusLabel = isNaN(freqNum) ? "Sem freq. (1 atraso)" : "Regular (1 atraso)";
           statusClass = "text-slate-600";
         }
 
@@ -16780,9 +16813,11 @@ Yasmin Seline`;
             stickyBg = isSpreadsheetMode ? "bg-amber-50/90" : "bg-white group-hover:bg-slate-50";
           }
 
-          const freqColor = !isNaN(resumoPres.freqNum) && resumoPres.freqNum < 75
-            ? "text-rose-700 font-bold"
-            : (!isNaN(resumoPres.freqNum) && resumoPres.freqNum < 85 ? "text-amber-700 font-semibold" : (isAtivo ? "text-slate-900 font-semibold" : "text-slate-500 font-medium"));
+          const freqColor = isNaN(resumoPres.freqNum)
+            ? "text-slate-400 italic font-medium"
+            : (resumoPres.freqNum < 75
+                ? "text-rose-700 font-bold"
+                : (resumoPres.freqNum < 85 ? "text-amber-700 font-semibold" : (isAtivo ? "text-slate-900 font-semibold" : "text-slate-500 font-medium")));
 
           const raEsc = String(ra).replace(/'/g, "\\'");
 
@@ -16811,7 +16846,7 @@ Yasmin Seline`;
                 </td>
                 <td class="px-3 py-2 text-center min-w-[115px]">
                   <span class="text-xs font-mono tabular-nums ${freqColor} block">${resumoPres.freqStr}</span>
-                  <span class="text-[10px] text-slate-400">${dataAtualizacao || 'Sem data SED'}</span>
+                  ${dataAtualizacao ? `<span class="text-[10px] text-slate-400">${dataAtualizacao}</span>` : (!isNaN(resumoPres.freqNum) ? `<span class="text-[10px] text-slate-400">Sem data SED</span>` : '')}
                 </td>
                 <td class="px-3 py-2 text-center min-w-[155px]">
                   <span class="text-xs ${resumoPres.statusClass} block">${resumoPres.statusLabel}</span>
@@ -16854,7 +16889,7 @@ Yasmin Seline`;
                 <td class="px-3 py-2.5 text-center min-w-[115px]">
                   <div class="inline-flex flex-col items-center">
                     <span class="text-xs font-mono tabular-nums ${freqColor}">${resumoPres.freqStr}</span>
-                    <span class="text-[10px] text-slate-400 font-normal mt-0.5">${dataAtualizacao || 'Sem data SED'}</span>
+                    ${dataAtualizacao ? `<span class="text-[10px] text-slate-400 font-normal mt-0.5">${dataAtualizacao}</span>` : (!isNaN(resumoPres.freqNum) ? `<span class="text-[10px] text-slate-400 font-normal mt-0.5">Sem data SED</span>` : '')}
                   </div>
                 </td>
                 <td class="px-3 py-2.5 text-center min-w-[155px]">
@@ -16935,8 +16970,8 @@ Yasmin Seline`;
                   </div>
                 </div>
                 <div class="text-right shrink-0">
-                  <span class="text-sm font-mono tabular-nums ${freqColor} block leading-tight">${resumoPres.freqStr}</span>
-                  <span class="text-[10px] text-slate-400 block">${dataAtualizacao || 'SED'}</span>
+                  <span class="${isNaN(resumoPres.freqNum) ? 'text-[11px]' : 'text-sm font-mono'} tabular-nums ${freqColor} block leading-tight">${resumoPres.freqStr}</span>
+                  ${dataAtualizacao ? `<span class="text-[10px] text-slate-400 block">${dataAtualizacao}</span>` : (!isNaN(resumoPres.freqNum) ? `<span class="text-[10px] text-slate-400 block">SED</span>` : '')}
                 </div>
               </div>
 
@@ -17521,7 +17556,7 @@ Yasmin Seline`;
           const eletiva = (st.eletivas || st.eletiva || st.eletiva_1_2026 || "—").toUpperCase();
           const isAee = st.aee === true || String(st.aee || "").toUpperCase() === "SIM" ? "SIM" : "NÃO";
           const isRec = st.recomposicao === true || String(st.recomposicao || "").toUpperCase() === "SIM" ? "SIM" : "NÃO";
-          const freq = st.presenca_anual || st.presenca_26_06 || st.presenca_15_06 || st.presenca || st.presenca_atual || "—";
+          const freq = st.frequencia_atual?.valor || st.presenca_anual || st.presenca_26_06 || st.presenca_15_06 || st.presenca || st.presenca_atual || "Sem informação";
 
           rowsHtml += `
             <tr class="border-b border-slate-200 text-xs">
@@ -18119,7 +18154,7 @@ Yasmin Seline`;
 
         let rowsHtml = "";
         lista.forEach((st, idx) => {
-          const freq = st.presenca_anual || st.presenca_26_06 || st.presenca_15_06 || st.presenca || st.presenca_atual || "—";
+          const freq = st.frequencia_atual?.valor || st.presenca_anual || st.presenca_26_06 || st.presenca_15_06 || st.presenca || st.presenca_atual || "Sem informação";
           rowsHtml += `
             <tr class="border-b border-slate-200 text-xs">
               <td class="py-2 px-2 text-center font-bold text-slate-500">${idx + 1}</td>
@@ -18455,8 +18490,8 @@ Yasmin Seline`;
         const evolucaoRaw = (modalAtivo ? (document.getElementById("modal-edit-evolucao")?.value || aluno.evolucao) : aluno.evolucao) || "";
         const evolucaoTexto = escapeHtmlDossie(String(evolucaoRaw).trim());
 
-        const freqVal = escapeHtmlDossie((modalAtivo ? document.getElementById("modal-display-freq-val")?.textContent : null) || aluno.presenca_anual || aluno.presenca_atual || aluno.presenca || "—");
-        const freqData = escapeHtmlDossie((modalAtivo ? document.getElementById("modal-display-freq-data")?.textContent : null) || "SED SP");
+        const freqVal = escapeHtmlDossie((modalAtivo ? document.getElementById("modal-display-freq-val")?.textContent : null) || aluno.frequencia_atual?.valor || aluno.presenca_anual || aluno.presenca_atual || aluno.presenca || "Sem informação");
+        const freqData = escapeHtmlDossie((modalAtivo ? document.getElementById("modal-display-freq-data")?.textContent : null) || "Sem informação");
 
         const isRec = (modalAtivo && document.getElementById("modal-edit-recomposicao"))
           ? document.getElementById("modal-edit-recomposicao").checked
@@ -18948,8 +18983,8 @@ Yasmin Seline`;
           const projetoVida = (modalAtivo ? (document.getElementById("modal-edit-pv")?.value || aluno.projeto_vida_2026 || aluno.projeto_vida || aluno.projetoDeVida || aluno.pv || aluno.sonhos || aluno.projetodevida || aluno.projetoVida) : (aluno.projeto_vida_2026 || aluno.projeto_vida || aluno.projetoDeVida || aluno.pv || aluno.sonhos || aluno.projetodevida || aluno.projetoVida)) || "—";
           const evolucao = (modalAtivo ? (document.getElementById("modal-edit-evolucao")?.value || aluno.evolucao) : aluno.evolucao) || "";
 
-          const freqVal = (modalAtivo ? document.getElementById("modal-display-freq-val")?.textContent : null) || aluno.presenca_anual || aluno.presenca_atual || aluno.presenca || "—";
-          const freqData = (modalAtivo ? document.getElementById("modal-display-freq-data")?.textContent : null) || "SED SP";
+          const freqVal = (modalAtivo ? document.getElementById("modal-display-freq-val")?.textContent : null) || aluno.frequencia_atual?.valor || aluno.presenca_anual || aluno.presenca_atual || aluno.presenca || "Sem informação";
+          const freqData = (modalAtivo ? document.getElementById("modal-display-freq-data")?.textContent : null) || "Sem informação";
 
           const isRec = (modalAtivo && document.getElementById("modal-edit-recomposicao"))
             ? document.getElementById("modal-edit-recomposicao").checked
@@ -20050,7 +20085,7 @@ Yasmin Seline`;
         if (document.getElementById("modal-edit-aee")) document.getElementById("modal-edit-aee").checked = false;
 
         const elFreqValNew = document.getElementById("modal-display-freq-val");
-        if (elFreqValNew) elFreqValNew.textContent = "100%";
+        if (elFreqValNew) elFreqValNew.textContent = "Sem informação";
         const elFreqDataNew = document.getElementById("modal-display-freq-data");
         if (elFreqDataNew) elFreqDataNew.textContent = "Novo Cadastro";
 
@@ -20171,7 +20206,7 @@ Yasmin Seline`;
           }
         }
 
-        const fAtualModal = window.parseFreqObj(aluno.frequencia_atual || aluno.presenca_anual, "Sem data SED");
+        const fAtualModal = window.parseFreqObj(aluno.frequencia_atual || aluno.presenca_anual, "Sem informação");
 
         const elFreqVal = document.getElementById("modal-display-freq-val");
         if (elFreqVal) elFreqVal.textContent = fAtualModal.valorStr;
@@ -20183,7 +20218,7 @@ Yasmin Seline`;
         }
 
         const elFreqData = document.getElementById("modal-display-freq-data");
-        if (elFreqData) elFreqData.textContent = fAtualModal.dataStr ? `Data SED: ${fAtualModal.dataStr}` : "Sem data SED";
+        if (elFreqData) elFreqData.textContent = fAtualModal.valorNum !== null && fAtualModal.dataStr && fAtualModal.dataStr !== "Sem informação" ? `Data SED: ${fAtualModal.dataStr}` : "Sem informação";
 
         const roleAtualAjuste = window.obterRoleAtual ? window.obterRoleAtual() : "PROFESSOR";
         const roleNormAjuste = String(roleAtualAjuste).toUpperCase().replace(/-/g, '_').trim();
@@ -22505,7 +22540,7 @@ Yasmin Seline`;
         const nome = (document.getElementById("modal-edit-nome")?.value || alunoBase.nome || "ESTUDANTE").toUpperCase();
         const ra = raHidden || alunoBase.ra || "—";
         const turma = (document.getElementById("modal-edit-turma")?.value || alunoBase.turma || "—").toUpperCase();
-        const freqVal = document.getElementById("modal-display-freq-val")?.textContent || alunoBase.presenca_anual || alunoBase.presenca || "—";
+        const freqVal = document.getElementById("modal-display-freq-val")?.textContent || alunoBase.frequencia_atual?.valor || alunoBase.presenca_anual || alunoBase.presenca || "Sem informação";
         const atrasosVal = document.getElementById("modal-display-atrasos-val")?.textContent || alunoBase.atrasos || "0";
         const mediaVal = document.getElementById("modal-display-media-val")?.textContent || "—";
         const tutor = (document.getElementById("modal-edit-tutor")?.value || alunoBase.tutor || alunoBase.tutor_2027 || alunoBase.tutor_2026 || "—").toUpperCase();
@@ -22608,7 +22643,7 @@ Yasmin Seline`;
         const pv = document.getElementById("modal-edit-pv")?.value || alunoBase.projeto_vida_2026 || alunoBase.projeto_vida || alunoBase.pv || "";
         const recomposicao = document.getElementById("modal-edit-recomposicao")?.checked ?? (alunoBase.recomposicao || false);
         const aee = document.getElementById("modal-edit-aee")?.checked ?? (alunoBase.aee || false);
-        const freqVal = document.getElementById("modal-display-freq-val")?.textContent || alunoBase.presenca_anual || alunoBase.presenca || "—";
+        const freqVal = document.getElementById("modal-display-freq-val")?.textContent || alunoBase.frequencia_atual?.valor || alunoBase.presenca_anual || alunoBase.presenca || "Sem informação";
         const atrasosVal = document.getElementById("modal-display-atrasos-val")?.textContent || alunoBase.atrasos || "0";
         const mediaVal = document.getElementById("modal-display-media-val")?.textContent || "—";
         const mediaSub = document.getElementById("modal-display-media-sub")?.textContent || "";
@@ -23674,10 +23709,17 @@ Yasmin Seline`;
           }
 
           // Verificação no Smart Cache antes de consultar o Banco de Dados
-          // Se o cache tiver menos de 500 alunos ou contiver projeções resumidas (_isResumo), descarta para carregar completos
+          // Se o cache tiver menos de 500 alunos, projeções resumidas (_isResumo) ou dados pré-virada desatualizados, descarta para carregar frescos
+          const anoVigCacheCheck = obterAnoLetivoVigente();
+          const cacheAlunosEhValido = (arr) => {
+            if (!Array.isArray(arr) || arr.length < 500) return false;
+            if (arr.some(a => a && a._isResumo === true)) return false;
+            if (anoVigCacheCheck >= 2027 && arr.some(a => a && Number(a.anoLetivoAtivo || 0) > 0 && Number(a.anoLetivoAtivo) < anoVigCacheCheck)) return false;
+            return true;
+          };
           if (!forceReload && window.smartCache) {
             const alunosEmCache = window.smartCache.get("alunos_cache", 60);
-            if (alunosEmCache && Array.isArray(alunosEmCache) && alunosEmCache.length >= 500 && !alunosEmCache.some(a => a && a._isResumo === true)) {
+            if (cacheAlunosEhValido(alunosEmCache)) {
               window.allStudentsData = alunosEmCache;
               isDataLoaded = true;
             } else {
@@ -23686,7 +23728,7 @@ Yasmin Seline`;
                 const rawLocal = localStorage.getItem("alunos_cache");
                 if (rawLocal) {
                   const parsed = JSON.parse(rawLocal);
-                  if (Array.isArray(parsed) && parsed.length >= 500 && !parsed.some(a => a && a._isResumo === true)) {
+                  if (cacheAlunosEhValido(parsed)) {
                     window.allStudentsData = parsed;
                     isDataLoaded = true;
                   }
@@ -23696,7 +23738,7 @@ Yasmin Seline`;
 
             const ocEmCache = window.smartCache.get("ocorrencias_cache", 60);
             if (ocEmCache && Array.isArray(ocEmCache) && ocEmCache.length > 0) {
-              window.ocorrenciasTopLevel = ocEmCache;
+              window.ocorrenciasTopLevel = ocEmCache.filter(oc => ehRegistroDoAnoVigente(oc));
               window._lastOcorrenciasLoadTs = Date.now();
             }
           }
@@ -24601,6 +24643,47 @@ Yasmin Seline`;
         }
       };
 
+      // Extrai frequência numérica real do ano vigente; retorna null quando não há lançamento (evita falso 0% após Virada de Ano)
+      window.obterPresencaValidaAlunoBa = function(aluno) {
+        if (!aluno) return null;
+        const candidatos = [
+          aluno.frequencia_atual?.valor,
+          aluno.presenca_atual,
+          aluno.presenca,
+          aluno.presenca_anual,
+          aluno.frequencia,
+          aluno.freq_sed,
+          aluno.sed_frequencia,
+          aluno.frequenciaAnual,
+          aluno.presenca_26_06,
+          aluno.presenca_15_06
+        ];
+        for (const raw of candidatos) {
+          if (raw === null || raw === undefined) continue;
+          const str = String(raw).replace("%", "").replace(",", ".").trim();
+          if (!str || str === "-" || str === "—") continue;
+          const num = parseFloat(str);
+          if (!isNaN(num) && isFinite(num)) return num;
+        }
+        return null;
+      };
+
+      window.isAlunoEgressoOuFormado = function(aluno) {
+        if (!aluno) return false;
+        const turmaNorm = String(aluno.turma || "").trim().toUpperCase();
+        const segNorm = String(aluno.segmento || "").trim().toUpperCase();
+        const sitNorm = String(aluno.situacao || aluno.status || "").trim().toUpperCase();
+        return (
+          turmaNorm.includes("EGRESSO") ||
+          turmaNorm.includes("CONCLUINTE") ||
+          turmaNorm.includes("FORMADO") ||
+          segNorm === "EGRESSO" ||
+          sitNorm.includes("EGRESSO") ||
+          sitNorm.includes("CONCLUINTE") ||
+          sitNorm.includes("FORMADO")
+        );
+      };
+
       // Renderizador da Busca Ativa (Otimizado O(N) para Infrequência, 3+ Faltas Consecutivas e Atrasos)
       function renderBuscaAtiva() {
         const bodyRisco = document.getElementById("tabela-busca-ativa-risco-body");
@@ -24625,12 +24708,13 @@ Yasmin Seline`;
 
         ((window.allStudentsData || [])).forEach((aluno) => {
           const ativo = isAlunoAtivo(aluno);
-          const presencaRaw = aluno.presenca ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.frequencia ?? "0";
-          const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
+          const numPresenca = window.obterPresencaValidaAlunoBa(aluno);
           const _searchKey = `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || ""}`.toLowerCase();
 
           if (!ativo) {
-            alunosEvadidos.push({ ...aluno, numPresenca, _searchKey });
+            if (!window.isAlunoEgressoOuFormado(aluno)) {
+              alunosEvadidos.push({ ...aluno, numPresenca, _searchKey });
+            }
             return;
           }
 
@@ -24658,8 +24742,9 @@ Yasmin Seline`;
             _searchKey
           };
 
-          // REGRA DE NEGÓCIO: <= 75% de presença OU 3+ faltas consecutivas vira gatilho de Busca Ativa!
-          if (numPresenca <= 75 || infoFaltas.isGatilho3) {
+          // REGRA DE NEGÓCIO: <= 75% de presença (quando há frequência lançada no ano vigente) OU 3+ faltas consecutivas vira gatilho de Busca Ativa!
+          const isInfrequente = numPresenca !== null && numPresenca <= 75;
+          if (isInfrequente || infoFaltas.isGatilho3) {
             todosAtivos.push(enriched);
           }
           if (infoFaltas.isAlerta2) {
@@ -24668,13 +24753,16 @@ Yasmin Seline`;
         });
 
         // GESTÃO POR EXCEÇÃO: Ordenar do maior risco para o menor (priorizando também quem atingiu 3+ faltas consecutivas)
+        const numOr100 = (v) => (v !== null && v !== undefined && !isNaN(v) ? v : 100);
         todosAtivos.sort((a, b) => {
-          const scoreA = (a.isGatilhoFaltas3 ? -25 : 0) + a.numPresenca - (a.faltasConsecutivas * 2);
-          const scoreB = (b.isGatilhoFaltas3 ? -25 : 0) + b.numPresenca - (b.faltasConsecutivas * 2);
-          return scoreA - scoreB || a.numPresenca - b.numPresenca;
+          const pa = numOr100(a.numPresenca);
+          const pb = numOr100(b.numPresenca);
+          const scoreA = (a.isGatilhoFaltas3 ? -25 : 0) + pa - (a.faltasConsecutivas * 2);
+          const scoreB = (b.isGatilhoFaltas3 ? -25 : 0) + pb - (b.faltasConsecutivas * 2);
+          return scoreA - scoreB || pa - pb;
         });
-        alerta2Faltas.sort((a, b) => a.numPresenca - b.numPresenca);
-        alunosEvadidos.sort((a, b) => a.numPresenca - b.numPresenca);
+        alerta2Faltas.sort((a, b) => numOr100(a.numPresenca) - numOr100(b.numPresenca));
+        alunosEvadidos.sort((a, b) => numOr100(a.numPresenca) - numOr100(b.numPresenca));
 
         window.alunosAlerta2FaltasCache = alerta2Faltas;
 
@@ -24689,8 +24777,8 @@ Yasmin Seline`;
 
         for (let i = 0; i < todosAtivos.length; i++) {
           const al = todosAtivos[i];
-          if (al.numPresenca < 50) countCriticos++;
-          else if (al.numPresenca <= 75) countAtencao++;
+          if (al.numPresenca !== null && al.numPresenca < 50) countCriticos++;
+          else if (al.numPresenca !== null && al.numPresenca <= 75) countAtencao++;
 
           if (al.isGatilhoFaltas3) {
             countGatilhoFaltas3++;
@@ -24775,7 +24863,7 @@ Yasmin Seline`;
                       >
                         ${nomeUpper}
                       </button>
-                      <p class="text-[10px] text-slate-500 font-mono mt-0.5">RA: ${raVal} • Turma: <strong>${turmaUpper}</strong> • Freq: <strong>${item.numPresenca.toFixed(1)}%</strong></p>
+                      <p class="text-[10px] text-slate-500 font-mono mt-0.5">RA: ${raVal} • Turma: <strong>${turmaUpper}</strong> • Freq: <strong>${item.numPresenca !== null && item.numPresenca !== undefined ? item.numPresenca.toFixed(1) + '%' : 'Sem informação'}</strong></p>
                       <p class="text-[10px] text-slate-600 truncate mt-0.5">Tutor PEI: <strong class="text-purple-900">${tutorUpper}</strong></p>
                     </div>
                     <div class="flex flex-col items-end gap-1 shrink-0">
@@ -24863,8 +24951,8 @@ Yasmin Seline`;
                       <p class="text-[10px] text-slate-500 truncate mt-0.5">Tutor: <strong class="text-slate-700">${tutorVal}</strong></p>
                     </div>
                     <div class="flex flex-col items-end gap-1 shrink-0">
-                      <span class="px-2 py-0.5 ${aluno.numPresenca <= 75 ? 'bg-red-600' : 'bg-blue-800'} text-white font-black text-[10px] rounded-md shadow-2xs">
-                        ${aluno.numPresenca.toFixed(1)}%
+                      <span class="px-2 py-0.5 ${aluno.numPresenca !== null && aluno.numPresenca <= 75 ? 'bg-red-600 text-white' : (aluno.numPresenca === null ? 'bg-slate-200 text-slate-600' : 'bg-blue-800 text-white')} font-black text-[10px] rounded-md shadow-2xs">
+                        ${aluno.numPresenca !== null && aluno.numPresenca !== undefined ? aluno.numPresenca.toFixed(1) + '%' : 'Sem informação'}
                       </span>
                       ${aluno.isGatilhoFaltas3 ? `
                         <span class="px-1.5 py-0.5 rounded text-[9px] bg-rose-600 text-white font-black shadow-2xs">
@@ -24926,6 +25014,7 @@ Yasmin Seline`;
 
         // Armazenar alunos ativos em cache global para filtragem instantânea
         window.todosAlunosBuscaAtivaCache = todosAtivos;
+        window._todosAlunosBuscaAtivaReady = true;
         window.filtrarAlunosRiscoBa();
 
         // Render Seção 2: Alunos Saídos / Evadidos (Se a tabela existir)
@@ -25203,17 +25292,15 @@ Yasmin Seline`;
         const filtroEvolucao = document.getElementById("select-filtro-evolucao-faltas-ba")?.value || "TODOS";
         const faixaFreq = window.filtroFaixaFreqBa || "TODOS";
 
-        if (!window.todosAlunosBuscaAtivaCache || window.todosAlunosBuscaAtivaCache.length === 0) {
+        if (!window._todosAlunosBuscaAtivaReady && (!window.todosAlunosBuscaAtivaCache || window.todosAlunosBuscaAtivaCache.length === 0)) {
           const basePool = (window.allStudentsData || []);
           window.todosAlunosBuscaAtivaCache = basePool.filter(aluno => {
             if (!isAlunoAtivo(aluno)) return false;
-            const presencaRaw = aluno.presenca ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.frequencia ?? "0";
-            const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
+            const numPresenca = window.obterPresencaValidaAlunoBa(aluno);
             const infoFaltas = window.obterInfoFaltasConsecutivasAluno(aluno);
-            return numPresenca <= 75 || infoFaltas.isGatilho3;
+            return (numPresenca !== null && numPresenca <= 75) || infoFaltas.isGatilho3;
           }).map(aluno => {
-            const presencaRaw = aluno.presenca ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.frequencia ?? "0";
-            const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
+            const numPresenca = window.obterPresencaValidaAlunoBa(aluno);
             const infoFaltas = window.obterInfoFaltasConsecutivasAluno(aluno);
             const _searchKey = `${aluno.nome || ""} ${aluno.ra || ""} ${aluno.turma || ""} ${aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || ""}`.toLowerCase();
             return {
@@ -25227,7 +25314,8 @@ Yasmin Seline`;
               _searchKey
             };
           });
-          window.todosAlunosBuscaAtivaCache.sort((a, b) => a.numPresenca - b.numPresenca);
+          window.todosAlunosBuscaAtivaCache.sort((a, b) => (a.numPresenca ?? 100) - (b.numPresenca ?? 100));
+          window._todosAlunosBuscaAtivaReady = true;
         }
 
         // Garante que o mapa O(1) de contatos está sincronizado
@@ -25245,11 +25333,11 @@ Yasmin Seline`;
         } else if (faixaFreq === "PENDENTE_CIENCIA_FALTAS") {
           lista = lista.filter(a => a.isGatilhoFaltas3 && !a.isFamiliaCienteFaltas);
         } else if (faixaFreq === "CRITICO") {
-          lista = lista.filter(a => a.numPresenca < 50);
+          lista = lista.filter(a => a.numPresenca !== null && a.numPresenca < 50);
         } else if (faixaFreq === "ATENCAO") {
-          lista = lista.filter(a => a.numPresenca >= 50 && a.numPresenca <= 75);
+          lista = lista.filter(a => a.numPresenca !== null && a.numPresenca >= 50 && a.numPresenca <= 75);
         } else if (faixaFreq === "ACOMPANHAMENTO") {
-          lista = lista.filter(a => a.numPresenca > 75);
+          lista = lista.filter(a => a.numPresenca !== null && a.numPresenca > 75);
         } else if (faixaFreq === "PAROU_FALTAR") {
           lista = lista.filter(a => a.parou_de_faltar || a.tendencia_frequencia_status === 'PAROU_DE_FALTAR');
         } else if (faixaFreq === "CONTINUA_FALTANDO") {
@@ -25459,8 +25547,8 @@ Yasmin Seline`;
               <td class="p-3 text-center whitespace-nowrap">${slaSelectHtml}</td>
               <td class="p-3 text-center whitespace-nowrap">
                 <div class="flex flex-col items-center gap-1">
-                  <span class="inline-block px-2.5 py-0.5 rounded-md font-black text-xs border ${freqBadgeStyle}">
-                    ${aluno.numPresenca.toFixed(1)}%
+                  <span class="inline-block px-2.5 py-0.5 rounded-md font-black text-xs border ${aluno.numPresenca === null ? 'bg-slate-100 text-slate-500 border-slate-200 font-medium italic' : freqBadgeStyle}">
+                    ${aluno.numPresenca !== null && aluno.numPresenca !== undefined ? aluno.numPresenca.toFixed(1) + '%' : 'Sem informação'}
                   </span>
                   ${(aluno.parou_de_faltar || aluno.tendencia_frequencia_status === 'PAROU_DE_FALTAR') ? `
                     <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] bg-emerald-100 text-emerald-900 border border-emerald-300 font-black shadow-2xs" title="${aluno.dias_seguidos_presente ? aluno.dias_seguidos_presente + ' dias seguidos presente' : 'Retomou presença'}">
@@ -25674,8 +25762,8 @@ Yasmin Seline`;
         const dataHojeExtenso = agora.toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" });
         const tutorNome = (aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "A DEFINIR PELA COORDENAÇÃO").toUpperCase();
         const responsavelNome = (aluno.responsavel || aluno.filiacao_1 || "RESPONSÁVEL LEGAL").toUpperCase();
-        const presencaRaw = aluno.presenca ?? aluno.presenca_anual ?? aluno.presenca_26_06 ?? aluno.presenca_15_06 ?? aluno.frequencia ?? "0";
-        const numPresenca = parseFloat(String(presencaRaw).replace("%", "").replace(",", ".").trim()) || 0;
+        const numPresencaValida = typeof window.obterPresencaValidaAlunoBa === "function" ? window.obterPresencaValidaAlunoBa(aluno) : null;
+        const presencaFormatadaTermo = numPresencaValida !== null ? `${numPresencaValida.toFixed(1)}%` : "Sem informação";
 
         const listaDatasHtml = (info.datasConsecutivas && info.datasConsecutivas.length > 0)
           ? info.datasConsecutivas.map((dtIso, idx) => {
@@ -25704,7 +25792,7 @@ Yasmin Seline`;
             <div style="border: 1px solid #000; padding: 12px; margin-bottom: 16px; font-size: 12px; background: #f8fafc;">
               <p style="margin: 2px 0;"><strong>ESTUDANTE:</strong> ${(aluno.nome || "").toUpperCase()} &nbsp;|&nbsp; <strong>RA:</strong> ${aluno.ra || "-"} &nbsp;|&nbsp; <strong>TURMA:</strong> ${(aluno.turma || "-").toUpperCase()}</p>
               <p style="margin: 2px 0;"><strong>RESPONSÁVEL LEGAL:</strong> ${responsavelNome} &nbsp;|&nbsp; <strong>CONTATO:</strong> ${aluno.telefone || "-"}</p>
-              <p style="margin: 2px 0;"><strong>PROFESSOR(A) TUTOR(A) PEI:</strong> ${tutorNome} &nbsp;|&nbsp; <strong>FREQ. ANUAL SED:</strong> ${numPresenca.toFixed(1)}%</p>
+              <p style="margin: 2px 0;"><strong>PROFESSOR(A) TUTOR(A) PEI:</strong> ${tutorNome} &nbsp;|&nbsp; <strong>FREQ. ANUAL SED:</strong> ${presencaFormatadaTermo}</p>
             </div>
 
             <p style="text-align: justify; font-size: 13px; margin-bottom: 12px;">
@@ -27333,7 +27421,7 @@ Yasmin Seline`;
 
       // Função utilitária para converter e formatar porcentagem de frequência (ex: 0.86 -> "86%")
       function formatarPresencaVal(val) {
-        if (val === undefined || val === null || val === "") return "0%";
+        if (val === undefined || val === null || val === "" || val === "—" || val === "-") return "Sem informação";
         let numVal = NaN;
 
         if (typeof val === "number") {
@@ -27343,13 +27431,14 @@ Yasmin Seline`;
           }
         } else {
           let strVal = String(val).trim().replace("%", "").replace(",", ".");
+          if (!strVal) return "Sem informação";
           numVal = parseFloat(strVal);
           if (!isNaN(numVal) && numVal <= 1 && numVal > 0) {
             numVal = numVal * 100;
           }
         }
 
-        if (isNaN(numVal)) return "0%";
+        if (isNaN(numVal)) return "Sem informação";
         let formatted = numVal.toFixed(1) + "%";
         return formatted.replace(".0%", "%");
       }

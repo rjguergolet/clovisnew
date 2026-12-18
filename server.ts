@@ -2782,6 +2782,10 @@ async function startServer() {
         : undefined;
     delete queryParams._include;
 
+    const includeHistorico = String(queryParams._includeHistorico || queryParams.includeHistorico || '').trim() === '1';
+    delete queryParams._includeHistorico;
+    delete queryParams.includeHistorico;
+
     let sort: Record<string, any> | undefined;
     if (queryParams._sort) {
       const sortField = String(queryParams._sort);
@@ -2859,7 +2863,7 @@ async function startServer() {
         }
       }
 
-      let docs = await getDocs(collection, queryParams, { limit, sort, include });
+      let docs = await getDocs(collection, queryParams, { limit, sort, include, includeHistorico });
 
       if (realColGet === 'usuarios') {
         const realUserUsuariosGet = await resolveRealAuthenticatedUser(req);
@@ -3141,7 +3145,7 @@ async function startServer() {
           anoLetivoRegistro: 1, encerradoNaVirada: 1, arquivadoVirada: 1, anoCorteVigencia: 1
         };
         const recentesRaw = await db.collection('ocorrencias')
-          .find({}, { projection: ocProjection })
+          .find({ encerradoNaVirada: { $ne: true }, arquivadoVirada: { $ne: true } }, { projection: ocProjection })
           .sort({ _id: -1 })
           .limit(200)
           .toArray();
@@ -7527,6 +7531,9 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         })
         .filter((g: any) => {
           if (!g || !g.chaveDocumento) return false;
+          if (g.encerradoNaVirada === true || g.arquivadoVirada === true) return false;
+          const anoGuia = Number(g.anoLetivo || g.ano || 0);
+          if (anoGuia >= 2020 && anoGuia !== anoAtual) return false;
           if (effectivePodeVerTodos) return true;
           const sameEmail =
             Boolean(g.professorEmail || g.createdByEmail) &&
@@ -9264,23 +9271,48 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           tutoria: '',
           tutor2026: '',
           professorTutor: '',
-          // 5. Zerar frequência e alertas vigentes para o novo ano letivo (histórico preservado em historico_frequencia_anos)
+          // 5. Zerar frequência, faltas consecutivas e alertas vigentes para o novo ano letivo (histórico preservado em historico_frequencia_anos)
           presenca_anual: '',
           presenca_26_06: '',
           presenca_15_06: '',
           presenca_1_sem: '',
           presenca_2_sem: '',
           presenca_atual: '',
+          presenca_anterior: '',
           presenca: '',
+          frequencia: '',
+          freq_sed: '',
+          sed_frequencia: '',
+          frequenciaAnual: '',
           frequencia_atual: null,
           frequencia_anterior: null,
           frequencia_ajustada_direcao: false,
           motivo_ajuste_frequencia: '',
           justificativa_ajuste_frequencia: '',
+          ultima_atualizacao_freq: '',
+          data_atualizacao_sed: '',
+          ultima_auditoria_sed: '',
+          data_auditoria_sed: '',
+          dataAuditoriaFreq: '',
+          dataAtualizacaoFreq: '',
+          ultima_atualizacao_notas: '',
+          dias_seguidos_faltando: 0,
+          dias_seguidos_presente: 0,
+          faltasConsecutivas: 0,
+          faltas_consecutivas: 0,
+          parou_de_faltar: false,
+          continua_faltando: false,
+          tendencia_frequencia_status: '',
+          ciencia_faltas_consecutivas_data: '',
+          termo_ciencia_faltas_emitido: false,
           historico_presenca: [],
           atrasos: 0,
+          totalAtrasos: 0,
+          total_atrasos: 0,
           sla_busca_ativa: '',
-          ultimo_contato_ba: ''
+          busca_ativa_status: '',
+          ultimo_contato_ba: '',
+          conselho_final: null
         };
 
         if (Array.isArray(al.ocorrencias)) updateSet.ocorrencias = marcarArrayEncerrado(al.ocorrencias);
@@ -9380,7 +9412,8 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         'atas_escolares',
         'historico_atrasos',
         'professores_anotacoes',
-        'fechamento_notas'
+        'fechamento_notas',
+        'guias_aprendizagem'
       ];
 
       const opCounts = await Promise.all(

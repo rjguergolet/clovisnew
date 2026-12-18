@@ -13,6 +13,7 @@ import {
   orderBy
 } from '../lib/database';
 import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
+import { ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
 import { registrarLogAuditoria } from '../modules/auditLogger';
 import { getAuthHeaders } from '../lib/mongoAuthBridge';
 import {
@@ -344,73 +345,13 @@ export default function Professores({ userRole }) {
       let local = [];
       try {
         const raw = localStorage.getItem('professores_anotacoes_cache');
-        if (raw) local = JSON.parse(raw);
-      } catch (e) {}
-      if (!local || local.length === 0) {
-        // Mock inicial demonstrando perfeitamente a hierarquia (Diretor: 1, Vice: 2, CGPG: 3, PAAC: 4)
-        const agora = new Date().toISOString();
-        local = [
-          {
-            id: 'anot-1',
-            professorId: 'usr-prof-1',
-            professorNome: 'Prof. Carlos Silva',
-            categoria: 'desempenho',
-            titulo: 'Avaliação da Prova Paulista e Metas do Bimestre',
-            descricao: 'Acompanhamento do plano de recomposição de aprendizagem em álgebra com os 9ºs anos.',
-            acoesTomadas: 'Reforço semanal às terças-feiras no contraturno com monitoria.',
-            autorNome: 'Diretor Escolar',
-            autorEmail: 'diretor@clovis.com',
-            autorCargo: 'DIRETOR',
-            autorNivel: 1,
-            criadoEm: agora
-          },
-          {
-            id: 'anot-2',
-            professorId: 'usr-prof-2',
-            professorNome: 'Profa. Beatriz Costa',
-            categoria: 'frequencia',
-            titulo: 'Acompanhamento de Atestados e Substituições',
-            descricao: 'Organização das aulas atribuídas e alinhamento das atividades de leitura compartilhada.',
-            acoesTomadas: 'Aulas repostas e registradas no diário de classe.',
-            autorNome: 'Vice-Diretor Escolar',
-            autorEmail: 'vice@clovis.com',
-            autorCargo: 'VICE_DIRETOR',
-            autorNivel: 2,
-            criadoEm: agora
-          },
-          {
-            id: 'anot-3',
-            professorId: 'usr-prof-1',
-            professorNome: 'Prof. Carlos Silva',
-            categoria: 'pedagogico',
-            titulo: 'Alinhamento dos Guias de Aprendizagem',
-            descricao: 'Revisão dos instrumentos avaliativos e nivelamento das habilidades prioritárias.',
-            acoesTomadas: 'Ajuste nos materiais de apoio do CMSP e nivelamento pedagógico.',
-            autorNome: 'Coordenador CGPG',
-            autorEmail: 'cgpg@clovis.com',
-            autorCargo: 'CGPG',
-            autorNivel: 3,
-            criadoEm: agora
-          },
-          {
-            id: 'anot-4',
-            professorId: 'usr-prof-3',
-            professorNome: 'Prof. Marcos Oliveira',
-            categoria: 'pedagogico',
-            titulo: 'Oficina Curricular e Apoio em Sala',
-            descricao: 'Acompanhamento direto em sala com o projeto temático sobre patrimônio histórico e cidadania.',
-            acoesTomadas: 'Elaboração de roteiro de pesquisa conjunta com os estudantes.',
-            autorNome: 'Professor PAAC',
-            autorEmail: 'paac@clovis.com',
-            autorCargo: 'PAAC',
-            autorNivel: 4,
-            criadoEm: agora
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            local = parsed.filter(item => ehRegistroDoAnoVigente(item));
           }
-        ];
-        try {
-          localStorage.setItem('professores_anotacoes_cache', JSON.stringify(local));
-        } catch (e) {}
-      }
+        }
+      } catch (e) {}
       setAnotacoes(local);
       setLoading(false);
     };
@@ -423,7 +364,10 @@ export default function Professores({ userRole }) {
         snapshot => {
           const list = [];
           snapshot.forEach(docSnap => {
-            list.push({ id: docSnap.id, ...docSnap.data() });
+            const item = { id: docSnap.id, ...docSnap.data() };
+            if (ehRegistroDoAnoVigente(item)) {
+              list.push(item);
+            }
           });
           setAnotacoes(list);
           try {
@@ -457,6 +401,7 @@ export default function Professores({ userRole }) {
   // Viewer Nível 5 (Secretaria) -> Vê APENAS autorNivel 5 (anotações da própria secretaria, sem ver as da equipe gestora)
   const anotacoesPermitidas = useMemo(() => {
     return anotacoes.filter(item => {
+      if (!ehRegistroDoAnoVigente(item)) return false;
       if (viewerNivel <= 2) {
         return true;
       }

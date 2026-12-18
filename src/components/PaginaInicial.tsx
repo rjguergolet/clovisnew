@@ -2310,11 +2310,15 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                               </p>
                             </div>
                             <span
-                              className={`tabular-nums font-bold shrink-0 ${
-                                al._freqNum !== null && al._freqNum < 75 ? 'text-rose-700' : 'text-emerald-700'
+                              className={`tabular-nums shrink-0 ${
+                                al._freqNum === null
+                                  ? 'text-slate-400 italic font-medium text-[11px]'
+                                  : al._freqNum < 75
+                                  ? 'font-bold text-rose-700'
+                                  : 'font-bold text-emerald-700'
                               }`}
                             >
-                              {al._freqNum !== null ? `${al._freqNum.toFixed(1).replace('.', ',')}%` : '—'}
+                              {al._freqNum !== null ? `${al._freqNum.toFixed(1).replace('.', ',')}%` : 'Sem informação'}
                             </span>
                           </button>
                         ))}
@@ -2356,9 +2360,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                         </div>
                         {alunosBuscaAtiva.length === 0 ? (
                           <p className="p-6 text-center text-xs text-slate-500">
-                            {modoVisualizacao === 'foco'
-                              ? 'Ative o modo Analítico para listar toda a Busca Ativa.'
-                              : 'Nenhum estudante em risco neste filtro.'}
+                            Nenhum estudante em Busca Ativa no momento.
                           </p>
                         ) : (
                           <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
