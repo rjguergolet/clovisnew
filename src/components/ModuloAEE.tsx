@@ -606,7 +606,13 @@ export default function ModuloAEE() {
   useEffect(() => {
     const onRoleUpdate = () => {
       const novoUser = lerUsuarioAtual();
-      setUsuarioAtual(novoUser);
+      setUsuarioAtual((prev) =>
+        prev.nome === novoUser.nome &&
+        prev.email === novoUser.email &&
+        prev.roleNorm === novoUser.roleNorm
+          ? prev
+          : novoUser
+      );
     };
     window.addEventListener('taborrolechange', onRoleUpdate);
     window.addEventListener('clovis_role_changed', onRoleUpdate);

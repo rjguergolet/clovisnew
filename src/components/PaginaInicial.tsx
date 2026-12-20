@@ -264,14 +264,30 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
 
   // Sincronização Global com authHelper (Sem simulação local isolada!)
   useEffect(() => {
+    let lastUserSig = '';
+    let lastSimSig = '';
+    let lastDirFlag: boolean | null = null;
     const syncUser = () => {
       const u =
         typeof window.obterIdentificacaoUsuarioCompleta === 'function'
           ? window.obterIdentificacaoUsuarioCompleta()
           : obterUsuarioAtivoCompleto();
-      setCurrentUser(u);
-      setSimuladoGlobal(obterUsuarioSimulado());
-      setEhDiretorRealState(isDiretorReal());
+      const sim = obterUsuarioSimulado();
+      const dir = isDiretorReal();
+      const uSig = `${u?.email || ''}|${u?.cargo || ''}|${u?.nome || ''}|${u?.professorVinculado || ''}`;
+      const simSig = sim ? `${sim.email || ''}|${sim.roleNorm || sim.cargo || ''}|${sim.nome || ''}` : '';
+      if (uSig !== lastUserSig) {
+        lastUserSig = uSig;
+        setCurrentUser(u);
+      }
+      if (simSig !== lastSimSig) {
+        lastSimSig = simSig;
+        setSimuladoGlobal(sim);
+      }
+      if (dir !== lastDirFlag) {
+        lastDirFlag = dir;
+        setEhDiretorRealState(dir);
+      }
     };
 
     const handleLogoChanged = (e: any) => {
@@ -434,15 +450,17 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
             timestamp: Date.now()
           };
           window.__clovisHomeCache = newCache;
-          try {
-            sessionStorage.setItem(
-              'clovis_home_cache',
-              JSON.stringify({
-                ...newCache,
-                ocorrencias: apiMode === 'foco' ? listaO : listaO.slice(0, 300)
-              })
-            );
-          } catch {}
+          setTimeout(() => {
+            try {
+              sessionStorage.setItem(
+                'clovis_home_cache',
+                JSON.stringify({
+                  ...newCache,
+                  ocorrencias: apiMode === 'foco' ? listaO : listaO.slice(0, 300)
+                })
+              );
+            } catch {}
+          }, 80);
         }
       } catch (err) {
         console.warn('[PaginaInicial] Fallback para consultas individuais:', err);
@@ -639,24 +657,39 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
       list.push({ ...u, nome: String(u.nome).trim() });
     });
 
-    horarios.forEach((h) => {
-      const p = String(h.professor || '').trim();
-      if (!p) return;
-      const matched = matchUsuarioComProfessor(p, list);
+    const byNormName = new Map<string, any>();
+    list.forEach((item) => {
+      const k = normalizeTeacherName(item.nome);
+      if (k && !byNormName.has(k)) byNormName.set(k, item);
+    });
+
+    const uniqueHorarioProfs = new Map<string, { raw: string; disciplina: string }>();
+    for (let i = 0; i < horarios.length; i++) {
+      const h = horarios[i];
+      const p = String(h?.professor || '').trim();
+      if (!p) continue;
+      const pNorm = normalizeTeacherName(p);
+      if (pNorm && !uniqueHorarioProfs.has(pNorm)) {
+        uniqueHorarioProfs.set(pNorm, { raw: p, disciplina: h.disciplina || '' });
+      }
+    }
+
+    uniqueHorarioProfs.forEach(({ raw, disciplina }, pNorm) => {
+      const matched = byNormName.get(pNorm) || matchUsuarioComProfessor(raw, list);
       if (matched) {
-        if (!matched.disciplina && h.disciplina) matched.disciplina = h.disciplina;
-      } else {
-        const pNorm = normalizeTeacherName(p);
-        if (pNorm && !seenNames.has(pNorm)) {
-          seenNames.add(pNorm);
-          list.push({
-            id: `h-prof-${pNorm}`,
-            nome: p,
-            cargo: 'PROFESSOR',
-            email: '',
-            disciplina: h.disciplina || ''
-          });
-        }
+        if (!matched.disciplina && disciplina) matched.disciplina = disciplina;
+        if (!byNormName.has(pNorm)) byNormName.set(pNorm, matched);
+      } else if (!seenNames.has(pNorm)) {
+        seenNames.add(pNorm);
+        const novo = {
+          id: `h-prof-${pNorm}`,
+          nome: raw,
+          cargo: 'PROFESSOR',
+          email: '',
+          disciplina
+        };
+        list.push(novo);
+        byNormName.set(pNorm, novo);
       }
     });
 

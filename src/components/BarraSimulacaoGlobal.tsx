@@ -39,8 +39,15 @@ export default function BarraSimulacaoGlobal() {
   const [expandido, setExpandido] = useState(false);
 
   const sincronizar = useCallback(() => {
-    setEhDiretorReal(isDiretorReal());
-    setSimulado(obterUsuarioSimulado());
+    const nextDir = isDiretorReal();
+    setEhDiretorReal((prev) => (prev === nextDir ? prev : nextDir));
+    const nextSim = obterUsuarioSimulado();
+    setSimulado((prev: any) => {
+      if (prev === nextSim) return prev;
+      if (!prev || !nextSim) return nextSim;
+      if (prev.email === nextSim.email && prev.role === nextSim.role && prev.nome === nextSim.nome) return prev;
+      return nextSim;
+    });
   }, []);
 
   useEffect(() => {

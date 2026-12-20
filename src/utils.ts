@@ -287,25 +287,79 @@ export function normalizeHorarioItem(item: any): any {
   };
 }
 
+const CDN_LIB_URLS: Record<'XLSX' | 'pdfjsLib' | 'Chart' | 'Papa', string> = {
+  XLSX: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+  pdfjsLib: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+  Papa: 'https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js',
+  Chart: 'https://cdn.jsdelivr.net/npm/chart.js'
+};
+
+const pendingLibLoads: Partial<Record<'XLSX' | 'pdfjsLib' | 'Chart' | 'Papa', Promise<any>>> = {};
+
 export async function garantirBibliotecaDisponivel(
   nome: 'XLSX' | 'pdfjsLib' | 'Chart' | 'Papa',
-  maxEsperaMs = 5000
+  maxEsperaMs = 10000
 ): Promise<any> {
   if (typeof window === 'undefined') return null;
-  if ((window as any)[nome]) return (window as any)[nome];
+  if ((window as any)[nome]) {
+    if (nome === 'pdfjsLib' && (window as any).pdfjsLib?.GlobalWorkerOptions && !(window as any).pdfjsLib.GlobalWorkerOptions.workerSrc) {
+      (window as any).pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+    return (window as any)[nome];
+  }
 
-  const inicio = Date.now();
-  return new Promise((resolve, reject) => {
-    const checkInterval = setInterval(() => {
+  if (pendingLibLoads[nome]) {
+    return pendingLibLoads[nome];
+  }
+
+  const url = CDN_LIB_URLS[nome];
+  const loadPromise = new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => {
+      delete pendingLibLoads[nome];
+      reject(new Error(`Biblioteca ${nome} não carregou a tempo.`));
+    }, maxEsperaMs);
+
+    const finish = () => {
+      window.clearTimeout(timeout);
       if ((window as any)[nome]) {
-        clearInterval(checkInterval);
+        if (nome === 'pdfjsLib' && (window as any).pdfjsLib?.GlobalWorkerOptions) {
+          (window as any).pdfjsLib.GlobalWorkerOptions.workerSrc =
+            'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        }
         resolve((window as any)[nome]);
-      } else if (Date.now() - inicio > maxEsperaMs) {
-        clearInterval(checkInterval);
-        reject(new Error(`Biblioteca ${nome} não carregou a tempo.`));
+      } else {
+        delete pendingLibLoads[nome];
+        reject(new Error(`Biblioteca ${nome} carregou sem expor o objeto global.`));
       }
-    }, 50);
+    };
+
+    const existing = document.querySelector(`script[data-lazy-lib="${nome}"]`) as HTMLScriptElement | null;
+    if (existing) {
+      existing.addEventListener('load', finish, { once: true });
+      existing.addEventListener('error', () => {
+        window.clearTimeout(timeout);
+        delete pendingLibLoads[nome];
+        reject(new Error(`Falha ao baixar biblioteca ${nome}.`));
+      }, { once: true });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = url;
+    script.async = true;
+    script.setAttribute('data-lazy-lib', nome);
+    script.onload = finish;
+    script.onerror = () => {
+      window.clearTimeout(timeout);
+      delete pendingLibLoads[nome];
+      reject(new Error(`Falha ao baixar biblioteca ${nome}.`));
+    };
+    document.head.appendChild(script);
   });
+
+  pendingLibLoads[nome] = loadPromise;
+  return loadPromise;
 }
 
 export function debounce<T extends (...args: any[]) => any>(fn: T, delay = 180): (...args: Parameters<T>) => void {

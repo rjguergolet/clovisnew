@@ -293,7 +293,7 @@ export default function Professores({ userRole }) {
         deduplicated.sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR'));
         setProfessores(deduplicated);
         try {
-          localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(deduplicated));
+          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('usuarios_cadastrados_cache', deduplicated) : localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(deduplicated)));
         } catch (e) {}
         return;
       }
@@ -323,7 +323,7 @@ export default function Professores({ userRole }) {
           { id: 'usr-prof-3', nome: 'Prof. Marcos Oliveira', email: 'marcos.oliveira@clovis.com', senha: 'Clovis@2026', cargo: 'PROFESSOR', nivel: 'PROFESSOR', disciplina: 'História', ativo: true }
         ];
         try {
-          localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(localList));
+          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('usuarios_cadastrados_cache', localList) : localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(localList)));
         } catch (e) {}
       }
     }
@@ -371,7 +371,7 @@ export default function Professores({ userRole }) {
           });
           setAnotacoes(list);
           try {
-            localStorage.setItem('professores_anotacoes_cache', JSON.stringify(list));
+            (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('professores_anotacoes_cache', list) : localStorage.setItem('professores_anotacoes_cache', JSON.stringify(list)));
           } catch (e) {}
           setLoading(false);
         },
@@ -533,7 +533,7 @@ export default function Professores({ userRole }) {
         return matchId || matchEmail ? { ...u, ...patch } : u;
       });
       try {
-        localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('usuarios_cadastrados_cache', updated) : localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated)));
       } catch (e) {}
       if (typeof window !== 'undefined') window.usuariosCache = [...updated];
       return updated;
@@ -641,7 +641,7 @@ export default function Professores({ userRole }) {
           return matchId || matchEmail ? { ...u, ...patch } : u;
         });
         try {
-          localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated));
+          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('usuarios_cadastrados_cache', updated) : localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(updated)));
         } catch (e) {}
         if (typeof window !== 'undefined') window.usuariosCache = [...updated];
         return updated;
@@ -796,7 +796,7 @@ export default function Professores({ userRole }) {
         ? prev.map(item => (item.id === form.id ? novaMentoria : item))
         : [novaMentoria, ...prev];
       try {
-        localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('professores_anotacoes_cache', atualizado) : localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado)));
       } catch (e) {}
       return atualizado;
     });
@@ -1108,7 +1108,7 @@ export default function Professores({ userRole }) {
         setAnotacoes(prev => {
           const atualizado = [...novasAnotacoesCriadas, ...prev];
           try {
-            localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado));
+            (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('professores_anotacoes_cache', atualizado) : localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado)));
           } catch (cacheErr) {}
           return atualizado;
         });
@@ -1200,7 +1200,7 @@ export default function Professores({ userRole }) {
         atualizado = [novaAnotacao, ...prev];
       }
       try {
-        localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('professores_anotacoes_cache', atualizado) : localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado)));
       } catch (e) {}
       return atualizado;
     });
@@ -1249,7 +1249,7 @@ export default function Professores({ userRole }) {
     setAnotacoes(prev => {
       const atualizado = prev.filter(item => item.id !== anotacao.id);
       try {
-        localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('professores_anotacoes_cache', atualizado) : localStorage.setItem('professores_anotacoes_cache', JSON.stringify(atualizado)));
       } catch (e) {}
       return atualizado;
     });
@@ -1339,7 +1339,7 @@ export default function Professores({ userRole }) {
       }
       atualizado.sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
       try {
-        localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(atualizado));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('usuarios_cadastrados_cache', atualizado) : localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(atualizado)));
       } catch (e) {}
       if (typeof window !== 'undefined') {
         window.usuariosCache = [...atualizado];

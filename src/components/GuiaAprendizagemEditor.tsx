@@ -274,7 +274,14 @@ export default function GuiaAprendizagemEditor() {
 
   // Reage imediatamente ao simulador de cargo do Diretor
   useEffect(() => {
-    const syncRole = () => setUsuarioAtual(lerUsuarioAtual());
+    const syncRole = () => {
+      const next = lerUsuarioAtual();
+      setUsuarioAtual((prev) =>
+        prev.nome === next.nome && prev.email === next.email && prev.roleNorm === next.roleNorm
+          ? prev
+          : next
+      );
+    };
     window.addEventListener('taborrolechange', syncRole);
     window.addEventListener('clovis_role_changed', syncRole);
     window.addEventListener('storage', syncRole);

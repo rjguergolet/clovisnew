@@ -540,7 +540,11 @@ export default function PresencaDiariaIA() {
     window.addEventListener('database-collection-changed', onRealtimeChamada);
 
     const syncInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !autoSaveInFlightRef.current) {
+      if (
+        document.visibilityState === 'visible' &&
+        (window as any).currentActiveTab === 'presenca-diaria' &&
+        !autoSaveInFlightRef.current
+      ) {
         carregarDoBanco(true);
       }
     }, SYNC_REMOTO_INTERVAL_MS);

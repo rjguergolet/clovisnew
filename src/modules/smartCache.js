@@ -117,26 +117,52 @@ class SmartCacheManager {
   }
 
   /**
+   * Persiste qualquer chave bruta no localStorage com debounce e agendamento ocioso (zero travamento de clique).
+   * Ignora payloads maiores que 350 KB para manter a thread principal livre.
+   */
+  persistLocalAsync(rawKey, data, maxBytes = 350_000) {
+    if (!rawKey) return;
+    if (!this._pendingAsyncWrites) this._pendingAsyncWrites = new Map();
+    if (this._pendingAsyncWrites.has(rawKey)) {
+      clearTimeout(this._pendingAsyncWrites.get(rawKey));
+    }
+    const timer = setTimeout(() => {
+      this._pendingAsyncWrites.delete(rawKey);
+      const writeNow = () => {
+        try {
+          const serialized = typeof data === 'string' ? data : JSON.stringify(data);
+          if (serialized.length <= maxBytes) {
+            localStorage.setItem(rawKey, serialized);
+          }
+        } catch (e) {
+          this.limparChavesAntigas();
+        }
+      };
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(writeNow, { timeout: 1500 });
+      } else {
+        writeNow();
+      }
+    }, 180);
+    this._pendingAsyncWrites.set(rawKey, timer);
+  }
+
+  /**
    * Armazena dados no cache (Memória e localStorage)
    * @param {string} key - Chave do recurso
    * @param {any} data - Dados a serem cacheados
    */
   set(key, data) {
     const timestamp = Date.now();
-    // Guardar em memória
+    // Guardar imediatamente em RAM (0ms, sem serialização bloqueante)
     this.memoryStore.set(key, { data, timestamp });
 
-    // Guardar em localStorage com segurança de quota (evita travar a thread principal com payloads gigantes)
-    try {
-      const serialized = JSON.stringify({ timestamp, data });
-      if (serialized.length <= 1_800_000) {
-        localStorage.setItem(this.prefix + key, serialized);
-      }
-    } catch (e) {
-      // Se localStorage estiver cheio, tentar limpar chaves antigas
-      console.warn(`[SmartCache] Aviso ao salvar em disco ${key}:`, e);
-      this.limparChavesAntigas();
+    // Coleções muito grandes ficam apenas em RAM (evita congelar a interface com JSON.stringify/localStorage síncrono)
+    if (key === 'alunos_cache' || key === 'horarios_cache' || (Array.isArray(data) && data.length > 250)) {
+      return;
     }
+
+    this.persistLocalAsync(this.prefix + key, { timestamp, data }, 250_000);
   }
 
   /**
@@ -184,13 +210,6 @@ class SmartCacheManager {
    */
   registrarEconomia(qtd = 1) {
     this.leiturasEconomizadas += qtd;
-    try {
-      localStorage.setItem('clovis_leituras_poupadas_count', String(this.leiturasEconomizadas));
-      const badgeCountEl = document.getElementById('badge-leituras-poupadas');
-      if (badgeCountEl) {
-        badgeCountEl.textContent = `${this.leiturasEconomizadas} leituras poupadas`;
-      }
-    } catch (e) {}
   }
 
   /**
@@ -322,6 +341,9 @@ if (typeof window !== 'undefined') {
       smartCache.invalidateAll();
     }
   });
+  window.clovisSaveLocalAsync = (rawKey, data, maxBytes = 350_000) => {
+    smartCache.persistLocalAsync(rawKey, data, maxBytes);
+  };
 }
 
 export default smartCache;

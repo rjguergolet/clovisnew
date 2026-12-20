@@ -101,7 +101,9 @@ const inFlightGetDocs = new Map<string, Promise<MongoQuerySnapshot<any>>>();
 const shortGetDocsCache = new Map<string, { snap: MongoQuerySnapshot<any>; ts: number }>();
 const inFlightGetDoc = new Map<string, Promise<MongoDocumentSnapshot<any>>>();
 const shortGetDocCache = new Map<string, { snap: MongoDocumentSnapshot<any>; ts: number }>();
-const SHORT_CACHE_TTL_MS = 60_000;
+// TTL de 10 minutos em RAM no cliente: toda mutação local ou remota (SSE/BroadcastChannel) já invalida instantaneamente a coleção afetada
+const SHORT_CACHE_TTL_MS = 10 * 60_000;
+const lastKnownCollectionVersions: Record<string, number> = {};
 
 export function invalidateClientCollectionCache(collectionName: string) {
   if (!collectionName) return;
@@ -130,10 +132,13 @@ function scheduleRefreshListenersForCollection(canonicalCol: string, specificDoc
   }
   const timer = setTimeout(() => {
     notifyDebounceTimers.delete(canonicalCol);
+    // Invalida uma única vez antes de disparar os listeners para que todos compartilhem a MESMA requisição em voo (inFlightGetDocs)
+    invalidateClientCollectionCache(canonicalCol);
+
     const colListeners = listeners.get(canonicalCol);
     if (colListeners && colListeners.size > 0) {
       for (const entry of Array.from(colListeners)) {
-        getDocs(entry.target, { bypassCache: true })
+        getDocs(entry.target)
           .then((snap) => entry.onNext(snap))
           .catch((err) => entry.onError?.(err));
       }
@@ -159,7 +164,7 @@ function scheduleRefreshListenersForCollection(canonicalCol: string, specificDoc
         }
       }
     }
-  }, 60);
+  }, 150);
   notifyDebounceTimers.set(canonicalCol, timer);
 }
 
@@ -243,6 +248,15 @@ export function ensureRealtimeSyncConnected() {
           if (payload.seq && Number(payload.seq) > lastRealtimeSeq) {
             lastRealtimeSeq = Number(payload.seq);
           }
+          if (payload.versions && typeof payload.versions === 'object') {
+            for (const [colKey, ver] of Object.entries(payload.versions)) {
+              const canonical = resolveClientCollectionName(colKey);
+              const vNum = Number(ver) || 0;
+              if (vNum > (lastKnownCollectionVersions[canonical] || 0)) {
+                lastKnownCollectionVersions[canonical] = vNum;
+              }
+            }
+          }
         } catch {}
       });
 
@@ -253,19 +267,18 @@ export function ensureRealtimeSyncConnected() {
         try {
           const payload = JSON.parse(ev.data || '{}');
           if (payload.seq) lastRealtimeSeq = Number(payload.seq);
-          for (const canonical of Array.from(listeners.keys())) {
-            invalidateClientCollectionCache(canonical);
-            scheduleRefreshListenersForCollection(canonical);
-          }
-          for (const docKey of Array.from(docListeners.keys())) {
-            const canonical = docKey.split('/')[0];
-            if (canonical) scheduleRefreshListenersForCollection(canonical);
-          }
+          // Só recarrega coleções cuja versão no servidor REALMENTE avançou (evita tempestade de requisições ao reconectar SSE)
           if (payload.versions && typeof payload.versions === 'object') {
-            for (const colKey of Object.keys(payload.versions)) {
+            for (const [colKey, ver] of Object.entries(payload.versions)) {
               const canonical = resolveClientCollectionName(colKey);
-              invalidateClientCollectionCache(canonical);
-              dispatchRealtimeBrowserEvents(colKey, canonical, undefined, 'resync', true);
+              const vNum = Number(ver) || 0;
+              const prevNum = lastKnownCollectionVersions[canonical] || 0;
+              if (vNum > prevNum) {
+                lastKnownCollectionVersions[canonical] = vNum;
+                invalidateClientCollectionCache(canonical);
+                scheduleRefreshListenersForCollection(canonical);
+                dispatchRealtimeBrowserEvents(colKey, canonical, undefined, 'resync', true);
+              }
             }
           }
         } catch {}
@@ -494,15 +507,6 @@ export async function getDocs<T = any>(
   const cacheKey = `${canonicalCol}::${url}`;
 
   const bypass = Boolean(options?.bypassCache);
-  if (!bypass) {
-    const cached = shortGetDocsCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < SHORT_CACHE_TTL_MS && extraWhere.length === 0) {
-      return cached.snap as MongoQuerySnapshot<T>;
-    }
-  } else {
-    shortGetDocsCache.delete(cacheKey);
-  }
-
   const applyLocalConstraints = (rawItems: any[]) => {
     let items = Array.isArray(rawItems) ? [...rawItems] : [];
     if (extraWhere.length > 0) {
@@ -527,6 +531,18 @@ export async function getDocs<T = any>(
     return buildQuerySnapshot<T>(colName, items);
   };
 
+  if (!bypass) {
+    const cached = shortGetDocsCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < SHORT_CACHE_TTL_MS) {
+      if (extraWhere.length === 0) {
+        return cached.snap as MongoQuerySnapshot<T>;
+      }
+      return applyLocalConstraints(cached.snap.docs.map((d) => d.data()));
+    }
+  } else {
+    shortGetDocsCache.delete(cacheKey);
+  }
+
   if (!bypass && inFlightGetDocs.has(cacheKey)) {
     const pending = await inFlightGetDocs.get(cacheKey)!;
     if (extraWhere.length === 0) return pending as MongoQuerySnapshot<T>;
@@ -546,13 +562,11 @@ export async function getDocs<T = any>(
     const data = await res.json();
     const arr = Array.isArray(data) ? data : [];
     const snap = buildQuerySnapshot(colName, arr);
-    if (extraWhere.length === 0) {
-      shortGetDocsCache.set(cacheKey, { snap, ts: Date.now() });
-    }
+    shortGetDocsCache.set(cacheKey, { snap, ts: Date.now() });
     return snap;
   })();
 
-  if (!bypass && extraWhere.length === 0) {
+  if (!bypass) {
     inFlightGetDocs.set(cacheKey, reqPromise);
   }
 

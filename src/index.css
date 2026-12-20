@@ -1,6 +1,33 @@
 @import "tailwindcss";
+@source "../public/legacy-modals.html";
+@source "../legacy.html";
+
+@theme {
+  --color-royal: #1d4ed8;
+  --color-royal-dark: #1e3a8a;
+  --color-royal-deep: #1e40af;
+  --color-royal-sidebar: #0f172a;
+  --color-royal-card: #1e293b;
+  --color-cyan-brand: #22d3ee;
+  --color-cyan-hover: #06b6d4;
+  --color-cyan-light: #cffafe;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
 
 @layer utilities {
+  .animate-fadeIn {
+    animation: fadeIn 0.2s ease-out both;
+  }
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
@@ -15,10 +42,51 @@
 
 html,
 body {
+  font-family: 'Plus Jakarta Sans', sans-serif;
   background-color: #F8FAFC;
   color: #0F172A;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Tiles de Ícones da Navegação Lateral */
+.nav-icon-tile {
+  width: 1.875rem;
+  height: 1.875rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.5rem;
+  transition: transform 0.15s ease-out;
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.2);
+  border-width: 1px;
+  flex-shrink: 0;
+}
+
+/* Transições suaves nos Botões de Navegação (apenas propriedades GPU/cor) */
+.tab-btn {
+  transition: background-color 0.14s ease-out, color 0.14s ease-out;
+  position: relative;
+}
+
+.tab-btn:hover .nav-icon-tile {
+  transform: scale(1.1);
+}
+
+.tab-btn:active {
+  transform: scale(0.98);
+}
+
+/* Cartões de Acesso Rápido */
+.quick-login-card {
+  transition: transform 0.16s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.16s ease-out, border-color 0.16s ease-out;
+  border-width: 1px;
+}
+.quick-login-card:hover {
+  transform: translateY(-1.5px);
+}
+.quick-login-card:active {
+  transform: translateY(0) scale(0.98);
 }
 
 /* Custom scrollbars modernas e discretas */
@@ -41,6 +109,51 @@ body {
   background: rgba(100, 116, 139, 0.55);
 }
 
+#appSidebar .custom-scrollbar::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+#appSidebar .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #22d3ee;
+  border-radius: 3px;
+}
+
+/* Utilitários para Mobile e Mural */
+#mobileMenuSheet {
+  will-change: transform;
+}
+.mural-recado-body {
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+.mural-recado-body img {
+  max-width: 100%;
+  height: auto;
+}
+.mural-recado-body a {
+  word-break: break-all;
+}
+
+/* Custom scrollbar para tabela de alunos */
+.custom-table-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 #f8fafc;
+}
+.custom-table-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.custom-table-scrollbar::-webkit-scrollbar-track {
+  background: #f8fafc;
+  border-radius: 4px;
+}
+.custom-table-scrollbar::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+.custom-table-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
 /* Ergonomia Nativa Mobile (< 768px) */
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -61,6 +174,7 @@ body {
   body {
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
 
   .mobile-touch-target {
@@ -71,5 +185,287 @@ body {
   .mobile-touch-row {
     min-height: 48px;
   }
+
+  .mobile-nav-btn {
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  .mobile-nav-btn:active .mobile-nav-icon-wrapper {
+    transform: scale(0.9);
+  }
+
+  .mobile-app-tile {
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    transition: transform 0.16s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .mobile-app-tile:active {
+    transform: scale(0.92);
+  }
 }
 
+/* Isolamento de layout e pintura: impede que abrir menus ou atualizar badges recalcule todo o DOM legado */
+#appSidebar,
+#sidebar-flyout-layer,
+.sidebar-flyout-panel {
+  contain: layout style;
+}
+
+.tab-content {
+  contain: layout style;
+}
+
+.tab-content.hidden {
+  display: none !important;
+  content-visibility: hidden;
+}
+
+/* CSS de Impressão Oficial para Documentos (Isolamento Absoluto e Formatação A4 Perfeita) */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm 8mm 8mm 8mm;
+  }
+
+  html, body {
+    background: white !important;
+    color: black !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body > * {
+    display: none !important;
+  }
+
+  body > #modal-impressao-dossies-massa:not(.hidden),
+  body > #modal-impressao-dossie-aluno:not(.hidden),
+  body > #modal-impressao-lista-alunos:not(.hidden),
+  body > #modal-impressao-lista-aee:not(.hidden),
+  body > #modal-impressao-lista-recomposicao:not(.hidden),
+  body > #modal-impressao-conselho-classe:not(.hidden),
+  body > #modal-documento-impressao:not(.hidden),
+  body > #modal-oficio-demp:not(.hidden),
+  body > #modal-ficha-ct:not(.hidden) {
+    display: block !important;
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+    float: none !important;
+    z-index: 99999 !important;
+  }
+
+  body:not(.imprimindo-modal) > #mainPanel:not(.hidden) {
+    display: block !important;
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+    float: none !important;
+    z-index: 1000 !important;
+  }
+
+  body.imprimindo-modal > #mainPanel,
+  body:has(#modal-impressao-dossies-massa:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-dossie-aluno:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-lista-alunos:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-lista-aee:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-lista-recomposicao:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-conselho-classe:not(.hidden)) > #mainPanel,
+  body:has(#modal-documento-impressao:not(.hidden)) > #mainPanel,
+  body:has(#modal-oficio-demp:not(.hidden)) > #mainPanel,
+  body:has(#modal-ficha-ct:not(.hidden)) > #mainPanel {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  .no-print,
+  .no-print *,
+  .print\:hidden,
+  .print\:hidden *,
+  button,
+  input[type="button"],
+  input[type="submit"],
+  .sticky,
+  #toast-container,
+  #sidebar,
+  #topbar,
+  #appSidebar,
+  #sidebarBackdrop,
+  #sidebar-flyout-layer,
+  header,
+  nav,
+  aside,
+  .custom-scrollbar::-webkit-scrollbar,
+  .custom-table-scrollbar::-webkit-scrollbar {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  .print\:block {
+    display: block !important;
+  }
+
+  .print\:grid {
+    display: grid !important;
+  }
+
+  .print\:flex {
+    display: flex !important;
+  }
+
+  #modal-impressao-dossies-massa,
+  #modal-impressao-dossie-aluno,
+  #modal-impressao-lista-alunos,
+  #modal-impressao-lista-aee,
+  #modal-impressao-lista-recomposicao,
+  #modal-impressao-conselho-classe,
+  #modal-documento-impressao,
+  #modal-oficio-demp,
+  #modal-ficha-ct {
+    background: white !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    position: absolute !important;
+    inset: 0 !important;
+  }
+
+  #modal-impressao-dossies-massa > div,
+  #modal-impressao-dossie-aluno > div,
+  #modal-impressao-lista-alunos > div,
+  #modal-impressao-lista-aee > div,
+  #modal-impressao-lista-recomposicao > div,
+  #modal-impressao-conselho-classe > div,
+  #modal-documento-impressao > div,
+  #modal-oficio-demp > div,
+  #modal-ficha-ct > div,
+  #conteudo-impressao-dossies-massa,
+  #conteudo-impressao-dossie-aluno,
+  #conteudo-impressao-lista-alunos,
+  #conteudo-impressao-lista-aee,
+  #conteudo-impressao-lista-recomposicao,
+  #conteudo-impressao-conselho-classe,
+  .dossie-print-container {
+    box-shadow: none !important;
+    border: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
+    display: block !important;
+    position: static !important;
+    background: white !important;
+  }
+
+  .dossie-aluno-massa-item {
+    page-break-after: always !important;
+    break-after: page !important;
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .dossie-aluno-massa-item:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  thead,
+  thead.dossie-header-repeat {
+    display: table-header-group !important;
+  }
+
+  tfoot {
+    display: table-row-group !important;
+  }
+
+  table {
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse !important;
+  }
+
+  #conteudo-impressao-dossie-aluno table,
+  #conteudo-impressao-dossies-massa table {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+
+  tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .dossie-signature-block {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    margin-top: 1.75rem !important;
+    width: 100% !important;
+  }
+
+  .dossie-signature-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    column-gap: 28px !important;
+    row-gap: 18px !important;
+  }
+
+  .modal-tab-content,
+  .dossie-section,
+  .dossie-card,
+  section, article, fieldset {
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+  }
+
+  .overflow-hidden, .overflow-x-auto, .overflow-y-auto, .overflow-auto,
+  .max-h-\[92vh\], .min-h-screen, .h-screen, .h-full {
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+}

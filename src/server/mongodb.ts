@@ -95,9 +95,19 @@ async function ensurePerformanceIndexes(db: Db): Promise<void> {
       eventosCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
       tarefasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
       conselhosCol.createIndex({ anoLetivo: 1 }, { background: true }),
+      conselhosCol.createIndex({ 'metadata.anoLetivo': 1, 'metadata.bimestreKey': 1 }, { background: true }),
+      conselhosCol.createIndex({ 'metadata.bimestreKey': 1 }, { background: true }),
+      conselhosCol.createIndex({ chaveTurmaBimestre: 1 }, { background: true }),
       conselhosCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
       guiasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
-      guiasCol.createIndex({ anoLetivo: 1 }, { background: true })
+      guiasCol.createIndex({ anoLetivo: 1 }, { background: true }),
+      db.collection('config_escola').createIndex({ id: 1 }, { background: true }),
+      db.collection('config_escola').createIndex({ docId: 1 }, { background: true }),
+      db.collection('configuracoes').createIndex({ id: 1 }, { background: true }),
+      db.collection('clovis_cadastro_professores').createIndex({ id: 1 }, { background: true }),
+      db.collection('clovis_horarios_cache').createIndex({ id: 1 }, { background: true }),
+      db.collection('clovis_horarios_cache').createIndex({ turma: 1 }, { background: true }),
+      db.collection('clovis_horarios_cache').createIndex({ professor: 1 }, { background: true })
     ]);
   } catch (_) {}
 }
@@ -461,6 +471,9 @@ async function fetchCollectionFromDb(cacheKey: string): Promise<any[]> {
   if (cacheKey === 'clovis_horarios_cache') {
     return fetchLargeCollectionChunked('clovis_horarios_cache', 220, 6);
   }
+  if (cacheKey === 'conselhos_bimestre') {
+    return fetchLargeCollectionChunked('conselhos_bimestre', 10, 5);
+  }
   const db = await getDatabase();
   const baseFilter = OPERATIONAL_VIRADA_COLLECTIONS.has(cacheKey) ? ACTIVE_VIRADA_FILTER : {};
   const rawDocs = await db.collection(cacheKey).find(baseFilter, { batchSize: 5000 }).toArray();
@@ -717,7 +730,10 @@ export async function prewarmCache(): Promise<void> {
     'frequencia_diaria',
     'notificacoes_tutor',
     'ocorrencias',
-    'busca_ativa'
+    'busca_ativa',
+    'configuracoes',
+    'clovis_cadastro_professores',
+    'clovis_periodos_aula'
   ];
 
   const hotConfigDocs = [
@@ -726,7 +742,10 @@ export async function prewarmCache(): Promise<void> {
     'cadastros_base',
     'cadastro_professores',
     'periodos_aula',
-    'regras_tutoria_pei'
+    'regras_tutoria_pei',
+    'indisponibilidade_professores',
+    'grade_horarios_2027',
+    'grade_horarios_custom'
   ];
 
   const t0 = Date.now();
@@ -777,16 +796,40 @@ export async function prewarmCache(): Promise<void> {
     })()
   ]);
 
-  console.log(`[MongoDB Prewarm] Fase 1 concluída em ${Date.now() - t0}ms. Aquecendo horários em segundo plano...`);
+  console.log(`[MongoDB Prewarm] Fase 1 concluída em ${Date.now() - t0}ms. Aquecendo coleções secundárias em segundo plano...`);
 
-  // Fase 2 em segundo plano sem travar o boot inicial
-  getDocs('clovis_horarios_cache')
-    .then((docs) => {
-      console.log(`[MongoDB Prewarm] 'clovis_horarios_cache': ${docs.length} registros em RAM.`);
-    })
-    .catch((err: any) => {
-      console.warn(`[MongoDB Prewarm] Aviso ao carregar 'clovis_horarios_cache':`, err?.message || err);
-    });
+  // Fase 2 em segundo plano sem travar o boot inicial (horários, BI/notas, módulos leves e rascunho de horários)
+  const phase2Cols = [
+    'clovis_horarios_cache',
+    'professores_anotacoes',
+    'guias_aprendizagem',
+    'atas_escolares',
+    'aee_pei',
+    'aee_paee',
+    'aee_acolhimento',
+    'aee_relatorio_bimestral',
+    'aee_estudo_caso',
+    'substituicoes_pei',
+    'boletins_frequencia',
+    'modelos_documentos'
+  ];
+  Promise.allSettled([
+    ...phase2Cols.map((col) =>
+      getDocs(col)
+        .then((docs) => {
+          console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
+        })
+        .catch((err: any) => {
+          console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
+        })
+    ),
+    getDocs('alunos', {}, { include: 'notas' })
+      .then((docs) => {
+        console.log(`[MongoDB Prewarm] 'alunos (notas)': ${docs.length} registros em RAM.`);
+      })
+      .catch(() => {}),
+    getDoc('config_escola', 'direcao_gerador_horario_draft').catch(() => null)
+  ]).catch(() => {});
 }
 
 /**

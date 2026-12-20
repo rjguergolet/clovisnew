@@ -430,7 +430,7 @@ export default function Horarios() {
         window.substituicoesCache = docs;
         const hojeStr = new Date().toISOString().split('T')[0];
         window.substituicoesHoje = docs.filter(s => (s.data_referencia || s.data) === hojeStr);
-        localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(docs));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', docs) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(docs)));
       } else {
         const cached = localStorage.getItem('clovis_substituicoes_cache');
         if (cached) {
@@ -482,7 +482,7 @@ export default function Horarios() {
         const hojeStr = new Date().toISOString().split('T')[0];
         window.substituicoesHoje = docs.filter(s => (s.data_referencia || s.data) === hojeStr);
         try {
-          localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(docs));
+          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', docs) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(docs)));
         } catch (e) {}
       }
     }, (err) => {
@@ -506,7 +506,7 @@ export default function Horarios() {
           area: normalizarArea(p.area || encontrarAreaDisciplina(p.disciplina))
         }));
         setCadastroProfessores(profsComArea);
-        localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsComArea) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea)));
       }
     }, (err) => console.warn('Erro ao carregar cadastro_professores no Horarios:', err));
     return () => unsubscribe();
@@ -673,7 +673,7 @@ export default function Horarios() {
 
     try {
       localStorage.setItem('clovis_horarios_deleted_ids', JSON.stringify(delArr));
-      localStorage.setItem('clovis_horarios_cache', JSON.stringify(listaNormalizada));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', listaNormalizada) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(listaNormalizada)));
     } catch (e) {}
 
     if (typeof window !== 'undefined') {
@@ -920,9 +920,9 @@ export default function Horarios() {
         const docsFiltrados = docs.filter(d => !deletedIds.includes(d.id));
         setHorarios(docsFiltrados);
         window.gradeCache = docsFiltrados;
-        try {
-          localStorage.setItem('clovis_horarios_cache', JSON.stringify(docsFiltrados));
-        } catch (e) {}
+        setTimeout(() => {
+          try { (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', docsFiltrados) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(docsFiltrados))); } catch (e) {}
+        }, 120);
       } else if (!snapshot.metadata || snapshot.metadata.fromCache === false) {
         if (customData && (Array.isArray(customData.grade) || customData.initialized === true)) {
           const gradeSalva = (Array.isArray(customData.grade) ? customData.grade : [])
@@ -930,9 +930,9 @@ export default function Horarios() {
             .filter(d => !deletedIds.includes(d.id));
           setHorarios(gradeSalva);
           window.gradeCache = gradeSalva;
-          try {
-            localStorage.setItem('clovis_horarios_cache', JSON.stringify(gradeSalva));
-          } catch (e) {}
+          setTimeout(() => {
+            try { (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', gradeSalva) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(gradeSalva))); } catch (e) {}
+          }, 120);
           setLoading(false);
           setIsRealtimeConnected(true);
           return;
@@ -957,7 +957,7 @@ export default function Horarios() {
         setHorarios(inis);
         window.gradeCache = inis;
         try {
-          localStorage.setItem('clovis_horarios_cache', JSON.stringify(inis));
+          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', inis) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(inis)));
         } catch (e) {}
       }
       setLoading(false);
@@ -1009,7 +1009,7 @@ export default function Horarios() {
         setHorarios(docs);
         window.gradeCache = docs;
         try {
-          localStorage.setItem('clovis_horarios_cache', JSON.stringify(docs));
+          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', docs) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(docs)));
         } catch (e) {}
       } else if (customSnap && customSnap.exists() && (Array.isArray(customSnap.data()?.grade) || customSnap.data()?.initialized)) {
         const gSalva = (customSnap.data()?.grade || [])
@@ -1017,7 +1017,7 @@ export default function Horarios() {
           .filter(d => !deletedIds.includes(d.id));
         setHorarios(gSalva);
         window.gradeCache = gSalva;
-        localStorage.setItem('clovis_horarios_cache', JSON.stringify(gSalva));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', gSalva) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(gSalva)));
       }
 
       if (forceServer) {
@@ -1088,7 +1088,7 @@ export default function Horarios() {
       area: normalizarArea(p.area || encontrarAreaDisciplina(p.disciplina))
     }));
     setCadastroProfessores(profsFormatados);
-    localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsFormatados));
+    (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsFormatados) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsFormatados)));
 
     // Manter sincronizado o array simples de nomes em cadastros_base
     const nomesNovos = profsFormatados.map(p => p.nome);
@@ -1294,11 +1294,14 @@ export default function Horarios() {
       else if (minTotal >= 14*60+20 && minTotal < 15*60+10) pId = 8;
       else if (minTotal >= 15*60+10 && minTotal < 16*60+0) pId = 9;
 
-      setAgoraInfo({ diaId, periodoId: pId });
+      setAgoraInfo((prev) => (prev && prev.diaId === diaId && prev.periodoId === pId ? prev : { diaId, periodoId: pId }));
     };
 
     checarAgora();
-    const interval = setInterval(checarAgora, 30000);
+    const interval = setInterval(() => {
+      if (document.hidden || (typeof window !== 'undefined' && window.currentActiveTab && window.currentActiveTab !== 'horarios')) return;
+      checarAgora();
+    }, 30000);
     return () => clearInterval(interval);
   }, []);
 
@@ -3043,7 +3046,7 @@ export default function Horarios() {
         };
         setCadastroProfessores(novosProfs);
         setCadastrosCustom(baseAtualizada);
-        localStorage.setItem('clovis_cadastro_professores', JSON.stringify(novosProfs));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', novosProfs) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(novosProfs)));
 
         try {
           await setDoc(doc(db, 'config_escola', 'cadastro_professores'), { professores: novosProfs, atualizadoEm: new Date().toISOString() }, { merge: true });
@@ -3137,7 +3140,7 @@ export default function Horarios() {
 
       setCadastroProfessores(novosProfs);
       setCadastrosCustom(baseAtualizada);
-      localStorage.setItem('clovis_cadastro_professores', JSON.stringify(novosProfs));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', novosProfs) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(novosProfs)));
 
       const horariosAtualizados = horarios.map(h => {
         if (isSameProfessor(h.professor, antigoNome) || h.professor === antigoNome) {

@@ -13622,6 +13622,8 @@ Yasmin Seline`;
       // CONTEXTO GLOBAL DE TEMPO E RELÓGIO BRASILEIRO (DD/MM/AAAA HH:mm:ss)
       // =========================================================
       function atualizarRelogioModeloBrasil() {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (window.currentActiveTab && window.currentActiveTab !== "admin") return;
         const el = document.getElementById("relogio-modelo-brasil");
         if (!el) return;
         const d = new Date();
@@ -14038,7 +14040,6 @@ Yasmin Seline`;
             window.alunosCache = listaAtualizada;
             try {
               if (window.smartCache) window.smartCache.set("alunos_cache", listaAtualizada);
-              localStorage.setItem("alunos_cache", JSON.stringify(listaAtualizada));
             } catch (_) {}
 
             const r = resJson.resumo || {};
@@ -14297,7 +14298,6 @@ Yasmin Seline`;
           window.alunosCache = listaAtualizada;
           try {
             if (window.smartCache) window.smartCache.set("alunos_cache", listaAtualizada);
-            localStorage.setItem("alunos_cache", JSON.stringify(listaAtualizada));
           } catch (_) {}
 
           if (typeof populateFilterSelects === "function") populateFilterSelects(window.allStudentsData || []);
@@ -17118,7 +17118,6 @@ Yasmin Seline`;
             isDataLoaded = true;
 
             try {
-              localStorage.setItem("alunos_cache", JSON.stringify(todos));
               if (window.smartCache) window.smartCache.set("alunos_cache", todos);
             } catch (e) {}
 
@@ -23952,7 +23951,6 @@ Yasmin Seline`;
                 window.alunosCache = lista;
                 try {
                   if (window.smartCache) window.smartCache.set("alunos_cache", lista);
-                  localStorage.setItem("alunos_cache", JSON.stringify(lista));
                 } catch (_) {}
                 if (typeof populateFilterSelects === "function") populateFilterSelects(lista);
                 if (typeof applyStudentFilters === "function") applyStudentFilters();
@@ -26664,9 +26662,43 @@ Yasmin Seline`;
           window.atualizarCabecalhoMobileUsuario();
         }
 
-        const tabDestino = window.currentActiveTab || "inicio";
+        const pathnameAtual = (window.location.pathname || "").replace(/\/+$/, "").toLowerCase();
+        const searchParamsAtual = new URLSearchParams(window.location.search || "");
+        const mapaPathLegacy = {
+          "/mural": "mural",
+          "/alunos": "alunos",
+          "/busca-ativa": "busca-ativa",
+          "/registros": "registros",
+          "/secretaria": "secretaria",
+          "/admin": "admin"
+        };
+        let tabDestino = mapaPathLegacy[pathnameAtual] || window.currentActiveTab || "alunos";
+        if (tabDestino === "alunos" && searchParamsAtual.get("filtro") === "busca-ativa") {
+          tabDestino = "busca-ativa";
+        }
+        const fichaRaParam = searchParamsAtual.get("ficha");
+        if (fichaRaParam) {
+          window.__pendingOpenFichaRa = fichaRaParam;
+        }
         if (typeof window.switchTab === "function") {
           window.switchTab(tabDestino);
+        }
+
+        // Abre automaticamente o dossiê quando a página /alunos?ficha=RA for acessada a partir de uma página moderna
+        if (window.__pendingOpenFichaRa) {
+          const tryOpenFicha = (attemptsLeft) => {
+            const raTarget = window.__pendingOpenFichaRa;
+            if (!raTarget) return;
+            if (Array.isArray(window.allStudentsData) && window.allStudentsData.length > 0 && typeof window.abrirFichaAluno === "function") {
+              window.__pendingOpenFichaRa = null;
+              window.abrirFichaAluno(raTarget);
+              return;
+            }
+            if (attemptsLeft > 0) {
+              setTimeout(() => tryOpenFicha(attemptsLeft - 1), 250);
+            }
+          };
+          setTimeout(() => tryOpenFicha(24), 300);
         }
 
         // Quando abre na Tela Inicial ("inicio"), evita disparar rajada pesada (~25MB) de coleções
@@ -26804,8 +26836,8 @@ Yasmin Seline`;
           if (passwordInputEl) passwordInputEl.value = "";
           if (errorMessageEl) errorMessageEl.classList.add("hidden");
 
-          window.showToast("Você saiu do sistema.", "info", 3000);
-          window.dispatchEvent(new CustomEvent("taborrolechange"));
+          window.showToast("Você saiu do sistema.", "info", 2000);
+          window.location.assign("/login");
         } catch (err) {
           console.error("Erro ao efetuar logout:", err);
         }
@@ -26835,11 +26867,8 @@ Yasmin Seline`;
           localStorage.removeItem("usuarioLogado");
         }
 
-        // Redirecionamento obrigatório para a Tela de Login se não autenticado
-        const mainPanelEl = document.getElementById("mainPanel");
-        const loginScreenEl = document.getElementById("loginScreen");
-        if (mainPanelEl) mainPanelEl.classList.add("hidden");
-        if (loginScreenEl) loginScreenEl.classList.remove("hidden");
+        // Redireciona para a página dedicada /login (leve, sem legado)
+        window.location.assign("/login");
         return false;
       }
 
@@ -26905,7 +26934,31 @@ Yasmin Seline`;
         "dash-projetos-pei": "dash-pei"
       };
 
-      // Função Global para Alternar Abas no Painel com RBAC Enforcement
+      // Mapa de URLs reais das páginas modernas (ao clicar a partir de uma página legada, navega para a página leve dedicada)
+      const MODERN_TAB_PATHS = {
+        inicio: "/inicio",
+        "presenca-diaria": "/presenca-diaria",
+        "rotina-pdca": "/rotina-pdca",
+        agenda: "/agenda",
+        horarios: "/horarios",
+        "substituicao-pei": "/substituicao-pei",
+        "gerador-atas": "/gerador-atas",
+        professores: "/professores",
+        "dash-evasao": "/bi/evasao",
+        "dash-academico": "/bi/academico",
+        "dash-pontualidade": "/bi/pontualidade",
+        "dash-convivencia": "/bi/convivencia",
+        "dash-pei": "/bi/pei",
+        "dash-docente": "/bi/docente",
+        "dash-governanca": "/bi/governanca",
+        "dash-aprovacao": "/bi/aprovacao",
+        "conselho-especial": "/conselho-especial",
+        "gerador-horario-direcao": "/gerador-horario-direcao",
+        aee: "/aee",
+        documentos: "/documentos"
+      };
+
+      // Função Global para Alternar Abas no Painel com RBAC Enforcement + Roteamento Multipágina
       window.switchTab = function(tabName) {
         let abrirComFiltroBuscaAtiva = false;
         if (tabName === "busca-ativa") {
@@ -26926,7 +26979,21 @@ Yasmin Seline`;
           tabName = "inicio";
         }
 
+        // Se o destino for uma das 20 páginas modernas React, navega para sua URL leve (descarregando o motor legado da memória)
+        if (MODERN_TAB_PATHS[tabName]) {
+          window.location.assign(MODERN_TAB_PATHS[tabName]);
+          return;
+        }
+
         window.currentActiveTab = tabName;
+
+        // Mantém a URL sincronizada nas 5 páginas legadas (/alunos, /mural, /registros, /secretaria, /admin)
+        const targetLegacyUrl = abrirComFiltroBuscaAtiva ? "/alunos?filtro=busca-ativa" : `/${tabName}`;
+        if (window.location.pathname !== `/${tabName}` && !window.location.search.includes("ficha=")) {
+          try {
+            window.history.pushState({ tab: tabName }, "", targetLegacyUrl);
+          } catch (_) {}
+        }
 
         // Esconder todos os conteúdos de abas
         const contents = document.querySelectorAll(".tab-content");
@@ -26985,7 +27052,7 @@ Yasmin Seline`;
           }
         }
 
-        // Disparar evento para que o React atualize seu estado
+        // Disparar evento ÚNICO para que o React atualize seu estado (evita renderização dupla em toda troca de aba)
         window.dispatchEvent(new CustomEvent('taborrolechange', { detail: { tab: tabName } }));
 
         // Atualizar título do cabeçalho (Desktop e Mobile) + botão Voltar nativo
@@ -27090,123 +27157,129 @@ Yasmin Seline`;
           }
         });
 
-        if (tabName === "mural") {
-          if (typeof window.iniciarListenerMural === "function") {
-            window.iniciarListenerMural(false);
-          } else if (typeof window.carregarMuralRecados === "function") {
-            window.carregarMuralRecados(false);
-          }
-        }
-        if (tabName === "alunos") {
-          if (abrirComFiltroBuscaAtiva && typeof window.selecionarFiltroPresencaAlunos === "function") {
-            window.selecionarFiltroPresencaAlunos("BUSCA_ATIVA");
-          }
-          const basePronta = Array.isArray(window.allStudentsData) && window.allStudentsData.length >= 500;
-          if (!basePronta) {
-            if (typeof window.carregarTodosAlunos === "function") {
-              window.carregarTodosAlunos(false);
-            } else if (typeof window.carregarDadosReais === "function") {
-              window.carregarDadosReais();
-            }
-          } else {
-            if (typeof window.populateFilterSelects === "function") {
-              window.populateFilterSelects(window.allStudentsData);
-            }
-            if (typeof window.applyStudentFilters === "function") {
-              window.applyStudentFilters();
-            }
-          }
-          // Aquecer dados reais de frequência diária, ocorrências e busca ativa em paralelo (sem repetir quando 2027 ainda está zerado)
-          (async () => {
-            try {
-              const agoraWarm = Date.now();
-              const tasksWarm = [];
-              const prevFreqLen = Array.isArray(window.frequenciaDiariaCache) ? window.frequenciaDiariaCache.length : 0;
-              const prevOcLen = Array.isArray(window.ocorrenciasCache) ? window.ocorrenciasCache.length : 0;
-              const prevBaLen = Array.isArray(window.todosContatosBaCache) ? window.todosContatosBaCache.length : 0;
-
-              if ((!window._freqDiariaWarmTs || agoraWarm - window._freqDiariaWarmTs > 60000) && prevFreqLen === 0 && typeof window.carregarFrequenciaDiariaParaBuscaAtiva === "function") {
-                window._freqDiariaWarmTs = agoraWarm;
-                tasksWarm.push(window.carregarFrequenciaDiariaParaBuscaAtiva());
-              }
-              if ((!window._ocHistWarmTs || agoraWarm - window._ocHistWarmTs > 60000) && prevOcLen === 0 && typeof window.carregarHistoricoOcorrenciasGeral === "function") {
-                window._ocHistWarmTs = agoraWarm;
-                tasksWarm.push(window.carregarHistoricoOcorrenciasGeral());
-              }
-              if ((!window._baWarmTs || agoraWarm - window._baWarmTs > 60000) && prevBaLen === 0 && typeof window.carregarTodosOsContatosGeralBa === "function") {
-                window._baWarmTs = agoraWarm;
-                tasksWarm.push(window.carregarTodosOsContatosGeralBa(false));
-              }
-              if (tasksWarm.length > 0) {
-                await Promise.allSettled(tasksWarm);
-                const mudouDados =
-                  (Array.isArray(window.frequenciaDiariaCache) ? window.frequenciaDiariaCache.length : 0) !== prevFreqLen ||
-                  (Array.isArray(window.ocorrenciasCache) ? window.ocorrenciasCache.length : 0) !== prevOcLen ||
-                  (Array.isArray(window.todosContatosBaCache) ? window.todosContatosBaCache.length : 0) !== prevBaLen;
-                if (mudouDados && window.currentActiveTab === "alunos" && typeof window.applyStudentFilters === "function") {
-                  window.applyStudentFilters();
-                }
-              }
-            } catch (eWarm) {
-              console.warn("Aviso ao aquecer dados de presença/busca ativa:", eWarm);
-            }
-          })();
-        }
-        if (isDashboardUnificadoAtivo) {
-          (async () => {
-            try {
-              const agoraDash = Date.now();
-              if (!window.allStudentsData || window.allStudentsData.length === 0) {
-                if (typeof window.carregarDadosReais === "function") {
-                  await window.carregarDadosReais();
-                }
-              }
-              if ((!window._ocHistWarmTs || agoraDash - window._ocHistWarmTs > 60000) && (!window.ocorrenciasCache || window.ocorrenciasCache.length === 0)) {
-                window._ocHistWarmTs = agoraDash;
-                if (typeof window.carregarHistoricoOcorrenciasGeral === "function") {
-                  await window.carregarHistoricoOcorrenciasGeral();
-                }
-              }
-            } catch (errDash) {
-              console.warn("Aviso ao atualizar dados para Central de Dashboards:", errDash);
-            }
-          })();
-        }
-        if (tabName === "registros" && typeof window.carregarHistoricoOcorrenciasGeral === "function") {
-          window.carregarHistoricoOcorrenciasGeral();
-        }
-        if ((tabName === "secretaria" || tabName === "admin" || isDashboardUnificadoAtivo) && typeof window.carregarEventosGeral === "function") {
-          window.carregarEventosGeral();
-        }
-        if (tabName === "secretaria") {
-          if (typeof window.inicializarDropzoneFreqSed === "function") {
-            window.inicializarDropzoneFreqSed();
-          }
-          if (typeof window.inicializarDropzoneFreqXlsx === "function") {
-            window.inicializarDropzoneFreqXlsx();
-          }
-        }
-        if ((tabName === "admin" || isDashboardUnificadoAtivo) && typeof window.carregarModelos === "function") {
-          window.carregarModelos();
-        }
-        if (tabName === "admin") {
-          if (typeof window.carregarListaUsuarios === "function") {
-            window.carregarListaUsuarios();
-          }
-          if (typeof window.inicializarLogoEscola === "function") {
-            window.inicializarLogoEscola();
-          }
-        }
-
-        // Fechar Sidebar e Action Sheet automaticamente no mobile ao alternar de aba
-        if (typeof window.toggleMobileSidebar === "function") {
+        // Fechar Sidebar e Action Sheet imediatamente no mobile (só toca no DOM se estiverem abertos)
+        const sidebarMobileEl = document.getElementById("appSidebar");
+        if (sidebarMobileEl && !sidebarMobileEl.classList.contains("-translate-x-full") && typeof window.toggleMobileSidebar === "function") {
           window.toggleMobileSidebar(false);
         }
-        if (typeof window.toggleMobileMenuSheet === "function") {
+        const sheetMobileEl = document.getElementById("mobileMenuSheet");
+        if (sheetMobileEl && !sheetMobileEl.classList.contains("hidden") && typeof window.toggleMobileMenuSheet === "function") {
           window.toggleMobileMenuSheet(false);
         }
 
-        window.dispatchEvent(new CustomEvent("taborrolechange", { detail: { tab: tabName } }));
+        // Adia hidratação pesada da aba para o próximo frame (pinta a mudança de tela em <16ms sem congelar o clique)
+        requestAnimationFrame(() => {
+          if (window.currentActiveTab !== tabName) return;
+
+          if (tabName === "mural") {
+            if (typeof window.iniciarListenerMural === "function") {
+              window.iniciarListenerMural(false);
+            } else if (typeof window.carregarMuralRecados === "function") {
+              window.carregarMuralRecados(false);
+            }
+          }
+          if (tabName === "alunos") {
+            if (abrirComFiltroBuscaAtiva && typeof window.selecionarFiltroPresencaAlunos === "function") {
+              window.selecionarFiltroPresencaAlunos("BUSCA_ATIVA");
+            }
+            const basePronta = Array.isArray(window.allStudentsData) && window.allStudentsData.length >= 500;
+            if (!basePronta) {
+              if (typeof window.carregarTodosAlunos === "function") {
+                window.carregarTodosAlunos(false);
+              } else if (typeof window.carregarDadosReais === "function") {
+                window.carregarDadosReais();
+              }
+            } else {
+              if (!window._studentsFiltersPopulated && typeof window.populateFilterSelects === "function") {
+                window.populateFilterSelects(window.allStudentsData);
+                window._studentsFiltersPopulated = true;
+              }
+              if (typeof window.applyStudentFilters === "function") {
+                window.applyStudentFilters();
+              }
+            }
+            // Aquecer dados reais de frequência diária, ocorrências e busca ativa em paralelo (sem repetir quando 2027 ainda está zerado)
+            (async () => {
+              try {
+                const agoraWarm = Date.now();
+                const tasksWarm = [];
+                const prevFreqLen = Array.isArray(window.frequenciaDiariaCache) ? window.frequenciaDiariaCache.length : 0;
+                const prevOcLen = Array.isArray(window.ocorrenciasCache) ? window.ocorrenciasCache.length : 0;
+                const prevBaLen = Array.isArray(window.todosContatosBaCache) ? window.todosContatosBaCache.length : 0;
+
+                if ((!window._freqDiariaWarmTs || agoraWarm - window._freqDiariaWarmTs > 120000) && prevFreqLen === 0 && typeof window.carregarFrequenciaDiariaParaBuscaAtiva === "function") {
+                  window._freqDiariaWarmTs = agoraWarm;
+                  tasksWarm.push(window.carregarFrequenciaDiariaParaBuscaAtiva());
+                }
+                if ((!window._ocHistWarmTs || agoraWarm - window._ocHistWarmTs > 120000) && prevOcLen === 0 && typeof window.carregarHistoricoOcorrenciasGeral === "function") {
+                  window._ocHistWarmTs = agoraWarm;
+                  tasksWarm.push(window.carregarHistoricoOcorrenciasGeral());
+                }
+                if ((!window._baWarmTs || agoraWarm - window._baWarmTs > 120000) && prevBaLen === 0 && typeof window.carregarTodosOsContatosGeralBa === "function") {
+                  window._baWarmTs = agoraWarm;
+                  tasksWarm.push(window.carregarTodosOsContatosGeralBa(false));
+                }
+                if (tasksWarm.length > 0) {
+                  await Promise.allSettled(tasksWarm);
+                  const mudouDados =
+                    (Array.isArray(window.frequenciaDiariaCache) ? window.frequenciaDiariaCache.length : 0) !== prevFreqLen ||
+                    (Array.isArray(window.ocorrenciasCache) ? window.ocorrenciasCache.length : 0) !== prevOcLen ||
+                    (Array.isArray(window.todosContatosBaCache) ? window.todosContatosBaCache.length : 0) !== prevBaLen;
+                  if (mudouDados && window.currentActiveTab === "alunos" && typeof window.applyStudentFilters === "function") {
+                    window.applyStudentFilters();
+                  }
+                }
+              } catch (eWarm) {
+                console.warn("Aviso ao aquecer dados de presença/busca ativa:", eWarm);
+              }
+            })();
+          }
+          if (isDashboardUnificadoAtivo) {
+            (async () => {
+              try {
+                const agoraDash = Date.now();
+                if (!window.allStudentsData || window.allStudentsData.length === 0) {
+                  if (typeof window.carregarDadosReais === "function") {
+                    await window.carregarDadosReais();
+                  }
+                }
+                if ((!window._ocHistWarmTs || agoraDash - window._ocHistWarmTs > 120000) && (!window.ocorrenciasCache || window.ocorrenciasCache.length === 0)) {
+                  window._ocHistWarmTs = agoraDash;
+                  if (typeof window.carregarHistoricoOcorrenciasGeral === "function") {
+                    await window.carregarHistoricoOcorrenciasGeral();
+                  }
+                }
+              } catch (errDash) {
+                console.warn("Aviso ao atualizar dados para Central de Dashboards:", errDash);
+              }
+            })();
+          }
+          if (tabName === "registros" && typeof window.carregarHistoricoOcorrenciasGeral === "function") {
+            window.carregarHistoricoOcorrenciasGeral();
+          }
+          if ((tabName === "secretaria" || tabName === "admin" || isDashboardUnificadoAtivo) && typeof window.carregarEventosGeral === "function") {
+            window.carregarEventosGeral();
+          }
+          if (tabName === "secretaria") {
+            if (typeof window.inicializarDropzoneFreqSed === "function") {
+              window.inicializarDropzoneFreqSed();
+            }
+            if (typeof window.inicializarDropzoneFreqXlsx === "function") {
+              window.inicializarDropzoneFreqXlsx();
+            }
+          }
+          if ((tabName === "admin" || isDashboardUnificadoAtivo) && typeof window.carregarModelos === "function") {
+            window.carregarModelos();
+          }
+          if (tabName === "admin") {
+            if (typeof window.carregarListaUsuarios === "function") {
+              window.carregarListaUsuarios();
+            }
+            if (typeof window.inicializarLogoEscola === "function") {
+              window.inicializarLogoEscola();
+            }
+          }
+        });
       };
 
       // Função Global para Alternar o Menu Lateral (Sidebar) no Mobile
@@ -27350,7 +27423,7 @@ Yasmin Seline`;
       const csvFileInput = document.getElementById("csvFileInput");
 
       if (btnImportCsv && csvFileInput) {
-        btnImportCsv.addEventListener("click", () => {
+        btnImportCsv.addEventListener("click", async () => {
           const file = csvFileInput.files?.[0];
           if (!file) {
             window.showToast?.("Por favor, selecione um arquivo CSV para importar.", "warning");
@@ -27360,7 +27433,19 @@ Yasmin Seline`;
           btnImportCsv.disabled = true;
           btnImportCsv.innerHTML = `<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>Importando...</span>`;
 
-          Papa.parse(file, {
+          let papaLib = window.Papa;
+          if (!papaLib && typeof window.garantirBibliotecaDisponivel === "function") {
+            try {
+              papaLib = await window.garantirBibliotecaDisponivel("Papa");
+            } catch (err) {
+              window.showToast?.("Não foi possível carregar o leitor CSV (PapaParse).", "error");
+              btnImportCsv.disabled = false;
+              btnImportCsv.innerHTML = `<i class="fa-solid fa-file-import text-xs"></i><span>Importar</span>`;
+              return;
+            }
+          }
+
+          papaLib.parse(file, {
             header: false,
             skipEmptyLines: true,
             complete: async function(results) {
@@ -27831,7 +27916,6 @@ Yasmin Seline`;
               if (window.smartCache && Array.isArray(window.allStudentsData)) {
                 window.smartCache.set("alunos_cache", window.allStudentsData);
               }
-              localStorage.setItem("alunos_cache", JSON.stringify(window.allStudentsData || []));
             } catch (_) {}
 
             window.fecharModalAtribuirTutorRapido();
@@ -28586,7 +28670,9 @@ Yasmin Seline`;
             });
 
             try {
-              localStorage.setItem("alunos_cache", JSON.stringify(window.allStudentsData));
+              if (window.smartCache && Array.isArray(window.allStudentsData)) {
+                window.smartCache.set("alunos_cache", window.allStudentsData);
+              }
             } catch (e) {}
 
             // Atualiza tabelas em tempo real
@@ -29050,9 +29136,14 @@ Yasmin Seline`;
           }
 
           try {
-            if (typeof XLSX === "undefined") {
+            let XLSXLib = window.XLSX;
+            if (!XLSXLib && typeof window.garantirBibliotecaDisponivel === "function") {
+              XLSXLib = await window.garantirBibliotecaDisponivel("XLSX");
+            }
+            if (!XLSXLib) {
               throw new Error("Biblioteca SheetJS (XLSX) não foi encontrada.");
             }
+            const XLSX = XLSXLib;
 
             // Mapeamento em memória por RA limpo a partir de window.allStudentsData (ZERO LEITURAS AO BANCO)
             const studentsSource = Array.isArray(window.allStudentsData) ? window.allStudentsData : [];

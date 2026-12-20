@@ -308,9 +308,9 @@ export default function SubstituicaoPEI() {
         .map(normalizeHorarioItem);
       setHorariosEscola(normalizada);
       window.gradeCache = normalizada;
-      try {
-        localStorage.setItem('clovis_horarios_cache', JSON.stringify(normalizada));
-      } catch (e) {}
+      setTimeout(() => {
+        try { (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', normalizada) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(normalizada))); } catch (e) {}
+      }, 120);
     };
 
     if (Array.isArray(window.gradeCache) && window.gradeCache.length > 0) {
@@ -397,7 +397,7 @@ export default function SubstituicaoPEI() {
       const nextRole = (typeof window !== 'undefined' && typeof window.obterRoleAtual === 'function')
         ? window.obterRoleAtual()
         : (window?.currentUserRole || localStorage.getItem('usuario_cargo') || 'DIRETOR');
-      setUserRole(nextRole);
+      setUserRole((prev) => (prev === nextRole ? prev : nextRole));
     };
     window.addEventListener('storage', syncRole);
     window.addEventListener('taborrolechange', syncRole);
@@ -471,7 +471,7 @@ export default function SubstituicaoPEI() {
         window.substituicoesCache = docs;
         const hojeStr = new Date().toISOString().split('T')[0];
         window.substituicoesHoje = docs.filter(s => (s.data_referencia || s.data) === hojeStr);
-        localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(docs));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', docs) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(docs)));
       } else {
         setSubstituicoes([]);
         window.substituicoesCache = [];
@@ -615,7 +615,7 @@ export default function SubstituicaoPEI() {
         const hojeStr = getHojeLocalStr();
         window.substituicoesHoje = validos.filter(s => (s.data_referencia || s.data) === hojeStr);
         try {
-          localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(validos));
+          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', validos) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(validos)));
         } catch (e) {}
       } else if (!snapshot.metadata || snapshot.metadata.fromCache === false) {
         setSubstituicoes([]);
@@ -687,7 +687,7 @@ export default function SubstituicaoPEI() {
             turno: p.turno || 'INTEGRAL'
           }));
         setCadastroProfessores(profsComArea);
-        localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsComArea) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea)));
       }
     }, (err) => {
       console.warn('Erro ao carregar cadastro_professores do banco:', err);
@@ -714,7 +714,7 @@ export default function SubstituicaoPEI() {
             turno: p.turno || 'INTEGRAL'
           }));
         setCadastroProfessores(profsComArea);
-        localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsComArea) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea)));
       }
     };
 
@@ -722,7 +722,7 @@ export default function SubstituicaoPEI() {
       if (e.detail && Array.isArray(e.detail)) {
         const normalizada = e.detail.map(normalizeHorarioItem);
         setHorariosEscola(normalizada);
-        localStorage.setItem('clovis_horarios_cache', JSON.stringify(normalizada));
+        (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_horarios_cache', normalizada) : localStorage.setItem('clovis_horarios_cache', JSON.stringify(normalizada)));
       }
     };
 
@@ -746,7 +746,7 @@ export default function SubstituicaoPEI() {
         turno: p.turno || 'INTEGRAL'
       }));
     setCadastroProfessores(profsFormatados);
-    localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsFormatados));
+    (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsFormatados) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsFormatados)));
     window.dispatchEvent(new CustomEvent('clovis_teachers_updated', { detail: profsFormatados }));
     try {
       await setDoc(doc(db, 'config_escola', 'cadastro_professores'), {
@@ -1511,7 +1511,7 @@ export default function SubstituicaoPEI() {
       setSubstituicoes(novas);
       window.substituicoesCache = novas;
       window.substituicoesHoje = novas.filter(s => (s.data_referencia || s.data) === form.data);
-      localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', novas) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas)));
 
       // b) Re-renderizar grade diária sobreposta em memória imediatamente (Zero Reads)
       if (typeof window.renderizarGradeDiaria === 'function') {
@@ -1546,7 +1546,7 @@ export default function SubstituicaoPEI() {
       setSubstituicoes(novas);
       window.substituicoesCache = novas;
       window.substituicoesHoje = novas.filter(s => (s.data_referencia || s.data) === form.data);
-      localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', novas) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas)));
 
       if (typeof window.renderizarGradeDiaria === 'function') {
         window.renderizarGradeDiaria(form.data);
@@ -1606,7 +1606,7 @@ export default function SubstituicaoPEI() {
       setSubstituicoes(novas);
       window.substituicoesCache = novas;
       window.substituicoesHoje = novas.filter(s => (s.data_referencia || s.data) === form.data);
-      localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', novas) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas)));
 
       // b) Re-renderizar grade visual sobreposta em memória imediatamente
       if (typeof window.renderizarGradeDiaria === 'function') {
@@ -1635,7 +1635,7 @@ export default function SubstituicaoPEI() {
       setSubstituicoes(novas);
       window.substituicoesCache = novas;
       window.substituicoesHoje = novas.filter(s => (s.data_referencia || s.data) === form.data);
-      localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', novas) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas)));
 
       if (typeof window.renderizarGradeDiaria === 'function') {
         window.renderizarGradeDiaria(form.data);
@@ -1753,7 +1753,7 @@ export default function SubstituicaoPEI() {
       setSubstituicoes(novas);
       window.substituicoesCache = novas;
       window.substituicoesHoje = novas.filter(s => (s.data_referencia || s.data) === form.data);
-      localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', novas) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas)));
 
       // b) Re-renderizar grade visual sobreposta em memória imediatamente
       if (typeof window.renderizarGradeDiaria === 'function') {
@@ -1816,7 +1816,7 @@ export default function SubstituicaoPEI() {
       setSubstituicoes(novas);
       window.substituicoesCache = novas;
       window.substituicoesHoje = novas.filter(s => (s.data_referencia || s.data) === (filtroData || new Date().toISOString().split('T')[0]));
-      localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas));
+      (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_substituicoes_cache', novas) : localStorage.setItem('clovis_substituicoes_cache', JSON.stringify(novas)));
 
       // b) Re-renderizar grade imediatamente
       if (typeof window.renderizarGradeDiaria === 'function') {

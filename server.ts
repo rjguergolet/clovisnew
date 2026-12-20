@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import compression from 'compression';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -1491,6 +1492,86 @@ async function startServer() {
   let coldFocoOcorrenciasCache: { list: any[]; total: number; ts: number; ano?: number } | null = null;
   let coldFocoAlunosCache: { list: any[]; ts: number } | null = null;
 
+  // Cache pré-serializado e pré-comprimido (GZIP) em RAM para rotas pesadas de leitura (/api/db/alunos, /api/home/bootstrap, conselhos, retidos)
+  interface FastBufferCacheEntry {
+    jsonBuf: Buffer;
+    gzipBuf: Buffer;
+    ts: number;
+  }
+  const fastApiResponseCache = new Map<string, FastBufferCacheEntry>();
+  const FAST_RESPONSE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+  function sendCachedJsonOrBuild(
+    req: express.Request,
+    res: express.Response,
+    cacheKey: string,
+    payloadObj?: any
+  ): boolean {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    const acceptsGzip = acceptEnc.includes('gzip');
+    if (payloadObj === undefined) {
+      const entry = fastApiResponseCache.get(cacheKey);
+      if (!entry || (Date.now() - entry.ts) > FAST_RESPONSE_CACHE_TTL_MS) return false;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      if (acceptsGzip) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.send(entry.gzipBuf);
+      } else {
+        res.send(entry.jsonBuf);
+      }
+      return true;
+    }
+    const jsonBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+    const gzipBuf = zlib.gzipSync(jsonBuf, { level: 4 });
+    fastApiResponseCache.set(cacheKey, { jsonBuf, gzipBuf, ts: Date.now() });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (acceptsGzip) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(gzipBuf);
+    } else {
+      res.send(jsonBuf);
+    }
+    return true;
+  }
+
+  const BOOTSTRAP_SENSITIVE_COLLECTIONS = new Set([
+    'usuarios', 'mural_recados_memoria', 'tarefas_equipe', 'agenda_eventos',
+    'clovis_horarios_cache', 'substituicoes_diarias', 'frequencia_diaria',
+    'notificacoes_tutor', 'alunos', 'ocorrencias', 'config_escola'
+  ]);
+
+  function invalidateFastApiCachesForCollection(canonicalCol: string) {
+    const colPrefix = `db_col_${canonicalCol}::`;
+    const docPrefix = `db_doc_${canonicalCol}::`;
+    for (const k of Array.from(fastApiResponseCache.keys())) {
+      if (k.startsWith(colPrefix) || k.startsWith(docPrefix)) {
+        fastApiResponseCache.delete(k);
+      }
+    }
+    if (canonicalCol === 'alunos') {
+      fastApiResponseCache.delete('db_alunos_lite');
+      for (const k of Array.from(fastApiResponseCache.keys())) {
+        if (k.startsWith('retidos_cf_')) fastApiResponseCache.delete(k);
+      }
+    }
+    if (canonicalCol === 'conselhos_bimestre') {
+      for (const k of Array.from(fastApiResponseCache.keys())) {
+        if (k.startsWith('conselho_turmas_') || k.startsWith('retidos_cf_')) {
+          fastApiResponseCache.delete(k);
+        }
+      }
+    }
+    if (BOOTSTRAP_SENSITIVE_COLLECTIONS.has(canonicalCol)) {
+      for (const k of Array.from(fastApiResponseCache.keys())) {
+        if (k.startsWith('home_bootstrap_')) fastApiResponseCache.delete(k);
+      }
+    }
+  }
+
   interface RealtimeChangePayload {
     seq: number;
     collection: string;
@@ -1523,6 +1604,7 @@ async function startServer() {
     } else if (canonicalCollection === 'alunos') {
       coldFocoAlunosCache = null;
     }
+    invalidateFastApiCachesForCollection(canonicalCollection);
 
     realtimeGlobalSeq += 1;
     realtimeCollectionVersions[canonicalCollection] = realtimeGlobalSeq;
@@ -2872,7 +2954,48 @@ async function startServer() {
         }
       }
 
+      const FAST_CACHED_COLLECTIONS = new Set([
+        'alunos',
+        'clovis_horarios_cache',
+        'agenda_eventos',
+        'tarefas_equipe',
+        'mural_recados_memoria',
+        'substituicoes_diarias',
+        'substituicoes_pei',
+        'frequencia_diaria',
+        'ocorrencias',
+        'busca_ativa',
+        'notificacoes_tutor',
+        'clovis_cadastro_professores',
+        'clovis_periodos_aula',
+        'configuracoes',
+        'atas_escolares',
+        'guias_aprendizagem',
+        'modelos_documentos'
+      ]);
+
+      const isUnfilteredSimpleRead =
+        !limit &&
+        !sort &&
+        !includeHistorico &&
+        Object.keys(queryParams).length === 0 &&
+        (!include || include === 'lite' || include === 'notas');
+
+      const fastColCacheKey =
+        isUnfilteredSimpleRead && FAST_CACHED_COLLECTIONS.has(realColGet)
+          ? `db_col_${realColGet}::${include || 'default'}`
+          : null;
+
+      if (fastColCacheKey && sendCachedJsonOrBuild(req, res, fastColCacheKey)) {
+        return;
+      }
+
       let docs = await getDocs(collection, queryParams, { limit, sort, include, includeHistorico });
+
+      if (fastColCacheKey && realColGet !== 'mural_recados_memoria') {
+        sendCachedJsonOrBuild(req, res, fastColCacheKey, docs);
+        return;
+      }
 
       if (realColGet === 'usuarios') {
         const realUserUsuariosGet = await resolveRealAuthenticatedUser(req);
@@ -2965,6 +3088,12 @@ async function startServer() {
       const anoParam = Number.isFinite(anoQuery) && anoQuery >= 2020 && anoQuery <= 2035
         ? anoQuery
         : (await obterAnoLetivoConfigServer(await getDatabase())).anoLetivo;
+
+      const isDiretorBootstrap = realUser.realRole === 'DIRETOR';
+      const bootstrapCacheKey = `home_bootstrap_${mode}_${anoParam}_${isDiretorBootstrap ? 'dir' : 'std'}`;
+      if (sendCachedJsonOrBuild(req, res, bootstrapCacheKey)) {
+        return;
+      }
 
       const ehDoAno = (item: any): boolean => {
         if (!item || typeof item !== 'object') return true;
@@ -3249,7 +3378,7 @@ async function startServer() {
             };
           });
 
-      res.json({
+      const bootstrapPayload = {
         mode,
         ano: anoParam,
         usuarios: usuariosSeguros,
@@ -3271,7 +3400,13 @@ async function startServer() {
           elapsedMs: Date.now() - tStart,
           geradoEm: new Date().toISOString()
         }
-      });
+      };
+
+      if (isCollectionCached('alunos') && isCollectionCached('ocorrencias')) {
+        sendCachedJsonOrBuild(req, res, bootstrapCacheKey, bootstrapPayload);
+        return;
+      }
+      res.json(bootstrapPayload);
     } catch (err: any) {
       console.error('[API Home Bootstrap] Erro ao montar pacote inicial:', err?.message || err);
       res.status(500).json({
@@ -3286,8 +3421,16 @@ async function startServer() {
     const { collection, id } = req.params;
 
     try {
-      const isFreqDiaria = resolveCollectionName(collection) === 'frequencia_diaria';
-      const wantFresh = isFreqDiaria || String(req.query?.fresh || '') === '1';
+      const canonicalDocCol = resolveCollectionName(collection);
+      const isFreqDiaria = canonicalDocCol === 'frequencia_diaria';
+      const wantFresh = String(req.query?.fresh || '') === '1';
+      const fastDocCacheKey =
+        !wantFresh && (canonicalDocCol === 'config_escola' || canonicalDocCol === 'configuracoes')
+          ? `db_doc_${canonicalDocCol}::${String(id).trim()}`
+          : null;
+      if (fastDocCacheKey && sendCachedJsonOrBuild(req, res, fastDocCacheKey)) {
+        return;
+      }
       let doc = wantFresh ? await getDocFresh(collection, id) : await getDoc(collection, id);
       if (!doc && isFreqDiaria) {
         const matchData = String(id || '').match(/(\d{4}-\d{2}-\d{2})/);
@@ -3381,6 +3524,10 @@ async function startServer() {
       if (['mural_recados', 'mural_recados_memoria', 'mural'].includes(collection) && isBoasVindasRecado(doc)) {
         deleteDoc(collection, id, { silent: true }).catch(() => {});
         return res.status(404).json({ error: 'Documento removido' });
+      }
+      if (fastDocCacheKey) {
+        sendCachedJsonOrBuild(req, res, fastDocCacheKey, doc);
+        return;
       }
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json(doc);
@@ -4027,7 +4174,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     }
   });
 
-  // GET: Listar todas as turmas salvas do Conselho de Bimestre (servido em <1ms via cache RAM aquecido)
+  // GET: Listar turmas salvas do Conselho de Bimestre (consulta indexada por ano/bimestre + cache pré-comprimido em RAM)
   app.get('/api/conselho-especial/turmas', async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
@@ -4042,13 +4189,28 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const anoParsed = req.query.anoLetivo ? parseInt(String(req.query.anoLetivo), 10) : NaN;
       const anoFilter = !Number.isNaN(anoParsed) ? anoParsed : null;
 
-      const allDocs = await getDocs<any>('conselhos_bimestre');
-      const filtrados = allDocs.filter(d => {
-        if (!d || typeof d !== 'object') return false;
-        if (bimFilter && String(d.metadata?.bimestreKey || '').toUpperCase() !== bimFilter) return false;
-        if (anoFilter !== null && Number(d.metadata?.anoLetivo) !== anoFilter) return false;
-        return true;
-      });
+      const cacheKey = `conselho_turmas_${anoFilter ?? 'ALL'}_${bimFilter || 'ALL'}`;
+      if (sendCachedJsonOrBuild(req, res, cacheKey)) {
+        return;
+      }
+
+      let filtrados: any[] = [];
+      if (anoFilter !== null || bimFilter) {
+        // Consulta indexada diretamente no MongoDB — evita baixar 7+ MB de 2026 quando o usuário abre 2027 (76s -> <50ms)
+        const db = await getDatabase();
+        const mongoQuery: Record<string, any> = {};
+        if (anoFilter !== null) {
+          mongoQuery['metadata.anoLetivo'] = { $in: [anoFilter, String(anoFilter)] };
+        }
+        if (bimFilter) {
+          mongoQuery['metadata.bimestreKey'] = bimFilter;
+        }
+        const rawDocs = await db.collection('conselhos_bimestre').find(mongoQuery, { batchSize: 20 }).toArray();
+        filtrados = rawDocs.map((d) => formatMongoDoc(d)).filter(Boolean);
+      } else {
+        const allDocs = await getDocs<any>('conselhos_bimestre');
+        filtrados = allDocs.filter((d) => d && typeof d === 'object');
+      }
 
       const formatados = filtrados.map(d => {
         const { _id, id: _legacyId, ...rest } = d;
@@ -4058,7 +4220,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         };
       });
 
-      res.json({ sucesso: true, turmas: formatados });
+      sendCachedJsonOrBuild(req, res, cacheKey, { sucesso: true, turmas: formatados });
     } catch (err: any) {
       console.error('[API Conselho Especial] Erro ao listar turmas:', err);
       res.status(500).json({ error: 'Erro ao carregar conselhos salvos.', details: err.message });
@@ -7776,7 +7938,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     try {
       const user = await requireDirecaoEstritaUser(req, res);
       if (!user) return;
-      const draft = await getDocFresh('config_escola', 'direcao_gerador_horario_draft');
+      const draft = await getDoc('config_escola', 'direcao_gerador_horario_draft');
       if (!draft) {
         return res.json({ ok: true, draft: null });
       }
@@ -7990,29 +8152,22 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     const db = await getDatabase();
     const horariosColName = resolveCollectionName('horarios');
     const [
-      usuariosRawDocs,
+      existingUsers,
       cadProfsDoc,
       cadBaseDoc,
       gradeCustomDoc,
       indisponibDoc,
       backupDoc,
-      cacheRawDocs,
+      existingCacheSlots,
     ] = await Promise.all([
-      db.collection('usuarios').find({}).toArray(),
-      getDocFresh<Record<string, any>>('config_escola', 'cadastro_professores'),
-      getDocFresh<Record<string, any>>('config_escola', 'cadastros_base'),
-      getDocFresh<Record<string, any>>('config_escola', 'grade_horarios_custom'),
-      getDocFresh<Record<string, any>>('config_escola', 'indisponibilidade_professores'),
-      getDocFresh<Record<string, any>>('config_escola', 'backup_antes_integracao_horario'),
-      db.collection(horariosColName).find({}).toArray(),
+      getDocs<Record<string, any>>('usuarios'),
+      getDoc<Record<string, any>>('config_escola', 'cadastro_professores'),
+      getDoc<Record<string, any>>('config_escola', 'cadastros_base'),
+      getDoc<Record<string, any>>('config_escola', 'grade_horarios_custom'),
+      getDoc<Record<string, any>>('config_escola', 'indisponibilidade_professores'),
+      getDoc<Record<string, any>>('config_escola', 'backup_antes_integracao_horario'),
+      getDocs<Record<string, any>>(horariosColName),
     ]);
-
-    const existingUsers = usuariosRawDocs
-      .map((d) => formatMongoDoc<Record<string, any>>(d)!)
-      .filter(Boolean);
-    const existingCacheSlots = cacheRawDocs
-      .map((d) => formatMongoDoc<Record<string, any>>(d)!)
-      .filter(Boolean);
     const existingGradeSlots =
       existingCacheSlots.length > 0
         ? existingCacheSlots
@@ -8030,7 +8185,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       gradeCustomDoc,
       indisponibDoc,
       backupDoc,
-      cacheRawDocs,
+      cacheRawDocs: existingCacheSlots,
       existingCacheSlots,
       existingGradeSlots,
       existingCadProfs,
@@ -8653,15 +8808,28 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
-      const db = await getDatabase();
-      const cfg = await obterAnoLetivoConfigServer(db);
+      const cfg = await obterAnoLetivoConfigServer();
       const anoQuery = req.query.anoLetivo ? parseInt(String(req.query.anoLetivo), 10) : NaN;
       const anoAlvo = !Number.isNaN(anoQuery) && anoQuery >= 2024 && anoQuery <= 2100 ? anoQuery : cfg.anoLetivo;
 
-      const [todosConselhosFinal, todosAlunos] = await Promise.all([
+      const retidosCacheKey = `retidos_cf_${anoAlvo}`;
+      if (sendCachedJsonOrBuild(req, res, retidosCacheKey)) {
+        return;
+      }
+
+      const db = await getDatabase();
+      // Consulta leve para anos disponíveis (apenas projeção de 1 campo) + consulta filtrada somente do anoAlvo (evita baixar 7+ MB de outros anos)
+      const [anosFinalMeta, conselhosDoAno, todosAlunos] = await Promise.all([
         db
           .collection('conselhos_bimestre')
-          .find({ 'metadata.bimestreKey': 'FINAL' })
+          .find({ 'metadata.bimestreKey': 'FINAL' }, { projection: { 'metadata.anoLetivo': 1 } })
+          .toArray(),
+        db
+          .collection('conselhos_bimestre')
+          .find({
+            'metadata.bimestreKey': 'FINAL',
+            'metadata.anoLetivo': { $in: [anoAlvo, String(anoAlvo)] }
+          })
           .toArray(),
         getDocs<any>('alunos')
       ]);
@@ -8670,29 +8838,19 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       if (cfg.anoAnterior && Number.isFinite(cfg.anoAnterior)) {
         anosSet.add(cfg.anoAnterior);
       }
-      for (const cDoc of todosConselhosFinal) {
+      for (const cDoc of anosFinalMeta) {
         const anoDoc = Number(cDoc?.metadata?.anoLetivo);
         if (Number.isFinite(anoDoc) && anoDoc >= 2024 && anoDoc <= 2100) {
           anosSet.add(anoDoc);
         }
       }
       for (const al of todosAlunos) {
-        if (al?.conselhos_finais_historico && typeof al.conselhos_finais_historico === 'object') {
-          Object.keys(al.conselhos_finais_historico).forEach((k) => {
-            const n = parseInt(k, 10);
-            if (!Number.isNaN(n) && n >= 2024 && n <= 2100) anosSet.add(n);
-          });
-        }
         const anoCf = Number(al?.conselho_final?.anoLetivo);
         if (Number.isFinite(anoCf) && anoCf >= 2024 && anoCf <= 2100) {
           anosSet.add(anoCf);
         }
       }
       const anosDisponiveis = Array.from(anosSet).sort((a, b) => b - a);
-
-      const conselhosDoAno = todosConselhosFinal.filter(
-        (cDoc: any) => Number(cDoc?.metadata?.anoLetivo) === anoAlvo
-      );
 
       // Mapear deliberações e dados brutos do Mapão Final por RA, Turma+Nome e Nome
       interface EntradaConselhoFinal {
@@ -9029,7 +9187,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         porTurmaMap.set(r.turmaOrigem, cur);
       }
 
-      res.json({
+      sendCachedJsonOrBuild(req, res, retidosCacheKey, {
         sucesso: true,
         anoLetivo: anoAlvo,
         anoLetivoVigente: cfg.anoLetivo,
@@ -13742,9 +13900,15 @@ Direção e Equipe Gestora`;
   const hasDist = fs.existsSync(path.join(distPath, 'index.html'));
   const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER) || (hasDist && process.env.NODE_ENV !== 'development');
 
+  const isLegacyPageRequest = (reqPath: string) =>
+    /^\/(alunos|busca-ativa|mural|registros|secretaria|admin)(\/.*)?$/i.test(reqPath);
+
   if (isProduction && hasDist) {
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
+      if (isLegacyPageRequest(req.path) && fs.existsSync(path.join(distPath, 'legacy.html'))) {
+        return res.sendFile(path.join(distPath, 'legacy.html'));
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
@@ -13752,6 +13916,24 @@ Direção e Equipe Gestora`;
       server: { middlewareMode: true, host: '0.0.0.0', port: PORT, hmr: false },
       appType: 'spa',
     });
+
+    // Serve legacy.html apenas nas 5 rotas legadas (/alunos, /mural, /registros, /secretaria, /admin)
+    app.get(/^\/(alunos|busca-ativa|mural|registros|secretaria|admin)(\/.*)?$/i, async (req, res, next) => {
+      try {
+        const accept = String(req.headers.accept || '');
+        if (accept && !accept.includes('text/html') && !accept.includes('*/*')) {
+          return next();
+        }
+        const legacyHtmlPath = path.resolve(process.cwd(), 'legacy.html');
+        if (!fs.existsSync(legacyHtmlPath)) return next();
+        const rawHtml = fs.readFileSync(legacyHtmlPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(transformed);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   }
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { collection, db, doc, getDoc, getDocs } from '../../lib/database';
 import { normalizarCargo } from '../../modules/authHelper';
 import { obterAnoLetivoVigente, ehRegistroDoAnoVigente } from '../../modules/anoLetivoHelper';
@@ -17,14 +17,15 @@ import {
 import MascoteSaraState from '../MascoteSaraState';
 import BuscaAtivaRapidaModal from './BuscaAtivaRapidaModal';
 import ChamadaDiariaConsolidacaoModal from './ChamadaDiariaConsolidacaoModal';
-import Dashboard1Evasao from './Dashboard1Evasao';
-import Dashboard2Academico from './Dashboard2Academico';
-import Dashboard3Pontualidade from './Dashboard3Pontualidade';
-import Dashboard4Convivencia from './Dashboard4Convivencia';
-import Dashboard5PEI from './Dashboard5PEI';
-import Dashboard6Docente from './Dashboard6Docente';
-import Dashboard7Governanca from './Dashboard7Governanca';
-import Dashboard8AprovacaoSP from './Dashboard8AprovacaoSP';
+
+const Dashboard1Evasao = lazy(() => import('./Dashboard1Evasao'));
+const Dashboard2Academico = lazy(() => import('./Dashboard2Academico'));
+const Dashboard3Pontualidade = lazy(() => import('./Dashboard3Pontualidade'));
+const Dashboard4Convivencia = lazy(() => import('./Dashboard4Convivencia'));
+const Dashboard5PEI = lazy(() => import('./Dashboard5PEI'));
+const Dashboard6Docente = lazy(() => import('./Dashboard6Docente'));
+const Dashboard7Governanca = lazy(() => import('./Dashboard7Governanca'));
+const Dashboard8AprovacaoSP = lazy(() => import('./Dashboard8AprovacaoSP'));
 
 interface CentralInteligenciaDashboardsProps {
   activeTab: string;
@@ -647,6 +648,14 @@ export default function CentralInteligenciaDashboards({
       </div>
 
       {/* Renderização do Dashboard Selecionado */}
+      <Suspense
+        fallback={
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 flex items-center justify-center gap-3 text-slate-500 text-xs font-bold">
+            <i className="fa-solid fa-circle-notch fa-spin text-cyan-600 text-base"></i>
+            <span>Carregando painel analítico...</span>
+          </div>
+        }
+      >
       {tabAtivaValida === 'dash-evasao' && (
         <Dashboard1Evasao
           alunos={alunosFiltrados}
@@ -744,6 +753,7 @@ export default function CentralInteligenciaDashboards({
           }}
         />
       )}
+      </Suspense>
 
       {/* Modais Ações Rápidas (Payloads higienizados sem id/_id) */}
       <BuscaAtivaRapidaModal
