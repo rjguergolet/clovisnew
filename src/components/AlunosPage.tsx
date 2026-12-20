@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { db, collection, getDocs, addDoc, updateDoc, setDoc, doc, writeBatch } from '../lib/database';
+import { db, collection, getDocs, addDoc, updateDoc, setDoc, deleteDoc, doc, writeBatch } from '../lib/database';
 import { getAuthHeaders } from '../lib/auth';
 import { normalizarCargo, obterUsuarioAtivoCompleto } from '../modules/authHelper';
 import { obterAnoLetivoVigente, ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
@@ -17,6 +17,7 @@ import {
   UltimoContatoInfo,
   isFlagSim,
   detectarSegmento,
+  extrairBoletimConsolidado,
   extrairFreqAtualValida,
   obterTutorAno,
   obterClube,
@@ -218,9 +219,54 @@ export default function AlunosPage() {
 
   const roleNorm = normalizarCargo(obterRoleAtual());
   const isReadOnly = roleNorm === 'SUPERVISOR_ENSINO';
+  const isGestao = !isReadOnly && ['DIRETOR', 'VICE_DIRETOR', 'CGPG'].includes(roleNorm);
   const podeEditar = !isReadOnly && !['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(roleNorm);
   const podeSubirFoto = !isReadOnly;
+  const podeApagarDossie = isGestao;
+  const podeEditarQualquerDossie = isGestao;
   const usuarioAtivo = useMemo(() => obterUsuarioAtivoCompleto(), []);
+
+  // Confirmação inline de exclusão no Dossiê (exclusivo Gestão: Direção, Vice e CGPG)
+  const [confirmExclusao, setConfirmExclusao] = useState<{
+    titulo: string;
+    descricao: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [excluindoItem, setExcluindoItem] = useState(false);
+
+  // Modais de edição direta de registros no Dossiê (exclusivo Gestão: Direção, Vice e CGPG)
+  const [editOcState, setEditOcState] = useState<{
+    id: string;
+    ehTutoria: boolean;
+    tipo: string;
+    tema: string;
+    gravidade: string;
+    data: string;
+    horario: string;
+    descricao: string;
+    encaminhamento: string;
+    notificarGestao: boolean;
+  } | null>(null);
+  const [salvandoEditOc, setSalvandoEditOc] = useState(false);
+
+  const [editBaState, setEditBaState] = useState<{
+    id: string;
+    meio: string;
+    status: string;
+    data: string;
+    resumo: string;
+  } | null>(null);
+  const [salvandoEditBa, setSalvandoEditBa] = useState(false);
+
+  const [editNotaState, setEditNotaState] = useState<{
+    disciplina: string;
+    b1: string;
+    b2: string;
+    b3: string;
+    b4: string;
+    final: string;
+  } | null>(null);
+  const [salvandoEditNota, setSalvandoEditNota] = useState(false);
 
   const carregarDados = useCallback(async (force = false) => {
     if (force) setSyncing(true);
@@ -1299,6 +1345,428 @@ export default function AlunosPage() {
   }, [dossieAluno, buscaAtivaDocs, dossieHistBa, dossieHistoricoAnos, anoVigente]);
 
   const [imprimindoDossie, setImprimindoDossie] = useState(false);
+
+  const atualizarAlunoLocal = useCallback((ra: string, patch: Partial<AlunoDoc>) => {
+    setAlunos((prev) => {
+      const next = prev.map((a) => (a.ra === ra ? { ...a, ...patch } : a));
+      if (typeof window !== 'undefined') (window as any).allStudentsData = next;
+      return next;
+    });
+    setDossieAluno((prev) => (prev && prev.ra === ra ? { ...prev, ...patch } : prev));
+  }, []);
+
+  const solicitarExclusaoFotoDossie = () => {
+    if (!dossieAluno || !podeApagarDossie) return;
+    setConfirmExclusao({
+      titulo: 'Remover foto do estudante',
+      descricao: `Deseja apagar permanentemente a foto 3×4 de ${dossieAluno.nome}?`,
+      onConfirm: async () => {
+        const agora = new Date().toISOString();
+        const payload = {
+          foto: '',
+          fotoAtualizadaEm: agora,
+          fotoAtualizadaPor: usuarioAtivo?.nome || 'Gestão',
+          atualizadoEm: agora
+        };
+        await updateDoc(doc(db, 'alunos', dossieAluno.ra), payload);
+        atualizarAlunoLocal(dossieAluno.ra, { foto: '' });
+        showToast('Foto removida do dossiê!', 'success', 2500);
+      }
+    });
+  };
+
+  const solicitarExclusaoOcorrenciaOuTutoria = (item: any, ehTutoria: boolean) => {
+    if (!dossieAluno || !podeApagarDossie || !item) return;
+    const rotulo = ehTutoria ? 'Tutoria' : 'Ocorrência';
+    const tituloItem = item.titulo || item.tema || item.tipo || item.categoria || rotulo;
+    setConfirmExclusao({
+      titulo: `Apagar ${rotulo}`,
+      descricao: `Tem certeza que deseja excluir "${tituloItem}" (${item.data || String(item.criadoEm || '').slice(0, 10) || 'sem data'}) do dossiê de ${dossieAluno.nome}? Esta ação não pode ser desfeita.`,
+      onConfirm: async () => {
+        const docId = String(item.id || item._id || '').trim();
+        let apagouAlgo = false;
+
+        if (docId) {
+          try {
+            await deleteDoc(doc(db, 'ocorrencias', docId));
+            apagouAlgo = true;
+          } catch (err: any) {
+            // Se só existir no array legado embutido do aluno, continua para limpar lá
+            if (!Array.isArray(dossieAluno.ocorrencias)) throw err;
+          }
+          setOcorrencias((prev) => {
+            const next = prev.filter((o) => String(o.id || o._id || '') !== docId);
+            if (typeof window !== 'undefined') (window as any).ocorrenciasTopLevel = next;
+            return next;
+          });
+          setDossieHistOc((prev) => prev.filter((o) => String(o.id || o._id || '') !== docId));
+        }
+
+        // Também remove de eventuais registros legados embutidos em dossieAluno.ocorrencias
+        if (Array.isArray(dossieAluno.ocorrencias) && dossieAluno.ocorrencias.length > 0) {
+          const antes = dossieAluno.ocorrencias.length;
+          const filtradas = dossieAluno.ocorrencias.filter((em: any) => {
+            if (docId && String(em?.id || em?._id || '') === docId) return false;
+            const mesmaData = String(em?.data || em?.criadoEm || '') === String(item.data || item.criadoEm || '');
+            const mesmaDesc = String(em?.descricao || '') === String(item.descricao || '');
+            return !(mesmaData && mesmaDesc);
+          });
+          if (filtradas.length !== antes) {
+            await updateDoc(doc(db, 'alunos', dossieAluno.ra), {
+              ocorrencias: filtradas,
+              atualizadoEm: new Date().toISOString()
+            });
+            atualizarAlunoLocal(dossieAluno.ra, { ocorrencias: filtradas });
+            apagouAlgo = true;
+          }
+        }
+
+        if (!apagouAlgo) {
+          throw new Error('Não foi possível localizar o registro para exclusão.');
+        }
+        showToast(`${rotulo} apagada do dossiê!`, 'success', 2500);
+      }
+    });
+  };
+
+  const solicitarExclusaoBuscaAtiva = (item: any) => {
+    if (!dossieAluno || !podeApagarDossie || !item) return;
+    const docId = String(item.id || item._id || '').trim();
+    if (!docId) {
+      showToast('Registro de Busca Ativa sem identificador para exclusão.', 'error');
+      return;
+    }
+    setConfirmExclusao({
+      titulo: 'Apagar registro de Busca Ativa',
+      descricao: `Deseja excluir o contato "${item.meio || 'Contato'} · ${item.status || 'Registrado'}" (${formatarDataBr(item.data || item.criadoEm)}) do dossiê de ${dossieAluno.nome}?`,
+      onConfirm: async () => {
+        await deleteDoc(doc(db, 'busca_ativa', docId));
+        setBuscaAtivaDocs((prev) => prev.filter((b) => String(b.id || b._id || '') !== docId));
+        setDossieHistBa((prev) => prev.filter((b) => String(b.id || b._id || '') !== docId));
+        showToast('Registro de Busca Ativa apagado!', 'success', 2500);
+      }
+    });
+  };
+
+  const boletimConsolidado = useMemo(
+    () => extrairBoletimConsolidado(dossieAluno),
+    [dossieAluno]
+  );
+
+  const abrirEdicaoOcorrenciaOuTutoria = (item: any, ehTutoria: boolean) => {
+    if (!dossieAluno || !podeEditarQualquerDossie || !item) return;
+    const docId = String(item.id || item._id || '').trim();
+    if (!docId) {
+      showToast('Registro legado sem identificador para edição direta.', 'warning');
+      return;
+    }
+    setEditOcState({
+      id: docId,
+      ehTutoria,
+      tipo: String(item.tipo || item.categoria || (ehTutoria ? 'Tutoria e Acolhimento' : 'Ocorrência Disciplinar')),
+      tema: String(item.tema || String(item.titulo || '').replace(/^Tutoria\s*[—-]\s*/i, '') || ''),
+      gravidade: String(item.gravidade || 'Média'),
+      data: String(item.data || item.criadoEm || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      horario: String(item.horario || ''),
+      descricao: String(item.descricao || ''),
+      encaminhamento: String(item.encaminhamento || ''),
+      notificarGestao: Boolean(item.notificarDirecao || item.notificarGestao)
+    });
+  };
+
+  const salvarEdicaoOcorrenciaOuTutoria = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editOcState || !editOcState.descricao.trim()) return;
+    setSalvandoEditOc(true);
+    try {
+      const agoraIso = new Date().toISOString();
+      const autorNome = usuarioAtivo?.nome || usuarioAtivo?.email || 'Gestão';
+      const tipoFinal = editOcState.ehTutoria ? 'Tutoria e Acolhimento' : editOcState.tipo;
+      const temaLimpo = editOcState.tema.trim() || 'Atendimento de Tutoria Individual';
+      // REGRA CRÍTICA: Nunca incluir id ou _id no payload enviado ao banco
+      const payload: Record<string, any> = {
+        tipo: tipoFinal,
+        categoria: tipoFinal,
+        gravidade: editOcState.gravidade,
+        data: editOcState.data,
+        horario: editOcState.horario.trim(),
+        descricao: editOcState.descricao.trim(),
+        encaminhamento: editOcState.encaminhamento.trim(),
+        isTutoria: editOcState.ehTutoria,
+        isAtraso: !editOcState.ehTutoria && tipoFinal.toLowerCase().includes('atraso'),
+        isDispensa:
+          !editOcState.ehTutoria &&
+          (tipoFinal.toLowerCase().includes('saída') || tipoFinal.toLowerCase().includes('dispensa')),
+        notificarDirecao: editOcState.notificarGestao,
+        notificarGestao: editOcState.notificarGestao,
+        ...(editOcState.ehTutoria
+          ? {
+              tema: temaLimpo,
+              titulo: `Tutoria — ${temaLimpo}`
+            }
+          : {}),
+        ...(editOcState.notificarGestao
+          ? {
+              destinatariosNotificacao: ['DIRETOR', 'VICE_DIRETOR']
+            }
+          : {}),
+        editadoPor: autorNome,
+        atualizadoEm: agoraIso
+      };
+
+      await updateDoc(doc(db, 'ocorrencias', editOcState.id), payload);
+      setOcorrencias((prev) => {
+        const next = prev.map((o) => (String(o.id || o._id || '') === editOcState.id ? { ...o, ...payload } : o));
+        if (typeof window !== 'undefined') (window as any).ocorrenciasTopLevel = next;
+        return next;
+      });
+      setDossieHistOc((prev) =>
+        prev.map((o) => (String(o.id || o._id || '') === editOcState.id ? { ...o, ...payload } : o))
+      );
+      showToast(`${editOcState.ehTutoria ? 'Tutoria' : 'Ocorrência'} atualizada com sucesso!`, 'success', 2500);
+      setEditOcState(null);
+    } catch (err: any) {
+      showToast('Erro ao salvar edição: ' + (err?.message || 'falha no servidor'), 'error', 4000);
+    } finally {
+      setSalvandoEditOc(false);
+    }
+  };
+
+  const abrirEdicaoBuscaAtiva = (item: any) => {
+    if (!dossieAluno || !podeEditarQualquerDossie || !item) return;
+    const docId = String(item.id || item._id || '').trim();
+    if (!docId) {
+      showToast('Registro de Busca Ativa sem identificador para edição.', 'warning');
+      return;
+    }
+    setEditBaState({
+      id: docId,
+      meio: String(item.meio || 'WhatsApp'),
+      status: String(item.status || 'Em Acompanhamento'),
+      data: String(item.data || item.criadoEm || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      resumo: String(item.resumo || item.observacao || '')
+    });
+  };
+
+  const salvarEdicaoBuscaAtiva = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBaState || !editBaState.resumo.trim()) return;
+    setSalvandoEditBa(true);
+    try {
+      const agoraIso = new Date().toISOString();
+      const payload: Record<string, any> = {
+        meio: editBaState.meio,
+        status: editBaState.status,
+        data: editBaState.data,
+        resumo: editBaState.resumo.trim(),
+        observacao: editBaState.resumo.trim(),
+        editadoPor: usuarioAtivo?.nome || usuarioAtivo?.email || 'Gestão',
+        atualizadoEm: agoraIso
+      };
+      await updateDoc(doc(db, 'busca_ativa', editBaState.id), payload);
+      setBuscaAtivaDocs((prev) =>
+        prev.map((b) => (String(b.id || b._id || '') === editBaState.id ? { ...b, ...payload } : b))
+      );
+      setDossieHistBa((prev) =>
+        prev.map((b) => (String(b.id || b._id || '') === editBaState.id ? { ...b, ...payload } : b))
+      );
+      showToast('Contato de Busca Ativa atualizado!', 'success', 2500);
+      setEditBaState(null);
+    } catch (err: any) {
+      showToast('Erro ao editar Busca Ativa: ' + (err?.message || 'falha no servidor'), 'error', 4000);
+    } finally {
+      setSalvandoEditBa(false);
+    }
+  };
+
+  const salvarEdicaoNotaBoletim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dossieAluno || !editNotaState) return;
+    setSalvandoEditNota(true);
+    try {
+      const novoBoletim: Record<string, any> = {};
+      for (const l of boletimConsolidado) {
+        novoBoletim[l.disciplina] = {
+          b1: l.b1 || '',
+          b2: l.b2 || '',
+          b3: l.b3 || '',
+          b4: l.b4 || '',
+          ...(l.final ? { final: l.final } : {})
+        };
+      }
+      novoBoletim[editNotaState.disciplina] = {
+        b1: editNotaState.b1.trim(),
+        b2: editNotaState.b2.trim(),
+        b3: editNotaState.b3.trim(),
+        b4: editNotaState.b4.trim(),
+        ...(editNotaState.final.trim() ? { final: editNotaState.final.trim() } : {})
+      };
+
+      const agoraIso = new Date().toISOString();
+      await updateDoc(doc(db, 'alunos', dossieAluno.ra), {
+        boletim: novoBoletim,
+        atualizadoEm: agoraIso
+      });
+      atualizarAlunoLocal(dossieAluno.ra, { boletim: novoBoletim });
+      showToast(`Notas de "${editNotaState.disciplina}" atualizadas!`, 'success', 2500);
+      setEditNotaState(null);
+    } catch (err: any) {
+      showToast('Erro ao salvar notas: ' + (err?.message || 'falha no servidor'), 'error', 4000);
+    } finally {
+      setSalvandoEditNota(false);
+    }
+  };
+
+  const solicitarExclusaoDisciplinaBoletim = (disciplina: string) => {
+    if (!dossieAluno || !podeApagarDossie) return;
+    const normAlvo = disciplina
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    setConfirmExclusao({
+      titulo: 'Remover disciplina do boletim',
+      descricao: `Deseja apagar as notas de "${disciplina}" do boletim de ${dossieAluno.nome}?`,
+      onConfirm: async () => {
+        const novoBoletim: Record<string, any> = {};
+        if (dossieAluno.boletim && typeof dossieAluno.boletim === 'object') {
+          for (const [k, v] of Object.entries(dossieAluno.boletim)) {
+            const kn = k.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+            if (kn !== normAlvo) novoBoletim[k] = v;
+          }
+        }
+        const boletimFinal = Object.keys(novoBoletim).length > 0 ? novoBoletim : null;
+
+        let fechamentoFinal: any = dossieAluno.fechamento_notas;
+        if (fechamentoFinal && typeof fechamentoFinal === 'object') {
+          const cloneFn: Record<string, any> = {};
+          for (const [bKey, fObj] of Object.entries<any>(fechamentoFinal)) {
+            if (fObj && typeof fObj === 'object' && fObj.disciplinas && typeof fObj.disciplinas === 'object') {
+              const novasDiscs: Record<string, any> = {};
+              for (const [dKey, dVal] of Object.entries<any>(fObj.disciplinas)) {
+                const dn = String(dVal?.nome || dKey)
+                  .normalize('NFD')
+                  .replace(/[\u0300-\u036f]/g, '')
+                  .toUpperCase()
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                if (dn !== normAlvo) novasDiscs[dKey] = dVal;
+              }
+              cloneFn[bKey] = { ...fObj, disciplinas: novasDiscs };
+            } else {
+              cloneFn[bKey] = fObj;
+            }
+          }
+          fechamentoFinal = cloneFn;
+        }
+
+        const patch: Record<string, any> = {
+          boletim: boletimFinal,
+          ...(fechamentoFinal !== undefined ? { fechamento_notas: fechamentoFinal } : {}),
+          atualizadoEm: new Date().toISOString()
+        };
+        await updateDoc(doc(db, 'alunos', dossieAluno.ra), patch);
+        atualizarAlunoLocal(dossieAluno.ra, {
+          boletim: boletimFinal || undefined,
+          fechamento_notas: fechamentoFinal
+        });
+        showToast(`Disciplina "${disciplina}" removida do boletim!`, 'success', 2500);
+      }
+    });
+  };
+
+  const solicitarLimparBoletim = () => {
+    if (!dossieAluno || !podeApagarDossie) return;
+    setConfirmExclusao({
+      titulo: 'Limpar todo o boletim',
+      descricao: `Deseja apagar todas as notas lançadas no boletim (incluindo fechamentos importados do Mapão) de ${dossieAluno.nome}?`,
+      onConfirm: async () => {
+        await updateDoc(doc(db, 'alunos', dossieAluno.ra), {
+          boletim: null,
+          fechamento_notas: null,
+          atualizadoEm: new Date().toISOString()
+        });
+        atualizarAlunoLocal(dossieAluno.ra, { boletim: undefined, fechamento_notas: undefined });
+        showToast('Boletim limpo com sucesso!', 'success', 2500);
+      }
+    });
+  };
+
+  const solicitarLimparFrequencia = () => {
+    if (!dossieAluno || !podeApagarDossie) return;
+    setConfirmExclusao({
+      titulo: 'Limpar frequência do dossiê',
+      descricao: `Deseja apagar o percentual de frequência salvo no cadastro de ${dossieAluno.nome}?`,
+      onConfirm: async () => {
+        await updateDoc(doc(db, 'alunos', dossieAluno.ra), {
+          frequencia: null,
+          frequenciaAtual: null,
+          freqAtual: null,
+          freq: null,
+          atualizadoEm: new Date().toISOString()
+        });
+        atualizarAlunoLocal(dossieAluno.ra, {
+          frequencia: undefined,
+          frequenciaAtual: undefined,
+          freqAtual: undefined,
+          freq: undefined
+        } as any);
+        showToast('Frequência limpa do dossiê!', 'success', 2500);
+      }
+    });
+  };
+
+  const solicitarLimparObservacoes = () => {
+    if (!dossieAluno || !podeApagarDossie) return;
+    setConfirmExclusao({
+      titulo: 'Apagar observações pedagógicas',
+      descricao: `Deseja apagar todo o texto de Observações Pedagógicas do dossiê de ${dossieAluno.nome}?`,
+      onConfirm: async () => {
+        await updateDoc(doc(db, 'alunos', dossieAluno.ra), {
+          observacoes: '',
+          atualizadoEm: new Date().toISOString()
+        });
+        setEditForm((prev) => ({ ...prev, observacoes: '' }));
+        atualizarAlunoLocal(dossieAluno.ra, { observacoes: '' });
+        showToast('Observações pedagógicas apagadas!', 'success', 2500);
+      }
+    });
+  };
+
+  const solicitarExcluirEstudante = () => {
+    if (!dossieAluno || !podeApagarDossie) return;
+    const raAlvo = dossieAluno.ra;
+    const nomeAlvo = dossieAluno.nome;
+    setConfirmExclusao({
+      titulo: 'Excluir Estudante / Dossiê Completo',
+      descricao: `ATENÇÃO: deseja excluir permanentemente o cadastro de ${nomeAlvo} (RA ${raAlvo}) da base de estudantes? Esta ação não poderá ser desfeita.`,
+      onConfirm: async () => {
+        await deleteDoc(doc(db, 'alunos', raAlvo));
+        setAlunos((prev) => {
+          const next = prev.filter((a) => a.ra !== raAlvo);
+          if (typeof window !== 'undefined') (window as any).allStudentsData = next;
+          return next;
+        });
+        setDossieAluno(null);
+        showToast(`Cadastro de ${nomeAlvo} excluído!`, 'success', 3000);
+      }
+    });
+  };
+
+  const executarConfirmExclusao = async () => {
+    if (!confirmExclusao || excluindoItem) return;
+    setExcluindoItem(true);
+    try {
+      await confirmExclusao.onConfirm();
+      setConfirmExclusao(null);
+    } catch (err: any) {
+      showToast('Erro ao apagar: ' + (err?.message || 'falha no servidor'), 'error', 4500);
+    } finally {
+      setExcluindoItem(false);
+    }
+  };
 
   const handleImprimirDossieCompleto = useCallback(async () => {
     if (!dossieAluno || imprimindoDossie) return;
@@ -2386,6 +2854,17 @@ export default function AlunosPage() {
                         <i className="fa-solid fa-upload mr-1" />
                         Foto
                       </button>
+                      {podeApagarDossie && validarFotoDossieDataUrl(dossieAluno.foto) && (
+                        <button
+                          type="button"
+                          onClick={solicitarExclusaoFotoDossie}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-400/30 text-[11px] font-bold cursor-pointer"
+                          title="Remover foto do dossiê"
+                        >
+                          <i className="fa-solid fa-trash mr-1" />
+                          Apagar Foto
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2609,7 +3088,19 @@ export default function AlunosPage() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Observações Pedagógicas</label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-[11px] font-bold text-slate-600">Observações Pedagógicas</label>
+                      {podeApagarDossie && String(editForm.observacoes || '').trim().length > 0 && (
+                        <button
+                          type="button"
+                          onClick={solicitarLimparObservacoes}
+                          className="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          <i className="fa-solid fa-trash mr-1" />
+                          Apagar observações
+                        </button>
+                      )}
+                    </div>
                     <textarea
                       rows={3}
                       value={editForm.observacoes || ''}
@@ -2620,7 +3111,19 @@ export default function AlunosPage() {
                   </div>
 
                   {podeEditar && (
-                    <div className="flex justify-end pt-2 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      {podeApagarDossie ? (
+                        <button
+                          type="button"
+                          onClick={solicitarExcluirEstudante}
+                          className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-xs font-bold cursor-pointer transition-colors"
+                        >
+                          <i className="fa-solid fa-trash mr-1.5" />
+                          Excluir Estudante / Dossiê
+                        </button>
+                      ) : (
+                        <span />
+                      )}
                       <button
                         type="submit"
                         disabled={salvandoDossie}
@@ -2747,9 +3250,33 @@ export default function AlunosPage() {
                                   </span>
                                 )}
                               </div>
-                              <span className="text-[11px] font-mono text-slate-500">
-                                {o.data || String(o.criadoEm || '').slice(0, 10)}
-                              </span>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-mono text-slate-500">
+                                  {o.data || String(o.criadoEm || '').slice(0, 10)}
+                                </span>
+                                {podeEditarQualquerDossie && (
+                                  <button
+                                    type="button"
+                                    onClick={() => abrirEdicaoOcorrenciaOuTutoria(o, false)}
+                                    className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                    title="Editar ocorrência"
+                                  >
+                                    <i className="fa-solid fa-pen mr-1" />
+                                    Editar
+                                  </button>
+                                )}
+                                {podeApagarDossie && (
+                                  <button
+                                    type="button"
+                                    onClick={() => solicitarExclusaoOcorrenciaOuTutoria(o, false)}
+                                    className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                    title="Apagar ocorrência do dossiê"
+                                  >
+                                    <i className="fa-solid fa-trash mr-1" />
+                                    Apagar
+                                  </button>
+                                )}
+                              </div>
                             </div>
                             <p className="text-slate-700 whitespace-pre-line">{o.descricao}</p>
                             {o.encaminhamento && <p className="text-blue-800 font-semibold">Encaminhamento: {o.encaminhamento}</p>}
@@ -2889,9 +3416,33 @@ export default function AlunosPage() {
                                   </span>
                                 )}
                               </div>
-                              <span className="text-[11px] font-mono text-slate-500">
-                                {t.data || String(t.criadoEm || '').slice(0, 10)}
-                              </span>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-mono text-slate-500">
+                                  {t.data || String(t.criadoEm || '').slice(0, 10)}
+                                </span>
+                                {podeEditarQualquerDossie && (
+                                  <button
+                                    type="button"
+                                    onClick={() => abrirEdicaoOcorrenciaOuTutoria(t, true)}
+                                    className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                    title="Editar tutoria"
+                                  >
+                                    <i className="fa-solid fa-pen mr-1" />
+                                    Editar
+                                  </button>
+                                )}
+                                {podeApagarDossie && (
+                                  <button
+                                    type="button"
+                                    onClick={() => solicitarExclusaoOcorrenciaOuTutoria(t, true)}
+                                    className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                    title="Apagar tutoria do dossiê"
+                                  >
+                                    <i className="fa-solid fa-trash mr-1" />
+                                    Apagar
+                                  </button>
+                                )}
+                              </div>
                             </div>
                             <p className="text-slate-700 whitespace-pre-line">{t.descricao}</p>
                             {t.encaminhamento && <p className="text-cyan-900 font-semibold">Combinados: {t.encaminhamento}</p>}
@@ -2998,13 +3549,37 @@ export default function AlunosPage() {
                     <div className="space-y-2">
                       {buscaAtivaDoAluno.map((b) => (
                         <div key={b.id} className="p-3 rounded-xl border border-slate-200 bg-white text-xs space-y-1">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="font-black text-rose-900">
                               {b.meio || 'Contato'} · {b.status || 'Registrado'}
                             </span>
-                            <span className="text-[11px] font-mono text-slate-500">
-                              {formatarDataBr(b.data || b.criadoEm)}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-mono text-slate-500">
+                                {formatarDataBr(b.data || b.criadoEm)}
+                              </span>
+                              {podeEditarQualquerDossie && (
+                                <button
+                                  type="button"
+                                  onClick={() => abrirEdicaoBuscaAtiva(b)}
+                                  className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                  title="Editar registro de Busca Ativa"
+                                >
+                                  <i className="fa-solid fa-pen mr-1" />
+                                  Editar
+                                </button>
+                              )}
+                              {podeApagarDossie && (
+                                <button
+                                  type="button"
+                                  onClick={() => solicitarExclusaoBuscaAtiva(b)}
+                                  className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                  title="Apagar registro de Busca Ativa"
+                                >
+                                  <i className="fa-solid fa-trash mr-1" />
+                                  Apagar
+                                </button>
+                              )}
+                            </div>
                           </div>
                           <p className="text-slate-700">{b.resumo || b.observacao}</p>
                         </div>
@@ -3025,23 +3600,45 @@ export default function AlunosPage() {
                           : `${extrairFreqAtualValida(dossieAluno, anoVigente)}%`}
                       </div>
                     </div>
-                    {podeEditar && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (typeof (window as any).abrirModalImportarBoletimPDFGlobal === 'function') {
-                            (window as any).abrirModalImportarBoletimPDFGlobal(dossieAluno.ra);
-                          }
-                        }}
-                        className="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer"
-                      >
-                        <i className="fa-solid fa-file-pdf mr-1.5" />
-                        Importar Boletim PDF (SED)
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {podeApagarDossie && extrairFreqAtualValida(dossieAluno, anoVigente) !== null && (
+                        <button
+                          type="button"
+                          onClick={solicitarLimparFrequencia}
+                          className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-xs font-bold cursor-pointer transition-colors"
+                        >
+                          <i className="fa-solid fa-trash mr-1.5" />
+                          Limpar Frequência
+                        </button>
+                      )}
+                      {podeApagarDossie && boletimConsolidado.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={solicitarLimparBoletim}
+                          className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-xs font-bold cursor-pointer transition-colors"
+                        >
+                          <i className="fa-solid fa-trash mr-1.5" />
+                          Limpar Boletim
+                        </button>
+                      )}
+                      {podeEditar && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof (window as any).abrirModalImportarBoletimPDFGlobal === 'function') {
+                              (window as any).abrirModalImportarBoletimPDFGlobal(dossieAluno.ra);
+                            }
+                          }}
+                          className="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <i className="fa-solid fa-file-pdf mr-1.5" />
+                          Importar Boletim PDF (SED)
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  {dossieAluno.boletim && typeof dossieAluno.boletim === 'object' ? (
+                  {boletimConsolidado.length > 0 ? (
                     <div className="overflow-x-auto border border-slate-200 rounded-xl">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500">
@@ -3051,16 +3648,56 @@ export default function AlunosPage() {
                             <th className="px-3 py-2.5 text-center">2º Bim</th>
                             <th className="px-3 py-2.5 text-center">3º Bim</th>
                             <th className="px-3 py-2.5 text-center">4º Bim</th>
+                            <th className="px-3 py-2.5 text-center">Final</th>
+                            {(podeEditarQualquerDossie || podeApagarDossie) && (
+                              <th className="px-3 py-2.5 text-right w-28">Ações</th>
+                            )}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {Object.entries(dossieAluno.boletim).map(([disc, vals]: [string, any]) => (
-                            <tr key={disc}>
-                              <td className="px-3 py-2 font-bold text-slate-800">{disc}</td>
-                              <td className="px-3 py-2 text-center">{vals?.b1 ?? vals?.['1B'] ?? '—'}</td>
-                              <td className="px-3 py-2 text-center">{vals?.b2 ?? vals?.['2B'] ?? '—'}</td>
-                              <td className="px-3 py-2 text-center">{vals?.b3 ?? vals?.['3B'] ?? '—'}</td>
-                              <td className="px-3 py-2 text-center">{vals?.b4 ?? vals?.['4B'] ?? '—'}</td>
+                          {boletimConsolidado.map((linha) => (
+                            <tr key={linha.disciplina}>
+                              <td className="px-3 py-2 font-bold text-slate-800">{linha.disciplina}</td>
+                              <td className="px-3 py-2 text-center">{linha.b1 || '—'}</td>
+                              <td className="px-3 py-2 text-center">{linha.b2 || '—'}</td>
+                              <td className="px-3 py-2 text-center">{linha.b3 || '—'}</td>
+                              <td className="px-3 py-2 text-center">{linha.b4 || '—'}</td>
+                              <td className="px-3 py-2 text-center font-bold text-blue-900">{linha.final || '—'}</td>
+                              {(podeEditarQualquerDossie || podeApagarDossie) && (
+                                <td className="px-3 py-2 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    {podeEditarQualquerDossie && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditNotaState({
+                                            disciplina: linha.disciplina,
+                                            b1: linha.b1,
+                                            b2: linha.b2,
+                                            b3: linha.b3,
+                                            b4: linha.b4,
+                                            final: linha.final
+                                          })
+                                        }
+                                        className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                        title={`Editar notas de ${linha.disciplina}`}
+                                      >
+                                        <i className="fa-solid fa-pen" />
+                                      </button>
+                                    )}
+                                    {podeApagarDossie && (
+                                      <button
+                                        type="button"
+                                        onClick={() => solicitarExclusaoDisciplinaBoletim(linha.disciplina)}
+                                        className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[10px] font-bold cursor-pointer transition-colors"
+                                        title={`Remover ${linha.disciplina} do boletim`}
+                                      >
+                                        <i className="fa-solid fa-trash" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -3068,7 +3705,7 @@ export default function AlunosPage() {
                     </div>
                   ) : (
                     <p className="text-xs text-slate-500 text-center py-6">
-                      Nenhuma nota bimestral lançada para {anoVigente} ainda.
+                      Nenhuma nota bimestral lançada para {anoVigente} ainda. Suba o Mapão do Conselho ou importe o Boletim PDF (SED).
                     </p>
                   )}
                 </div>
@@ -3084,6 +3721,337 @@ export default function AlunosPage() {
                   onSalvarNoHistorico={salvarRelatorioIaNoDossie}
                 />
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Edição de Ocorrência / Tutoria no Dossiê (Gestão) */}
+      {editOcState && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={salvarEdicaoOcorrenciaOuTutoria}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
+          >
+            <div className={`px-5 py-4 border-b flex items-center justify-between ${editOcState.ehTutoria ? 'bg-cyan-50 border-cyan-200' : 'bg-amber-50 border-amber-200'}`}>
+              <h3 className={`text-sm font-black ${editOcState.ehTutoria ? 'text-cyan-950' : 'text-amber-950'}`}>
+                <i className="fa-solid fa-pen mr-2" />
+                {editOcState.ehTutoria ? 'Editar Registro de Tutoria' : 'Editar Ocorrência / Registro'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditOcState(null)}
+                className="w-8 h-8 rounded-lg bg-white/80 hover:bg-white text-slate-700 flex items-center justify-center cursor-pointer"
+              >
+                <i className="fa-solid fa-xmark" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              {editOcState.ehTutoria ? (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Tema / Pauta da Tutoria</label>
+                  <input
+                    type="text"
+                    value={editOcState.tema}
+                    onChange={(e) => setEditOcState({ ...editOcState, tema: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Tipo</label>
+                    <select
+                      value={editOcState.tipo}
+                      onChange={(e) => setEditOcState({ ...editOcState, tipo: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    >
+                      <option value="Ocorrência Disciplinar">Ocorrência Disciplinar</option>
+                      <option value="Atraso">Atraso</option>
+                      <option value="Saída Antecipada / Dispensa">Saída / Dispensa</option>
+                      <option value="Encaminhamento">Encaminhamento</option>
+                      <option value="Conviva SP">Registro Conviva SP</option>
+                      <option value="Registro Pedagógico / Rotina">Registro Pedagógico</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Gravidade</label>
+                    <select
+                      value={editOcState.gravidade}
+                      onChange={(e) => setEditOcState({ ...editOcState, gravidade: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    >
+                      <option value="Baixa">Baixa</option>
+                      <option value="Média">Média</option>
+                      <option value="Alta">Alta</option>
+                      <option value="Gravíssima">Gravíssima</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Data</label>
+                  <input
+                    type="date"
+                    value={editOcState.data}
+                    onChange={(e) => setEditOcState({ ...editOcState, data: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Horário</label>
+                  <input
+                    type="time"
+                    value={editOcState.horario}
+                    onChange={(e) => setEditOcState({ ...editOcState, horario: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Relato / Descrição *</label>
+                <textarea
+                  rows={4}
+                  required
+                  value={editOcState.descricao}
+                  onChange={(e) => setEditOcState({ ...editOcState, descricao: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {editOcState.ehTutoria ? 'Combinados / Encaminhamento' : 'Encaminhamento'}
+                </label>
+                <input
+                  type="text"
+                  value={editOcState.encaminhamento}
+                  onChange={(e) => setEditOcState({ ...editOcState, encaminhamento: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditOcState({ ...editOcState, notificarGestao: !editOcState.notificarGestao })}
+                className={`w-full px-3 py-2 rounded-xl border text-left flex items-center justify-between cursor-pointer ${
+                  editOcState.notificarGestao ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-white border-slate-200 text-slate-700'
+                }`}
+              >
+                <span className="font-bold">
+                  <i className={`fa-solid fa-bell mr-1.5 ${editOcState.notificarGestao ? 'text-rose-600' : 'text-amber-600'}`} />
+                  Notificar Gestão (Diretor e Vice-Diretor)
+                </span>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${editOcState.notificarGestao ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                  {editOcState.notificarGestao ? 'Sim' : 'Não'}
+                </span>
+              </button>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={salvandoEditOc}
+                onClick={() => setEditOcState(null)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoEditOc}
+                className="px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-black cursor-pointer disabled:opacity-60"
+              >
+                {salvandoEditOc ? 'Salvando...' : 'Salvar Alterações'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal de Edição de Busca Ativa no Dossiê (Gestão) */}
+      {editBaState && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={salvarEdicaoBuscaAtiva}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-rose-50 border-b border-rose-200 flex items-center justify-between">
+              <h3 className="text-sm font-black text-rose-950">
+                <i className="fa-solid fa-pen mr-2" />
+                Editar Contato de Busca Ativa
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditBaState(null)}
+                className="w-8 h-8 rounded-lg bg-white/80 hover:bg-white text-slate-700 flex items-center justify-center cursor-pointer"
+              >
+                <i className="fa-solid fa-xmark" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Meio</label>
+                  <select
+                    value={editBaState.meio}
+                    onChange={(e) => setEditBaState({ ...editBaState, meio: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                  >
+                    <option value="WhatsApp">WhatsApp</option>
+                    <option value="Ligação Telefônica">Ligação Telefônica</option>
+                    <option value="Reunião Presencial">Reunião Presencial</option>
+                    <option value="Visita Domiciliar">Visita Domiciliar</option>
+                    <option value="Conselho Tutelar / Rede">Conselho Tutelar / Rede</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Status</label>
+                  <select
+                    value={editBaState.status}
+                    onChange={(e) => setEditBaState({ ...editBaState, status: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                  >
+                    <option value="Em Acompanhamento">Em Acompanhamento</option>
+                    <option value="Sem Retorno">Sem Retorno</option>
+                    <option value="Encaminhado ao Conselho Tutelar">Encaminhado ao Conselho Tutelar</option>
+                    <option value="Resolvido">Resolvido / Retornou às aulas</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Data</label>
+                  <input
+                    type="date"
+                    value={editBaState.data}
+                    onChange={(e) => setEditBaState({ ...editBaState, data: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Resumo do contato *</label>
+                <textarea
+                  rows={4}
+                  required
+                  value={editBaState.resumo}
+                  onChange={(e) => setEditBaState({ ...editBaState, resumo: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={salvandoEditBa}
+                onClick={() => setEditBaState(null)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoEditBa}
+                className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-black cursor-pointer disabled:opacity-60"
+              >
+                {salvandoEditBa ? 'Salvando...' : 'Salvar Alterações'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal de Edição de Notas do Boletim no Dossiê (Gestão) */}
+      {editNotaState && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={salvarEdicaoNotaBoletim}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between">
+              <h3 className="text-sm font-black text-indigo-950">
+                <i className="fa-solid fa-pen mr-2" />
+                Editar Notas — {editNotaState.disciplina}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditNotaState(null)}
+                className="w-8 h-8 rounded-lg bg-white/80 hover:bg-white text-slate-700 flex items-center justify-center cursor-pointer"
+              >
+                <i className="fa-solid fa-xmark" />
+              </button>
+            </div>
+            <div className="p-5 grid grid-cols-5 gap-2 text-xs">
+              {(
+                [
+                  ['b1', '1º Bim'],
+                  ['b2', '2º Bim'],
+                  ['b3', '3º Bim'],
+                  ['b4', '4º Bim'],
+                  ['final', 'Final']
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-1 text-center">{label}</label>
+                  <input
+                    type="text"
+                    value={editNotaState[field]}
+                    onChange={(e) => setEditNotaState({ ...editNotaState, [field]: e.target.value })}
+                    placeholder="—"
+                    className="w-full px-2 py-2 bg-slate-50 border border-slate-200 rounded-lg text-center font-bold"
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={salvandoEditNota}
+                onClick={() => setEditNotaState(null)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoEditNota}
+                className="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-black cursor-pointer disabled:opacity-60"
+              >
+                {salvandoEditNota ? 'Salvando...' : 'Salvar Notas'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal de Confirmação de Exclusão no Dossiê (Gestão) */}
+      {confirmExclusao && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/75 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-rose-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 bg-rose-50 border-b border-rose-200 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+                <i className="fa-solid fa-triangle-exclamation" />
+              </div>
+              <h3 className="text-sm font-black text-rose-950">{confirmExclusao.titulo}</h3>
+            </div>
+            <div className="p-5 text-xs text-slate-700 leading-relaxed">
+              {confirmExclusao.descricao}
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={excluindoItem}
+                onClick={() => setConfirmExclusao(null)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={excluindoItem}
+                onClick={executarConfirmExclusao}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer disabled:opacity-60"
+              >
+                <i className={`fa-solid ${excluindoItem ? 'fa-spinner fa-spin' : 'fa-trash'} mr-1.5`} />
+                {excluindoItem ? 'Apagando...' : 'Sim, apagar'}
+              </button>
             </div>
           </div>
         </div>

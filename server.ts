@@ -1412,7 +1412,7 @@ async function authorizeDbOperation(
   // Regras específicas de EXCLUSÃO (DELETE) por coleção
   if (op.type === 'delete') {
     if (realCol === 'alunos') {
-      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'SECRETARIA'].includes(role)) {
+      if (!['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'SECRETARIA'].includes(role)) {
         return {
           allowed: false,
           status: 403,
@@ -4540,8 +4540,49 @@ Rigorosamente retorne APENAS um JSON válido no formato:
               atualizadoEm: nowIso
             };
 
+            // Também preenche diretamente o campo `boletim` (b1/b2/b3/b4/final) para aparecer automaticamente no Dossiê e Impressão
+            const campoBimMap: Record<string, 'b1' | 'b2' | 'b3' | 'b4' | 'final'> = {
+              '1B': 'b1',
+              '2B': 'b2',
+              '3B': 'b3',
+              '4B': 'b4',
+              FINAL: 'final'
+            };
+            const campoBim = campoBimMap[bimKey];
+            const novoBoletim: Record<string, any> =
+              matched.boletim && typeof matched.boletim === 'object' ? { ...matched.boletim } : {};
+            if (campoBim) {
+              for (const [discNome, dSync] of Object.entries<any>(disciplinasSync)) {
+                const atualDisc =
+                  novoBoletim[discNome] && typeof novoBoletim[discNome] === 'object'
+                    ? { ...novoBoletim[discNome] }
+                    : {};
+                const valorNota =
+                  dSync?.mencaoNota && String(dSync.mencaoNota).trim() !== '-' && String(dSync.mencaoNota).trim() !== '—'
+                    ? String(dSync.mencaoNota).trim()
+                    : dSync?.notaNum !== null && dSync?.notaNum !== undefined
+                      ? String(dSync.notaNum)
+                      : '';
+                if (valorNota) {
+                  atualDisc[campoBim] = valorNota;
+                  novoBoletim[discNome] = atualDisc;
+                }
+              }
+            }
+
+            const freqRawStr = String(al.freqAnualStr || al.freqBimestreStr || '').trim();
+            const freqParsed = Number(freqRawStr.replace('%', '').replace(',', '.'));
+
             const setFields: Record<string, any> = {
               [`fechamento_notas.${bimKey}`]: fechPayload,
+              ...(Object.keys(novoBoletim).length > 0 ? { boletim: novoBoletim } : {}),
+              ...(Number.isFinite(freqParsed) && freqParsed >= 0 && freqParsed <= 100 && freqRawStr && freqRawStr !== '—'
+                ? {
+                    frequenciaAtual: freqParsed,
+                    frequencia: freqParsed,
+                    frequenciaAnoLetivo: anoNum
+                  }
+                : {}),
               ultima_atualizacao_notas: nowIso
             };
             if (bimKey === 'FINAL' && al.situacao) {
@@ -10915,9 +10956,42 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
         return `${i + 1}. [${dt}] Ata (${a.tipoAta || 'Atendimento'}): ${String(a.resumoDossie || a.textoFinal || '').slice(0, 260)}`;
       });
 
-      const resumoBoletim = aluno.boletim && typeof aluno.boletim === 'object'
-        ? Object.entries(aluno.boletim)
-            .map(([disc, vals]: [string, any]) => `${disc}: 1B=${vals?.b1 ?? vals?.['1B'] ?? '—'}, 2B=${vals?.b2 ?? vals?.['2B'] ?? '—'}, 3B=${vals?.b3 ?? vals?.['3B'] ?? '—'}, 4B=${vals?.b4 ?? vals?.['4B'] ?? '—'}`)
+      const boletimConsolidadoMap = new Map<string, { nome: string; b1?: string; b2?: string; b3?: string; b4?: string; final?: string }>();
+      const ensureDiscBoletim = (discNome: string) => {
+        const clean = String(discNome || '').trim();
+        const k = clean.toUpperCase();
+        if (!boletimConsolidadoMap.has(k)) boletimConsolidadoMap.set(k, { nome: clean });
+        return boletimConsolidadoMap.get(k)!;
+      };
+      if (aluno.fechamento_notas && typeof aluno.fechamento_notas === 'object') {
+        const bimFieldMap: Record<string, 'b1' | 'b2' | 'b3' | 'b4' | 'final'> = { '1B': 'b1', '2B': 'b2', '3B': 'b3', '4B': 'b4', FINAL: 'final' };
+        for (const [bKey, fObj] of Object.entries<any>(aluno.fechamento_notas)) {
+          const campo = bimFieldMap[String(bKey || '').toUpperCase().trim()];
+          if (!campo || !fObj?.disciplinas || typeof fObj.disciplinas !== 'object') continue;
+          for (const [dKey, dVal] of Object.entries<any>(fObj.disciplinas)) {
+            const row = ensureDiscBoletim(dVal?.nome || dKey);
+            const nota = dVal?.mencaoNota ?? dVal?.notaNum;
+            if (nota !== undefined && nota !== null && String(nota).trim() && String(nota).trim() !== '-') {
+              row[campo] = String(nota).trim();
+            }
+          }
+        }
+      }
+      if (aluno.boletim && typeof aluno.boletim === 'object') {
+        for (const [disc, vals] of Object.entries<any>(aluno.boletim)) {
+          const row = ensureDiscBoletim(disc);
+          if (vals?.b1 ?? vals?.['1B']) row.b1 = String(vals.b1 ?? vals['1B']);
+          if (vals?.b2 ?? vals?.['2B']) row.b2 = String(vals.b2 ?? vals['2B']);
+          if (vals?.b3 ?? vals?.['3B']) row.b3 = String(vals.b3 ?? vals['3B']);
+          if (vals?.b4 ?? vals?.['4B']) row.b4 = String(vals.b4 ?? vals['4B']);
+          if (vals?.final ?? vals?.FINAL) row.final = String(vals.final ?? vals.FINAL);
+        }
+      }
+      const possuiBoletimConsolidado = boletimConsolidadoMap.size > 0;
+      const resumoBoletim = possuiBoletimConsolidado
+        ? Array.from(boletimConsolidadoMap.values())
+            .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+            .map((r) => `${r.nome}: 1B=${r.b1 ?? '—'}, 2B=${r.b2 ?? '—'}, 3B=${r.b3 ?? '—'}, 4B=${r.b4 ?? '—'}${r.final ? `, Final=${r.final}` : ''}`)
             .join('\n')
         : 'Nenhuma nota bimestral lançada no boletim até o momento.';
 
@@ -11069,7 +11143,7 @@ Data de emissão: ${new Date().toLocaleDateString('pt-BR')} | Solicitado por: ${
           ocorrenciasLidas: ocorrenciasFiltradas.length,
           buscaAtivaLida: buscaAtivaFiltrada.length,
           atasLidas: atasDb.length,
-          possuiBoletim: Boolean(aluno.boletim && Object.keys(aluno.boletim).length > 0),
+          possuiBoletim: possuiBoletimConsolidado,
           possuiAee: resumoAeePartes.length > 0
         },
         geradoEm: new Date().toISOString()

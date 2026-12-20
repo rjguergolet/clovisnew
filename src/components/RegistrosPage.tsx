@@ -117,7 +117,8 @@ export default function RegistrosPage() {
 
   const roleNorm = normalizarCargo(obterRoleAtual());
   const isReadOnly = roleNorm === 'SUPERVISOR_ENSINO';
-  const canDelete = !isReadOnly && podeExcluir(roleNorm);
+  const isGestao = !isReadOnly && ['DIRETOR', 'VICE_DIRETOR', 'CGPG'].includes(roleNorm);
+  const canDelete = !isReadOnly && (isGestao || podeExcluir(roleNorm));
   const usuarioAtivo = useMemo(() => obterUsuarioAtivoCompleto(), []);
 
   const carregarDados = useCallback(async (force = false) => {
@@ -620,15 +621,35 @@ export default function RegistrosPage() {
                       </span>
                     </div>
                     <p className="text-xs text-slate-700 line-clamp-3">{o.descricao}</p>
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-[10px] text-slate-400">{o.registradoPor || o.autorNome}</span>
-                      <button
-                        type="button"
-                        onClick={() => setDetalhe(o)}
-                        className="text-xs font-bold text-blue-700 cursor-pointer"
-                      >
-                        Abrir detalhes →
-                      </button>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[10px] text-slate-400 truncate">{o.registradoPor || o.autorNome}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            onClick={() => abrirModalEditar(o)}
+                            className="px-2 py-1 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold cursor-pointer"
+                          >
+                            Editar
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => excluirRegistro(o)}
+                            className="px-2 py-1 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
+                          >
+                            Excluir
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setDetalhe(o)}
+                          className="text-xs font-bold text-blue-700 cursor-pointer"
+                        >
+                          Ver →
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -918,22 +939,46 @@ export default function RegistrosPage() {
                   </p>
                 </div>
               )}
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-                {detalhe.ra ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ra = detalhe.ra!;
-                      setDetalhe(null);
-                      navigateToRoute(`/alunos?ficha=${encodeURIComponent(ra)}`);
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-blue-50 text-blue-900 border border-blue-200 font-bold cursor-pointer"
-                  >
-                    Abrir Dossiê do Aluno
-                  </button>
-                ) : (
-                  <div />
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {detalhe.ra && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ra = detalhe.ra!;
+                        setDetalhe(null);
+                        navigateToRoute(`/alunos?ficha=${encodeURIComponent(ra)}`);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-blue-50 text-blue-900 border border-blue-200 font-bold cursor-pointer"
+                    >
+                      Abrir Dossiê do Aluno
+                    </button>
+                  )}
+                  {isGestao && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const reg = detalhe;
+                        setDetalhe(null);
+                        abrirModalEditar(reg);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200 font-bold cursor-pointer transition-colors"
+                    >
+                      <i className="fa-solid fa-pen mr-1.5" />
+                      Editar
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => excluirRegistro(detalhe)}
+                      className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold cursor-pointer transition-colors"
+                    >
+                      <i className="fa-solid fa-trash mr-1.5" />
+                      Excluir
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => window.print()}

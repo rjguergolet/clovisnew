@@ -51,8 +51,105 @@ export interface AlunoDoc {
   ultimoContatoBa?: string;
   buscaAtivaHistorico?: any[];
   boletim?: any;
+  fechamento_notas?: any;
   notas?: any;
   [key: string]: any;
+}
+
+export interface BoletimLinhaConsolidada {
+  disciplina: string;
+  b1: string;
+  b2: string;
+  b3: string;
+  b4: string;
+  final: string;
+  faltas?: number;
+}
+
+function normalizarNotaExibicao(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    const obj = val as Record<string, any>;
+    const raw = obj.mencaoNota ?? obj.mencao ?? obj.notaNum ?? obj.nota ?? '';
+    return normalizarNotaExibicao(raw);
+  }
+  const s = String(val).trim();
+  if (!s || s === '-' || s === '—' || s.toLowerCase() === 'null' || s.toLowerCase() === 'undefined') {
+    return '';
+  }
+  return s;
+}
+
+export function extrairBoletimConsolidado(aluno: AlunoDoc | null | undefined): BoletimLinhaConsolidada[] {
+  if (!aluno) return [];
+  const mapa = new Map<string, BoletimLinhaConsolidada>();
+  const getOrCreate = (nomeDisc: string): BoletimLinhaConsolidada => {
+    const clean = String(nomeDisc || '').trim();
+    const key = clean
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/\s+/g, ' ');
+    if (!mapa.has(key)) {
+      mapa.set(key, { disciplina: clean, b1: '', b2: '', b3: '', b4: '', final: '' });
+    }
+    return mapa.get(key)!;
+  };
+
+  // 1) Carrega fechamento_notas vindo do Mapão do Conselho (1B, 2B, 3B, 4B, FINAL)
+  const fn = aluno.fechamento_notas;
+  if (fn && typeof fn === 'object') {
+    const bimMap: Record<string, 'b1' | 'b2' | 'b3' | 'b4' | 'final'> = {
+      '1B': 'b1',
+      '1': 'b1',
+      '2B': 'b2',
+      '2': 'b2',
+      '3B': 'b3',
+      '3': 'b3',
+      '4B': 'b4',
+      '4': 'b4',
+      FINAL: 'final',
+      '5': 'final',
+      '5B': 'final'
+    };
+    for (const [bKeyRaw, fechObj] of Object.entries<any>(fn)) {
+      const campo = bimMap[String(bKeyRaw || '').toUpperCase().trim()];
+      if (!campo || !fechObj || typeof fechObj !== 'object') continue;
+      const discs = fechObj.disciplinas;
+      if (!discs || typeof discs !== 'object') continue;
+      for (const [dKey, dVal] of Object.entries<any>(discs)) {
+        const nomeDisc = String(dVal?.nome || dKey || '').trim();
+        if (!nomeDisc) continue;
+        const linha = getOrCreate(nomeDisc);
+        const notaStr = normalizarNotaExibicao(dVal);
+        if (notaStr) linha[campo] = notaStr;
+        const f = Number(dVal?.faltas || 0);
+        if (Number.isFinite(f) && f > 0) {
+          linha.faltas = (linha.faltas || 0) + f;
+        }
+      }
+    }
+  }
+
+  // 2) Sobrepõe/complementa com boletim direto (edições manuais ou importação de PDF SED)
+  if (aluno.boletim && typeof aluno.boletim === 'object') {
+    for (const [disc, vals] of Object.entries<any>(aluno.boletim)) {
+      if (!disc || !vals || typeof vals !== 'object') continue;
+      const linha = getOrCreate(disc);
+      const b1 = normalizarNotaExibicao(vals.b1 ?? vals['1B']);
+      const b2 = normalizarNotaExibicao(vals.b2 ?? vals['2B']);
+      const b3 = normalizarNotaExibicao(vals.b3 ?? vals['3B']);
+      const b4 = normalizarNotaExibicao(vals.b4 ?? vals['4B']);
+      const fin = normalizarNotaExibicao(vals.final ?? vals.FINAL ?? vals.mf ?? vals.mediaFinal);
+      if (b1) linha.b1 = b1;
+      if (b2) linha.b2 = b2;
+      if (b3) linha.b3 = b3;
+      if (b4) linha.b4 = b4;
+      if (fin) linha.final = fin;
+    }
+  }
+
+  return Array.from(mapa.values()).sort((a, b) => a.disciplina.localeCompare(b.disciplina, 'pt-BR'));
 }
 
 export interface UltimoContatoInfo {
@@ -108,12 +205,26 @@ export function extrairFreqAtualValida(aluno: AlunoDoc, anoVigente: number): num
   const anoFreq = Number(aluno.frequenciaAnoLetivo || aluno.anoFrequencia || 0);
   if (anoFreq && anoFreq < anoVigente) return null;
 
-  const raw =
+  let raw =
     aluno.frequenciaAtual ??
     aluno.frequencia_atual ??
     aluno.frequenciaSed ??
     aluno.presenca_atual ??
     aluno.frequencia;
+
+  if ((raw === null || raw === undefined || raw === '') && aluno.fechamento_notas && typeof aluno.fechamento_notas === 'object') {
+    for (const k of ['FINAL', '4B', '3B', '2B', '1B']) {
+      const f = aluno.fechamento_notas[k];
+      if (!f || typeof f !== 'object') continue;
+      if (Number(f.anoLetivo || 0) && Number(f.anoLetivo) < anoVigente) continue;
+      const cand = f.frequenciaTotalAno || f.frequenciaBimestre;
+      if (cand && String(cand).trim() !== '—' && String(cand).trim() !== '-') {
+        raw = cand;
+        break;
+      }
+    }
+  }
+
   if (raw === null || raw === undefined || raw === '') return null;
   const s = String(raw).trim().toLowerCase();
   if (!s || s.includes('sem info') || s === '-' || s === '—' || s === 'n/a') return null;

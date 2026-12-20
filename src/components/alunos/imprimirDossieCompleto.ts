@@ -1,5 +1,6 @@
 import {
   AlunoDoc,
+  extrairBoletimConsolidado,
   extrairFreqAtualValida,
   isFlagSim,
   obterClube,
@@ -90,32 +91,34 @@ export function imprimirDossieCompleto({
     else if (o.isDispensa || t.includes('saída') || t.includes('saida') || t.includes('dispensa')) saidasCount++;
   }
 
-  // Boletim HTML
-  const boletimEntries =
-    aluno.boletim && typeof aluno.boletim === 'object' ? Object.entries(aluno.boletim) : [];
+  // Boletim HTML (consolida boletim + fechamento_notas vindo do Mapão do Conselho)
+  const boletimLinhas = extrairBoletimConsolidado(aluno);
+  const temNotaFinal = boletimLinhas.some((l) => Boolean(l.final));
   const boletimHtml =
-    boletimEntries.length > 0
+    boletimLinhas.length > 0
       ? `
       <table>
         <thead>
           <tr>
             <th style="text-align:left">Disciplina</th>
-            <th style="text-align:center;width:72px">1º Bim</th>
-            <th style="text-align:center;width:72px">2º Bim</th>
-            <th style="text-align:center;width:72px">3º Bim</th>
-            <th style="text-align:center;width:72px">4º Bim</th>
+            <th style="text-align:center;width:68px">1º Bim</th>
+            <th style="text-align:center;width:68px">2º Bim</th>
+            <th style="text-align:center;width:68px">3º Bim</th>
+            <th style="text-align:center;width:68px">4º Bim</th>
+            ${temNotaFinal ? '<th style="text-align:center;width:68px">Final</th>' : ''}
           </tr>
         </thead>
         <tbody>
-          ${boletimEntries
+          ${boletimLinhas
             .map(
-              ([disc, vals]: [string, any]) => `
+              (l) => `
             <tr>
-              <td><strong>${esc(disc)}</strong></td>
-              <td style="text-align:center">${esc(vals?.b1 ?? vals?.['1B'] ?? '—')}</td>
-              <td style="text-align:center">${esc(vals?.b2 ?? vals?.['2B'] ?? '—')}</td>
-              <td style="text-align:center">${esc(vals?.b3 ?? vals?.['3B'] ?? '—')}</td>
-              <td style="text-align:center">${esc(vals?.b4 ?? vals?.['4B'] ?? '—')}</td>
+              <td><strong>${esc(l.disciplina)}</strong></td>
+              <td style="text-align:center">${esc(l.b1 || '—')}</td>
+              <td style="text-align:center">${esc(l.b2 || '—')}</td>
+              <td style="text-align:center">${esc(l.b3 || '—')}</td>
+              <td style="text-align:center">${esc(l.b4 || '—')}</td>
+              ${temNotaFinal ? `<td style="text-align:center"><strong>${esc(l.final || '—')}</strong></td>` : ''}
             </tr>`
             )
             .join('')}
