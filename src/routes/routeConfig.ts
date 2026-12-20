@@ -13,7 +13,7 @@ export interface RouteMeta {
   mode: AppPageMode;
 }
 
-export const LEGACY_TABS = new Set(['mural', 'alunos', 'registros', 'secretaria', 'admin']);
+export const LEGACY_TABS = new Set<string>([]);
 
 export const DASHBOARD_TABS = new Set([
   'dash-evasao',
@@ -56,7 +56,7 @@ export const ROUTES: RouteMeta[] = [
     group: 'direct',
     icon: 'fa-solid fa-bullhorn',
     iconColorClass: 'bg-amber-500/20 text-amber-300 border-amber-400/30',
-    mode: 'legacy'
+    mode: 'modern'
   },
 
   // 1. Gestão Pedagógica & BI
@@ -150,7 +150,7 @@ export const ROUTES: RouteMeta[] = [
     group: 'vida-escolar',
     icon: 'fa-solid fa-user-graduate',
     iconColorClass: 'bg-blue-500/20 text-blue-300 border-blue-400/30',
-    mode: 'legacy'
+    mode: 'modern'
   },
   {
     tab: 'registros',
@@ -160,7 +160,7 @@ export const ROUTES: RouteMeta[] = [
     group: 'vida-escolar',
     icon: 'fa-solid fa-clipboard-list',
     iconColorClass: 'bg-orange-500/20 text-orange-300 border-orange-400/30',
-    mode: 'legacy'
+    mode: 'modern'
   },
   {
     tab: 'presenca-diaria',
@@ -264,7 +264,7 @@ export const ROUTES: RouteMeta[] = [
     group: 'institucional',
     icon: 'fa-solid fa-folder-tree',
     iconColorClass: 'bg-sky-500/20 text-sky-300 border-sky-400/30',
-    mode: 'legacy'
+    mode: 'modern'
   },
   {
     tab: 'admin',
@@ -274,7 +274,7 @@ export const ROUTES: RouteMeta[] = [
     group: 'institucional',
     icon: 'fa-solid fa-sliders',
     iconColorClass: 'bg-slate-500/20 text-slate-200 border-slate-400/30',
-    mode: 'legacy'
+    mode: 'modern'
   },
 
   // 5. Especial (Sigiloso)
@@ -389,12 +389,10 @@ export function pathToTab(pathname: string): string {
   return 'inicio';
 }
 
-export function isLegacyTab(tab: string): boolean {
-  const clean = String(tab || '').trim().toLowerCase();
-  return clean === 'busca-ativa' || LEGACY_TABS.has(normalizeTabId(clean));
+export function isLegacyTab(_tab: string): boolean {
+  return false;
 }
 
-export function isLegacyPathname(pathname: string): boolean {
-  const clean = String(pathname || '/').replace(/\/+$/, '').toLowerCase();
-  return /^\/(alunos|busca-ativa|mural|registros|secretaria|admin)(\/|$)/.test(clean);
+export function isLegacyPathname(_pathname: string): boolean {
+  return false;
 }

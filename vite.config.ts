@@ -63,7 +63,6 @@ export default defineConfig(() => {
       rollupOptions: {
         input: {
           main: path.resolve(__dirname, 'index.html'),
-          legacy: path.resolve(__dirname, 'legacy.html'),
         },
         output: {
           manualChunks(id) {

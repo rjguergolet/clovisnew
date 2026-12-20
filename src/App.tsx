@@ -10,11 +10,8 @@ import { initModernRuntimeBridge, navigateToRoute } from './modules/modernRuntim
 import {
   DASHBOARD_TABS,
   getRouteByTab,
-  isLegacyPathname,
-  isLegacyTab,
   normalizeTabId,
-  pathToTab,
-  tabToPath
+  pathToTab
 } from './routes/routeConfig';
 
 // Code-splitting real por página: cada rota carrega apenas o código daquela página
@@ -33,9 +30,19 @@ const loadGeradorHorarioDirecao = () => import('./components/GeradorHorarioDirec
 const loadModuloAEE = () => import('./components/ModuloAEE');
 const loadModuloDocumentos = () => import('./components/ModuloDocumentos');
 const loadManutencaoBancoModal = () => import('./components/ManutencaoBancoModal');
+const loadMuralPage = () => import('./components/MuralPage');
+const loadAlunosPage = () => import('./components/AlunosPage');
+const loadRegistrosPage = () => import('./components/RegistrosPage');
+const loadSecretariaPage = () => import('./components/SecretariaPage');
+const loadAdminPage = () => import('./components/AdminPage');
 
 const PAGE_LOADERS: Record<string, () => Promise<any>> = {
   inicio: loadPaginaInicial,
+  mural: loadMuralPage,
+  alunos: loadAlunosPage,
+  registros: loadRegistrosPage,
+  secretaria: loadSecretariaPage,
+  admin: loadAdminPage,
   'rotina-pdca': loadGestaoRotinaPDCA,
   agenda: loadAgendaPEI,
   horarios: loadHorarios,
@@ -51,6 +58,11 @@ const PAGE_LOADERS: Record<string, () => Promise<any>> = {
 };
 
 const PaginaInicial = lazy(loadPaginaInicial);
+const MuralPage = lazy(loadMuralPage);
+const AlunosPage = lazy(loadAlunosPage);
+const RegistrosPage = lazy(loadRegistrosPage);
+const SecretariaPage = lazy(loadSecretariaPage);
+const AdminPage = lazy(loadAdminPage);
 const GestaoRotinaPDCA = lazy(loadGestaoRotinaPDCA);
 const AgendaPEI = lazy(loadAgendaPEI);
 const Horarios = lazy(loadHorarios);
@@ -144,10 +156,6 @@ export default function App() {
 
       if (typeof window !== 'undefined') {
         const path = window.location.pathname;
-        if (authed && isLegacyPathname(path)) {
-          window.location.assign(path + window.location.search);
-          return;
-        }
         if (authed && path !== '/login') {
           const fromUrl = pathToTab(path);
           setCurrentTab((prev) => (prev === fromUrl ? prev : fromUrl));
@@ -164,7 +172,7 @@ export default function App() {
 
     const handleTabEvent = (ev: any) => {
       const tabFromEvent = ev?.detail?.tab;
-      if (tabFromEvent && !isLegacyTab(tabFromEvent)) {
+      if (tabFromEvent) {
         const norm = normalizeTabId(tabFromEvent);
         setCurrentTab((prev) => (prev === norm ? prev : norm));
       }
@@ -210,10 +218,6 @@ export default function App() {
   }, []);
 
   const handleNavigate = useCallback((tab: string) => {
-    if (isLegacyTab(tab)) {
-      window.location.assign(tabToPath(tab));
-      return;
-    }
     navigateToRoute(tab);
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
@@ -264,6 +268,16 @@ export default function App() {
     switch (currentTab) {
       case 'inicio':
         return <PaginaInicial onNavigate={handleNavigate} />;
+      case 'mural':
+        return <MuralPage />;
+      case 'alunos':
+        return <AlunosPage />;
+      case 'registros':
+        return <RegistrosPage />;
+      case 'secretaria':
+        return <SecretariaPage />;
+      case 'admin':
+        return <AdminPage />;
       case 'professores': {
         const ok =
           isSupervisorReadOnly ||

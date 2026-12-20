@@ -4,8 +4,7 @@ import {
   PERMISSOES_ABAS,
   ROUTES,
   RouteMeta,
-  getRouteByTab,
-  isLegacyTab
+  getRouteByTab
 } from '../routes/routeConfig';
 import { normalizarCargo, obterUsuarioAtivoCompleto, isDiretorReal } from '../modules/authHelper';
 import { obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
@@ -104,8 +103,6 @@ export default function AppShell({
     // Permite abrir em nova aba com Ctrl/Cmd/Shift/botão do meio normalmente
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     setMobileMenuOpen(false);
-    // Páginas legadas (/alunos, /mural, /registros, /secretaria, /admin) navegam para seu documento dedicado (legacy.html)
-    if (isLegacyTab(route.tab)) return;
     e.preventDefault();
     onNavigate(route.tab);
   };
@@ -450,6 +447,7 @@ export default function AppShell({
             <div className="p-4 border-t border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-slate-50">
               <a
                 href="/mural"
+                onClick={(e) => handleLinkClick(e, getRouteByTab('mural'))}
                 className="flex-1 py-2.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-extrabold text-center"
               >
                 <i className="fa-solid fa-bullhorn mr-1.5" />

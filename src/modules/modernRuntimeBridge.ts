@@ -7,10 +7,9 @@ import { db, doc, updateDoc, deleteDoc } from '../lib/database';
 import { signOut } from '../lib/mongoAuthBridge';
 import { normalizarCargo, obterUsuarioRealLogado, obterUsuarioSimulado, isDiretorReal } from './authHelper';
 import { sincronizarAnoLetivoComServidor, obterAnoLetivoVigente } from './anoLetivoHelper';
-import { garantirBibliotecaDisponivel, podeExcluir as podeExcluirUtil } from '../utils';
+import { garantirBibliotecaDisponivel } from '../utils';
 import {
   PERMISSOES_ABAS,
-  isLegacyTab,
   normalizeTabId,
   pathToTab,
   tabToPath
@@ -201,21 +200,12 @@ export function navigateToRoute(tabOrPath: string) {
 
   if (raw.startsWith('/')) {
     const cleanPath = raw.split('?')[0];
-    if (/^\/(alunos|busca-ativa|mural|registros|secretaria|admin)(\/|$)/i.test(cleanPath)) {
-      window.location.assign(raw);
-      return;
-    }
     const nextTab = pathToTab(cleanPath);
     (window as any).currentActiveTab = nextTab;
     if (window.location.pathname + window.location.search !== raw) {
       window.history.pushState({ tab: nextTab }, '', raw);
     }
     window.dispatchEvent(new CustomEvent('taborrolechange', { detail: { tab: nextTab, path: raw } }));
-    return;
-  }
-
-  if (isLegacyTab(raw)) {
-    window.location.assign(tabToPath(raw));
     return;
   }
 
@@ -227,9 +217,9 @@ export function navigateToRoute(tabOrPath: string) {
     showToast(`Acesso restrito: o perfil ${role} não tem permissão para '${normalized}'.`, 'warning', 3200);
   }
 
-  const targetPath = tabToPath(finalTab);
+  const targetPath = raw.toLowerCase() === 'busca-ativa' ? '/alunos?filtro=busca-ativa' : tabToPath(finalTab);
   (window as any).currentActiveTab = finalTab;
-  if (window.location.pathname !== targetPath) {
+  if (window.location.pathname + window.location.search !== targetPath) {
     window.history.pushState({ tab: finalTab }, '', targetPath);
   }
   window.dispatchEvent(new CustomEvent('taborrolechange', { detail: { tab: finalTab, path: targetPath } }));
@@ -248,7 +238,18 @@ export function initModernRuntimeBridge() {
   w.obterAnoLetivoVigente = obterAnoLetivoVigente;
   w.sincronizarAnoLetivoComServidor = sincronizarAnoLetivoComServidor;
   w.garantirBibliotecaDisponivel = garantirBibliotecaDisponivel;
-  w.podeExcluir = () => podeExcluirUtil(obterRoleAtual());
+  w.podeExcluir = (roleOverride?: string) => {
+    const r = normalizarCargo(roleOverride || obterRoleAtual());
+    return (
+      r === 'DIRETOR' ||
+      r === 'SENIOR_GOE' ||
+      r === 'VICE_DIRETOR' ||
+      r === 'CGPG' ||
+      r === 'CGPCG' ||
+      r.includes('DIRETOR') ||
+      r === 'ADMIN'
+    );
+  };
   w.ehDiretor = () => {
     const r = obterRoleAtual();
     return r === 'DIRETOR' || r === 'VICE_DIRETOR' || r === 'SENIOR_GOE' || isDiretorReal();
@@ -265,11 +266,11 @@ export function initModernRuntimeBridge() {
   w.switchTab = (tabName: string) => navigateToRoute(tabName);
   w.clovisSwitchView = (tabName: string) => navigateToRoute(tabName);
 
-  // Abrir Ficha/Dossiê do aluno navega diretamente para a página dedicada /alunos?ficha=RA
+  // Abrir Ficha/Dossiê do aluno navega instantaneamente para /alunos?ficha=RA no shell moderno
   w.abrirFichaAluno = (ra: string) => {
     const cleanRa = String(ra || '').trim();
     if (!cleanRa) return;
-    window.location.assign(`/alunos?ficha=${encodeURIComponent(cleanRa)}`);
+    navigateToRoute(`/alunos?ficha=${encodeURIComponent(cleanRa)}`);
   };
   w.navegarEAbrirFichaAluno = (ra: string) => w.abrirFichaAluno(ra);
 

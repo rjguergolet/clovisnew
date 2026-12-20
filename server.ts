@@ -13900,38 +13900,15 @@ Direção e Equipe Gestora`;
   const hasDist = fs.existsSync(path.join(distPath, 'index.html'));
   const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER) || (hasDist && process.env.NODE_ENV !== 'development');
 
-  const isLegacyPageRequest = (reqPath: string) =>
-    /^\/(alunos|busca-ativa|mural|registros|secretaria|admin)(\/.*)?$/i.test(reqPath);
-
   if (isProduction && hasDist) {
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      if (isLegacyPageRequest(req.path) && fs.existsSync(path.join(distPath, 'legacy.html'))) {
-        return res.sendFile(path.join(distPath, 'legacy.html'));
-      }
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
     const vite = await createViteServer({
       server: { middlewareMode: true, host: '0.0.0.0', port: PORT, hmr: false },
       appType: 'spa',
-    });
-
-    // Serve legacy.html apenas nas 5 rotas legadas (/alunos, /mural, /registros, /secretaria, /admin)
-    app.get(/^\/(alunos|busca-ativa|mural|registros|secretaria|admin)(\/.*)?$/i, async (req, res, next) => {
-      try {
-        const accept = String(req.headers.accept || '');
-        if (accept && !accept.includes('text/html') && !accept.includes('*/*')) {
-          return next();
-        }
-        const legacyHtmlPath = path.resolve(process.cwd(), 'legacy.html');
-        if (!fs.existsSync(legacyHtmlPath)) return next();
-        const rawHtml = fs.readFileSync(legacyHtmlPath, 'utf8');
-        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(transformed);
-      } catch (err) {
-        next(err);
-      }
     });
 
     app.use(vite.middlewares);
