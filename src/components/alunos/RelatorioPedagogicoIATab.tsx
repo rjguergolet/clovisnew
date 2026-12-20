@@ -122,7 +122,7 @@ export default function RelatorioPedagogicoIATab({
 
       const texto = String(payload?.relatorio || '').trim();
       if (!texto) {
-        throw new Error('A IA retornou um relatório vazio. Tente novamente.');
+        throw new Error('Não foi possível gerar o conteúdo do relatório. Tente novamente.');
       }
 
       setRelatorioTexto(texto);
@@ -237,19 +237,19 @@ export default function RelatorioPedagogicoIATab({
 
   return (
     <div className="space-y-4">
-      {/* Resumo do que a IA vai ler automaticamente do dossiê */}
+      {/* Resumo dos dados do dossiê que compõem o relatório */}
       <div className="bg-gradient-to-br from-indigo-50 via-blue-50/70 to-slate-50 border border-indigo-200 rounded-xl p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-              <i className="fa-solid fa-wand-magic-sparkles text-base" />
+              <i className="fa-solid fa-file-signature text-base" />
             </div>
             <div>
               <h4 className="text-sm font-black text-slate-900">
-                Gerador de Relatório Pedagógico com IA
+                Relatório Pedagógico
               </h4>
               <p className="text-xs text-slate-600 mt-0.5">
-                Lê automaticamente todo o dossiê de <strong>{aluno.nome}</strong> (cadastro PEI, boletim, frequência, ocorrências, atrasos, tutorias, busca ativa, atas e AEE) e combina com o que você informar abaixo.
+                Consolida os dados do dossiê de <strong>{aluno.nome}</strong> (cadastro PEI, boletim, frequência, ocorrências, atrasos, tutorias, busca ativa, atas e AEE) com as informações incluídas abaixo.
               </p>
             </div>
           </div>
@@ -293,7 +293,7 @@ export default function RelatorioPedagogicoIATab({
               O que você sabe sobre o estudante para incluir no relatório?
             </h5>
             <p className="text-[11px] text-slate-500">
-              Preencha os campos que desejar. A IA integrará suas anotações com todos os dados reais do dossiê.
+              Preencha os campos que desejar. Suas anotações serão integradas aos registros reais do dossiê.
             </p>
           </div>
           <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
@@ -403,8 +403,8 @@ export default function RelatorioPedagogicoIATab({
               </>
             ) : (
               <>
-                <i className="fa-solid fa-wand-magic-sparkles" />
-                <span>{relatorioTexto ? 'Gerar Novo Relatório com IA' : 'Gerar Relatório Pedagógico com IA'}</span>
+                <i className="fa-solid fa-file-signature" />
+                <span>{relatorioTexto ? 'Elaborar Novo Relatório' : 'Elaborar Relatório Pedagógico'}</span>
               </>
             )}
           </button>

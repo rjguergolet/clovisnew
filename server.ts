@@ -3101,6 +3101,22 @@ async function startServer() {
         docs = docs.filter((d: any) => podeVerAnotacaoProfessorServer(realUserProfessoresGet!.realRole, d));
       }
 
+      if (realColGet === 'ocorrencias' || realColGet === 'registros') {
+        const realUserOc = await resolveRealAuthenticatedUser(req);
+        if (realUserOc && ['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(realUserOc.realRole)) {
+          docs = docs.filter((d: any) => {
+            if (!d || typeof d !== 'object') return false;
+            if (d.isRelatorioPedagogico === true || d.isRelatorioPedagogicoIA === true) return false;
+            const tipoNorm = String(d.tipo || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toUpperCase()
+              .trim();
+            return !tipoNorm.startsWith('RELATORIO PEDAGOGICO');
+          });
+        }
+      }
+
       // Se for coleção de recados/mural, expurga qualquer resquício de boas-vindas do ano letivo
       // e garante que qualquer recado arquivado automaticamente seja desarquivado
       if (['mural_recados', 'mural_recados_memoria', 'mural'].includes(collection)) {
@@ -10865,7 +10881,12 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
         return res.status(401).json({
-          error: 'Autenticação obrigatória para gerar Relatório Pedagógico com IA.'
+          error: 'Autenticação obrigatória para elaborar Relatório Pedagógico.'
+        });
+      }
+      if (['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO', 'SUPERVISOR_ENSINO'].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: 'Acesso negado: Professores e perfis somente leitura não podem elaborar ou acessar o Relatório Pedagógico.'
         });
       }
 
@@ -11011,6 +11032,7 @@ REGRAS OBRIGATÓRIAS:
 - Se não houver diagnóstico clínico/laudo informado, deixe claro que trata-se de observação pedagógica escolar (sem patologizar ou diagnosticar clinicamente).
 - Integre de forma natural e respeitosa o que a equipe informou nos campos "Observações da Equipe", "Perfil do Estudante" e "Diagnóstico / Necessidades Específicas" com as evidências reais do dossiê (frequência, boletim, ocorrências, atrasos, tutoria, busca ativa, atas e AEE).
 - Escreva em português formal claro, empático e pronto para documento oficial (sem usar asteriscos Markdown ** ou ### — use títulos em CAIXA ALTA e parágrafos bem organizados).
+- Jamais mencione inteligência artificial, IA, algoritmo, modelo, sistema automatizado ou geração automática em nenhuma parte do relatório. O texto deve parecer redigido diretamente pela equipe escolar / gestão pedagógica.
 - Finalidade solicitada: ${finalidade}.
 
 ESTRUTURA OBRIGATÓRIA DO RELATÓRIO:

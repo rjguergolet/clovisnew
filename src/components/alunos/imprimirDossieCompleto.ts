@@ -51,6 +51,14 @@ function resumirTexto(raw: unknown, max = 900): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
+function limparMarcadoresIA(raw: unknown): string {
+  return String(raw || '')
+    .replace(/\s*\((?:IA|AI|gerado\s+por\s+IA|feito\s+por\s+IA|via\s+IA|com\s+IA|intelig[eê]ncia\s+artificial)\)\s*/gi, ' ')
+    .replace(/\b(?:gerado|elaborado|redigido|criado|feito)\s+(?:automaticamente\s+)?(?:por|com|via)\s+(?:IA|intelig[eê]ncia\s+artificial|gemini)\b\.?/gi, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function imprimirDossieCompleto({
   aluno,
   anoVigente,
@@ -140,14 +148,14 @@ export function imprimirDossieCompleto({
             <div class="item">
               <div class="item-head">
                 <div>
-                  <strong>${esc(o.tipo || o.categoria || 'Ocorrência')}</strong>
+                  <strong>${esc(limparMarcadoresIA(o.tipo || o.categoria || 'Ocorrência') || 'Ocorrência')}</strong>
                   ${o.gravidade ? `<span class="badge badge-slate">${esc(o.gravidade)}</span>` : ''}
                   ${badgeNotif}
                 </div>
                 <span class="date">${esc(fmtData(o.data || o.criadoEm))}${o.horario ? ` · ${esc(o.horario)}` : ''}</span>
               </div>
-              <div class="item-body">${esc(o.descricao || '—').replace(/\n/g, '<br/>')}</div>
-              ${o.encaminhamento ? `<div class="item-enc"><strong>Encaminhamento:</strong> ${esc(o.encaminhamento)}</div>` : ''}
+              <div class="item-body">${esc(limparMarcadoresIA(o.descricao || '—')).replace(/\n/g, '<br/>')}</div>
+              ${o.encaminhamento ? `<div class="item-enc"><strong>Encaminhamento:</strong> ${esc(limparMarcadoresIA(o.encaminhamento))}</div>` : ''}
               ${o.registradoPor || o.autorNome ? `<div class="item-meta">Registrado por: ${esc(o.registradoPor || o.autorNome)}</div>` : ''}
             </div>`;
           })
@@ -168,14 +176,14 @@ export function imprimirDossieCompleto({
             <div class="item item-tut">
               <div class="item-head">
                 <div>
-                  <strong>${esc(t.titulo || t.tema || t.tipo || 'Tutoria e Acolhimento')}</strong>
+                  <strong>${esc(limparMarcadoresIA(t.titulo || t.tema || t.tipo || 'Tutoria e Acolhimento') || 'Tutoria e Acolhimento')}</strong>
                   ${t.subtipo ? `<span class="badge badge-cyan">${esc(t.subtipo)}</span>` : ''}
                   ${badgeNotif}
                 </div>
                 <span class="date">${esc(fmtData(t.data || t.criadoEm))}${t.horario ? ` · ${esc(t.horario)}` : ''}</span>
               </div>
-              <div class="item-body">${esc(t.descricao || '—').replace(/\n/g, '<br/>')}</div>
-              ${t.encaminhamento ? `<div class="item-enc"><strong>Combinados / Encaminhamento:</strong> ${esc(t.encaminhamento)}</div>` : ''}
+              <div class="item-body">${esc(limparMarcadoresIA(t.descricao || '—')).replace(/\n/g, '<br/>')}</div>
+              ${t.encaminhamento ? `<div class="item-enc"><strong>Combinados / Encaminhamento:</strong> ${esc(limparMarcadoresIA(t.encaminhamento))}</div>` : ''}
               <div class="item-meta">
                 ${t.tutor ? `Tutor: ${esc(t.tutor)}` : ''}
                 ${t.tutor && (t.registradoPor || t.autorNome) ? ' · ' : ''}

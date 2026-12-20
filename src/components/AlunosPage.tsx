@@ -219,9 +219,11 @@ export default function AlunosPage() {
 
   const roleNorm = normalizarCargo(obterRoleAtual());
   const isReadOnly = roleNorm === 'SUPERVISOR_ENSINO';
+  const isProfessor = ['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(roleNorm);
   const isGestao = !isReadOnly && ['DIRETOR', 'VICE_DIRETOR', 'CGPG'].includes(roleNorm);
-  const podeEditar = !isReadOnly && !['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(roleNorm);
+  const podeEditar = !isReadOnly && !isProfessor;
   const podeSubirFoto = !isReadOnly;
+  const podeVerRelatorioPedagogico = !isProfessor;
   const podeApagarDossie = isGestao;
   const podeEditarQualquerDossie = isGestao;
   const usuarioAtivo = useMemo(() => obterUsuarioAtivoCompleto(), []);
@@ -1218,14 +1220,14 @@ export default function AlunosPage() {
       alunoNome: dossieAluno.nome,
       nomeAluno: dossieAluno.nome,
       turma: dossieAluno.turma || '',
-      tipo: 'Relatório Pedagógico (IA)',
+      tipo: 'Relatório Pedagógico',
       categoria: 'Registro Pedagógico / Rotina',
       titulo: `${finalidade} - ${dossieAluno.nome}`,
       descricao: relatorioTexto.trim(),
-      encaminhamento: `Relatório gerado para: ${finalidade}`,
+      encaminhamento: `Finalidade: ${finalidade}`,
       isAtraso: false,
       isDispensa: false,
-      isRelatorioPedagogicoIA: true,
+      isRelatorioPedagogico: true,
       data: new Date().toISOString().slice(0, 10),
       horario: new Date().toTimeString().slice(0, 5),
       registradoPor: usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar',
@@ -1309,13 +1311,23 @@ export default function AlunosPage() {
     return combinadas
       .filter((o) => dossieHistoricoAnos || ehRegistroDoAnoVigente(o, anoVigente))
       .filter((o) => {
+        if (!isProfessor) return true;
+        if (o.isRelatorioPedagogico === true || o.isRelatorioPedagogicoIA === true) return false;
+        const tipoNorm = String(o.tipo || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+          .trim();
+        return !tipoNorm.startsWith('RELATORIO PEDAGOGICO');
+      })
+      .filter((o) => {
         const k = String(o.id || `${o.data || ''}-${o.descricao || ''}`);
         if (vistos.has(k)) return false;
         vistos.add(k);
         return true;
       })
       .sort((a, b) => new Date(b.data || b.criadoEm || 0).getTime() - new Date(a.data || a.criadoEm || 0).getTime());
-  }, [dossieAluno, ocorrencias, dossieHistOc, dossieHistoricoAnos, anoVigente]);
+  }, [dossieAluno, ocorrencias, dossieHistOc, dossieHistoricoAnos, anoVigente, isProfessor]);
 
   const ehRegistroTutoriaDossie = useCallback((o: any): boolean => {
     if (!o) return false;
@@ -2899,7 +2911,9 @@ export default function AlunosPage() {
                 { id: 'tutorias', label: `Tutorias (${tutoriasDoAluno.length})`, icon: 'fa-solid fa-handshake-angle' },
                 { id: 'busca-ativa', label: `Busca Ativa (${buscaAtivaDoAluno.length})`, icon: 'fa-solid fa-phone-volume' },
                 { id: 'boletim', label: 'Boletim & Frequência', icon: 'fa-solid fa-graduation-cap' },
-                { id: 'relatorio-ia', label: 'Relatório IA', icon: 'fa-solid fa-wand-magic-sparkles' }
+                ...(podeVerRelatorioPedagogico
+                  ? [{ id: 'relatorio-ia', label: 'Relatório Pedagógico', icon: 'fa-solid fa-file-lines' }]
+                  : [])
               ].map((t) => (
                 <button
                   key={t.id}
@@ -3236,7 +3250,9 @@ export default function AlunosPage() {
                           <div key={o.id} className="p-3 rounded-xl border border-slate-200 bg-white text-xs space-y-1">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-black text-slate-900">{o.tipo || o.categoria || 'Registro'}</span>
+                                <span className="font-black text-slate-900">
+                                  {String(o.tipo || o.categoria || 'Registro').replace(/\s*\((?:IA|AI|Gerado por IA)\)\s*/gi, '').trim() || 'Registro'}
+                                </span>
                                 {foiNotificado && (
                                   <span
                                     className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
@@ -3711,7 +3727,7 @@ export default function AlunosPage() {
                 </div>
               )}
 
-              {dossieAba === 'relatorio-ia' && (
+              {dossieAba === 'relatorio-ia' && podeVerRelatorioPedagogico && (
                 <RelatorioPedagogicoIATab
                   aluno={dossieAluno}
                   anoVigente={anoVigente}
