@@ -1169,8 +1169,8 @@ export default function AlunosPage() {
     <div className="space-y-4 max-w-[1440px] mx-auto">
       {/* Barra de Busca e Ferramentas Operacionais */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3.5">
-        <div className="flex flex-col xl:flex-row gap-3 items-stretch xl:items-center justify-between">
-          <div className="relative flex-1 max-w-xl">
+        <div className="flex flex-col gap-3">
+          <div className="relative w-full">
             <i className="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
