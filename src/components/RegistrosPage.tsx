@@ -106,6 +106,7 @@ export default function RegistrosPage() {
   const [horarioReg, setHorarioReg] = useState(() => new Date().toTimeString().slice(0, 5));
   const [descricao, setDescricao] = useState('');
   const [encaminhamento, setEncaminhamento] = useState('');
+  const [notificarGestao, setNotificarGestao] = useState(false);
   const [salvando, setSalvando] = useState(false);
 
   // Modal Detalhe & Modais em Massa
@@ -253,6 +254,7 @@ export default function RegistrosPage() {
     setHorarioReg(new Date().toTimeString().slice(0, 5));
     setDescricao('');
     setEncaminhamento('');
+    setNotificarGestao(false);
     setModalAberto(true);
   };
 
@@ -270,6 +272,7 @@ export default function RegistrosPage() {
     setHorarioReg(o.horario || '');
     setDescricao(o.descricao || '');
     setEncaminhamento(o.encaminhamento || '');
+    setNotificarGestao(Boolean((o as any).notificarDirecao || (o as any).notificarGestao));
     setModalAberto(true);
   };
 
@@ -282,6 +285,8 @@ export default function RegistrosPage() {
     setSalvando(true);
     try {
       const cat = classificarRegistro({ tipo });
+      const agoraIso = new Date().toISOString();
+      const autorNome = usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar';
       // REGRA CRÍTICA: Nunca incluir id ou _id no payload enviado ao banco
       const payload: Record<string, any> = {
         ra: String(alunoSel.ra || '').trim(),
@@ -297,24 +302,44 @@ export default function RegistrosPage() {
         encaminhamento: encaminhamento.trim(),
         isAtraso: cat === 'atraso',
         isDispensa: cat === 'saidas-dispensas',
+        isTutoria: cat === 'tutoria',
+        notificarDirecao: notificarGestao,
+        notificarGestao,
+        ...(notificarGestao
+          ? {
+              notificacaoAtendida: false,
+              destinatariosNotificacao: ['DIRETOR', 'VICE_DIRETOR'],
+              notificacaoSolicitadaPor: autorNome,
+              notificacaoSolicitadaCargo: roleNorm,
+              notificacaoSolicitadaEm: agoraIso
+            }
+          : {}),
         anoLetivoRegistro: anoVigente,
-        atualizadoEm: new Date().toISOString()
+        atualizadoEm: agoraIso
       };
 
       if (editandoId) {
         await updateDoc(doc(db, 'ocorrencias', editandoId), payload);
         setOcorrencias((prev) => prev.map((item) => (item.id === editandoId ? { ...item, ...payload } : item)));
-        showToast('Registro atualizado com sucesso!', 'success');
+        showToast(
+          notificarGestao ? 'Registro atualizado e Gestão (Diretor e Vice) notificada!' : 'Registro atualizado com sucesso!',
+          'success'
+        );
       } else {
         const novoPayload = {
           ...payload,
-          registradoPor: usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar',
-          autorNome: usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar',
-          criadoEm: new Date().toISOString()
+          registradoPor: autorNome,
+          autorNome,
+          criadoEm: agoraIso
         };
         const ref = await addDoc(collection(db, 'ocorrencias'), novoPayload);
         setOcorrencias((prev) => [{ id: ref.id, ...novoPayload } as OcorrenciaDoc, ...prev]);
-        showToast('Registro salvo no histórico escolar!', 'success');
+        showToast(
+          notificarGestao
+            ? 'Registro salvo e alerta enviado para Diretor e Vice-Diretor!'
+            : 'Registro salvo no histórico escolar!',
+          'success'
+        );
       }
       setModalAberto(false);
     } catch (err: any) {
@@ -790,6 +815,41 @@ export default function RegistrosPage() {
                   className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
+
+              <button
+                type="button"
+                onClick={() => setNotificarGestao((prev) => !prev)}
+                className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  notificarGestao
+                    ? 'bg-rose-50 border-rose-300 text-rose-900 shadow-2xs'
+                    : 'bg-slate-50 hover:bg-amber-50/70 border-slate-200 text-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      notificarGestao ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    <i className="fa-solid fa-bell text-xs" />
+                  </span>
+                  <div>
+                    <div className="text-xs font-black">
+                      {notificarGestao ? 'Gestão (Diretor e Vice) será notificada!' : 'Notificar Gestão (Diretor e Vice-Diretor)'}
+                    </div>
+                    <div className="text-[11px] opacity-80">
+                      Marque se for uma situação importante que precisa chegar imediatamente ao painel da Direção e Vice-Direção.
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 ${
+                    notificarGestao ? 'bg-rose-600 text-white' : 'bg-white border border-slate-300 text-slate-600'
+                  }`}
+                >
+                  {notificarGestao ? 'Ativado' : 'Ativar'}
+                </span>
+              </button>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button

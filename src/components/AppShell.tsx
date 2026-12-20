@@ -207,6 +207,9 @@ export default function AppShell({
                   <div className="pl-3 pr-1 py-1 space-y-0.5 border-l border-slate-800 ml-5">
                     {group.items.map((route) => {
                       const isActive = activeRoute.tab === route.tab;
+                      const isAdminNaoDiretor = route.tab === 'admin' && roleNorm !== 'DIRETOR';
+                      const itemIcon = isAdminNaoDiretor ? 'fa-solid fa-key' : route.icon;
+                      const itemLabel = isAdminNaoDiretor ? 'Alterar Minha Senha' : route.shortTitle;
                       return (
                         <a
                           key={route.tab}
@@ -219,8 +222,8 @@ export default function AppShell({
                               : 'text-slate-300 hover:bg-slate-800/90 hover:text-white'
                           }`}
                         >
-                          <i className={`${route.icon} text-[11px] w-4 text-center shrink-0`} />
-                          <span className="truncate flex-1">{route.shortTitle}</span>
+                          <i className={`${itemIcon} text-[11px] w-4 text-center shrink-0`} />
+                          <span className="truncate flex-1">{itemLabel}</span>
                         </a>
                       );
                     })}
@@ -278,7 +281,11 @@ export default function AppShell({
               </a>
             )}
             <div className="min-w-0">
-              <h1 className="text-sm font-extrabold text-slate-900 truncate">{activeRoute.title}</h1>
+              <h1 className="text-sm font-extrabold text-slate-900 truncate">
+                {activeRoute.tab === 'admin' && roleNorm !== 'DIRETOR'
+                  ? 'Configurações · Alterar Minha Senha'
+                  : activeRoute.title}
+              </h1>
               <div className="text-[11px] text-slate-400 font-medium truncate">
                 EE Prof. Clóvis de Lucca · {activeRoute.path}
               </div>
@@ -321,7 +328,11 @@ export default function AppShell({
               </div>
             )}
             <div className="min-w-0">
-              <div className="text-xs font-extrabold truncate">{activeRoute.shortTitle}</div>
+              <div className="text-xs font-extrabold truncate">
+                {activeRoute.tab === 'admin' && roleNorm !== 'DIRETOR'
+                  ? 'Alterar Minha Senha'
+                  : activeRoute.shortTitle}
+              </div>
               <div className="text-[10px] text-cyan-300 font-semibold truncate">
                 {roleLabel} · {anoLetivo}
               </div>
@@ -425,6 +436,9 @@ export default function AppShell({
                   <div className="grid grid-cols-2 gap-2">
                     {group.items.map((route) => {
                       const isActive = activeRoute.tab === route.tab;
+                      const isAdminNaoDiretor = route.tab === 'admin' && roleNorm !== 'DIRETOR';
+                      const itemIcon = isAdminNaoDiretor ? 'fa-solid fa-key' : route.icon;
+                      const itemLabel = isAdminNaoDiretor ? 'Alterar Minha Senha' : route.shortTitle;
                       return (
                         <a
                           key={route.tab}
@@ -436,8 +450,8 @@ export default function AppShell({
                               : 'bg-slate-50 text-slate-800 border-slate-200'
                           }`}
                         >
-                          <i className={`${route.icon} text-sm shrink-0`} />
-                          <span className="truncate">{route.shortTitle}</span>
+                          <i className={`${itemIcon} text-sm shrink-0`} />
+                          <span className="truncate">{itemLabel}</span>
                         </a>
                       );
                     })}

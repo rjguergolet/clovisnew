@@ -252,7 +252,7 @@ export function initModernRuntimeBridge() {
   };
   w.ehDiretor = () => {
     const r = obterRoleAtual();
-    return r === 'DIRETOR' || r === 'VICE_DIRETOR' || r === 'SENIOR_GOE' || isDiretorReal();
+    return r === 'DIRETOR';
   };
   w.podeAcessarBuscaAtivaDossie = () => {
     const r = obterRoleAtual();

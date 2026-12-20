@@ -354,7 +354,7 @@ export const PERMISSOES_ABAS: Record<string, string[]> = {
   PROF_AEE: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
   PROF_RECOMPOSICAO: ['inicio', 'mural', 'documentos', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-aprovacao', 'registros', 'agenda', 'admin', 'horarios'],
   SECRETARIA: ['inicio', 'mural', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-docente', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'agenda', 'admin', 'horarios', 'substituicao-pei'],
-  SUPERVISOR_ENSINO: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'agenda', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'conselho-especial']
+  SUPERVISOR_ENSINO: ['inicio', 'mural', 'documentos', 'aee', 'alunos', 'dash-evasao', 'dash-academico', 'dash-pontualidade', 'dash-convivencia', 'dash-pei', 'dash-docente', 'dash-governanca', 'dash-aprovacao', 'presenca-diaria', 'professores', 'registros', 'secretaria', 'agenda', 'admin', 'rotina-pdca', 'horarios', 'substituicao-pei', 'gerador-atas', 'conselho-especial']
 };
 
 const ROUTE_BY_TAB = new Map<string, RouteMeta>(ROUTES.map((r) => [r.tab, r]));

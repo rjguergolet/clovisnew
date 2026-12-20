@@ -61,6 +61,7 @@ export default function TutoriaColetivaModal({
   const [dataTutoria, setDataTutoria] = useState(() => new Date().toISOString().slice(0, 10));
   const [pauta, setPauta] = useState('');
   const [obsGeral, setObsGeral] = useState('');
+  const [notificarGestao, setNotificarGestao] = useState(false);
   const [ausentes, setAusentes] = useState<Set<string>>(() => new Set());
   const [obsIndividuais, setObsIndividuais] = useState<Record<string, string>>({});
   const [salvando, setSalvando] = useState(false);
@@ -174,6 +175,17 @@ export default function TutoriaColetivaModal({
             isTutoriaColetiva: true,
             isAtraso: false,
             isDispensa: false,
+            notificarDirecao: notificarGestao,
+            notificarGestao,
+            ...(notificarGestao
+              ? {
+                  notificacaoAtendida: false,
+                  destinatariosNotificacao: ['DIRETOR', 'VICE_DIRETOR'],
+                  notificacaoSolicitadaPor: autorTexto,
+                  notificacaoSolicitadaCargo: String(usuarioAtivo?.cargo || '').toUpperCase(),
+                  notificacaoSolicitadaEm: agoraIso
+                }
+              : {}),
             data: dataTutoria,
             horario: new Date().toTimeString().slice(0, 5),
             criadoEm: agoraIso,
@@ -205,12 +217,15 @@ export default function TutoriaColetivaModal({
       if (onTutoriaSalva) onTutoriaSalva(novosCriados);
 
       showToast(
-        `Tutoria Coletiva registrada para ${novosCriados.length} tutorando(s) presente(s)!`,
+        notificarGestao
+          ? `Tutoria Coletiva registrada para ${novosCriados.length} tutorando(s) e Gestão (Diretor e Vice) notificada!`
+          : `Tutoria Coletiva registrada para ${novosCriados.length} tutorando(s) presente(s)!`,
         'success',
         3000
       );
       setPauta('');
       setObsGeral('');
+      setNotificarGestao(false);
       setAusentes(new Set());
       setObsIndividuais({});
       onFechar();
@@ -308,6 +323,32 @@ export default function TutoriaColetivaModal({
                 />
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setNotificarGestao((prev) => !prev)}
+              className={`w-full px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                notificarGestao
+                  ? 'bg-rose-50 border-rose-300 text-rose-900'
+                  : 'bg-white hover:bg-amber-50/70 border-slate-200 text-slate-700'
+              }`}
+            >
+              <span className="flex items-center gap-2 text-xs font-bold">
+                <i className={`fa-solid fa-bell ${notificarGestao ? 'text-rose-600' : 'text-amber-600'}`} />
+                <span>
+                  {notificarGestao
+                    ? 'Gestão (Diretor e Vice-Diretor) será notificada sobre esta tutoria'
+                    : 'Notificar Gestão (Diretor e Vice-Diretor) se houver ponto importante'}
+                </span>
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                  notificarGestao ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {notificarGestao ? 'Ativado' : 'Ativar'}
+              </span>
+            </button>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span

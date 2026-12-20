@@ -34,17 +34,38 @@ const CARGOS_SISTEMA = [
 ];
 
 export default function AdminPage() {
-  const roleNorm = normalizarCargo(obterRoleAtual());
-  const ehGestaoAdmin = roleNorm === 'DIRETOR' || roleNorm === 'VICE_DIRETOR' || isDiretorReal();
-  const usuarioAtivo = useMemo(() => obterUsuarioAtivoCompleto(), []);
+  const [roleNorm, setRoleNorm] = useState(() => normalizarCargo(obterRoleAtual()));
+  const ehDiretor = roleNorm === 'DIRETOR';
+  const usuarioAtivo = useMemo(() => obterUsuarioAtivoCompleto(), [roleNorm]);
   const anoVigente = obterAnoLetivoVigente();
+
+  useEffect(() => {
+    const syncRole = () => setRoleNorm(normalizarCargo(obterRoleAtual()));
+    window.addEventListener('taborrolechange', syncRole);
+    window.addEventListener('clovis_role_changed', syncRole);
+    window.addEventListener('clovis_simulated_user_changed', syncRole);
+    window.addEventListener('storage', syncRole);
+    return () => {
+      window.removeEventListener('taborrolechange', syncRole);
+      window.removeEventListener('clovis_role_changed', syncRole);
+      window.removeEventListener('clovis_simulated_user_changed', syncRole);
+      window.removeEventListener('storage', syncRole);
+    };
+  }, []);
 
   const [aba, setAba] = useState<'usuarios' | 'virada' | 'backup' | 'identidade'>('usuarios');
   const [usuarios, setUsuarios] = useState<UsuarioDoc[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [loadingUsers, setLoadingUsers] = useState(false);
   const [buscaUser, setBuscaUser] = useState('');
 
-  // Form usuário
+  // Form alteração da própria senha (todos os perfis fora do DIRETOR)
+  const [senhaAtual, setSenhaAtual] = useState('');
+  const [novaSenha, setNovaSenha] = useState('');
+  const [confirmarNovaSenha, setConfirmarNovaSenha] = useState('');
+  const [mostrarSenhas, setMostrarSenhas] = useState(false);
+  const [salvandoMinhaSenha, setSalvandoMinhaSenha] = useState(false);
+
+  // Form usuário (exclusivo DIRETOR)
   const [editUserId, setEditUserId] = useState<string | null>(null);
   const [uNome, setUNome] = useState('');
   const [uEmail, setUEmail] = useState('');
@@ -73,6 +94,7 @@ export default function AdminPage() {
   const [salvandoLogo, setSalvandoLogo] = useState(false);
 
   const carregarUsuarios = useCallback(async () => {
+    if (!ehDiretor) return;
     setLoadingUsers(true);
     try {
       const snap = await getDocs(collection(db, 'usuarios'));
@@ -89,25 +111,66 @@ export default function AdminPage() {
     } finally {
       setLoadingUsers(false);
     }
-  }, []);
+  }, [ehDiretor]);
 
   useEffect(() => {
-    carregarUsuarios();
-  }, [carregarUsuarios]);
+    if (ehDiretor) {
+      carregarUsuarios();
+    } else {
+      setUsuarios([]);
+    }
+  }, [ehDiretor, carregarUsuarios]);
 
   const usuariosVisiveis = useMemo(() => {
-    const myEmail = String(usuarioAtivo?.email || '').toLowerCase().trim();
-    const base = ehGestaoAdmin
-      ? usuarios
-      : usuarios.filter((u) => String(u.email || '').toLowerCase().trim() === myEmail);
+    if (!ehDiretor) return [];
     const q = buscaUser.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((u) =>
+    if (!q) return usuarios;
+    return usuarios.filter((u) =>
       `${u.nome || ''} ${u.email || ''} ${u.cargo || u.nivelAcesso || ''}`.toLowerCase().includes(q)
     );
-  }, [usuarios, ehGestaoAdmin, usuarioAtivo, buscaUser]);
+  }, [usuarios, ehDiretor, buscaUser]);
+
+  const alterarMinhaSenha = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!senhaAtual.trim()) {
+      showToast('Informe sua senha atual.', 'warning');
+      return;
+    }
+    if (novaSenha.trim().length < 4) {
+      showToast('A nova senha deve ter pelo menos 4 caracteres.', 'warning');
+      return;
+    }
+    if (novaSenha.trim() !== confirmarNovaSenha.trim()) {
+      showToast('A confirmação da nova senha não confere.', 'warning');
+      return;
+    }
+    setSalvandoMinhaSenha(true);
+    try {
+      const res = await fetch('/api/auth/alterar-senha', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          senhaAtual: senhaAtual.trim(),
+          novaSenha: novaSenha.trim()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Não foi possível alterar sua senha.');
+      }
+      setSenhaAtual('');
+      setNovaSenha('');
+      setConfirmarNovaSenha('');
+      showToast(data?.message || 'Senha alterada com sucesso!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao alterar senha.', 'error');
+    } finally {
+      setSalvandoMinhaSenha(false);
+    }
+  };
 
   const iniciarEdicaoUsuario = (u: UsuarioDoc) => {
+    if (!ehDiretor) return;
     setEditUserId(u.id);
     setUNome(u.nome || '');
     setUEmail(u.email || '');
@@ -125,6 +188,7 @@ export default function AdminPage() {
 
   const salvarUsuario = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!ehDiretor) return;
     if (!uNome.trim() || !uEmail.trim()) {
       showToast('Preencha nome e e-mail.', 'warning');
       return;
@@ -139,13 +203,11 @@ export default function AdminPage() {
       const payload: Record<string, any> = {
         nome: uNome.trim(),
         email: uEmail.trim().toLowerCase(),
+        cargo: uCargo,
+        nivel: uCargo,
+        nivelAcesso: uCargo,
         atualizadoEm: new Date().toISOString()
       };
-      if (ehGestaoAdmin) {
-        payload.cargo = uCargo;
-        payload.nivel = uCargo;
-        payload.nivelAcesso = uCargo;
-      }
       if (uSenha.trim()) {
         payload.senha = uSenha.trim();
       }
@@ -169,7 +231,7 @@ export default function AdminPage() {
   };
 
   const excluirUsuario = async (u: UsuarioDoc) => {
-    if (!ehGestaoAdmin) return;
+    if (!ehDiretor) return;
     if (!window.confirm(`Deseja excluir o usuário ${u.nome || u.email}?`)) return;
     try {
       await deleteDoc(doc(db, 'usuarios', u.id));
@@ -181,6 +243,7 @@ export default function AdminPage() {
   };
 
   const baixarBackupCompleto = async () => {
+    if (!ehDiretor) return;
     setBaixandoBackup(true);
     try {
       const res = await fetch('/api/admin/backup-completo', { headers: getAuthHeaders() });
@@ -203,6 +266,7 @@ export default function AdminPage() {
   };
 
   const carregarPreviaVirada = async () => {
+    if (!ehDiretor) return;
     setCarregandoPreview(true);
     try {
       const res = await fetch('/api/admin/virada-ano-preview', { headers: getAuthHeaders() });
@@ -217,6 +281,7 @@ export default function AdminPage() {
   };
 
   const executarViradaAno = async () => {
+    if (!ehDiretor) return;
     if (!backupFeitoNaSessao) {
       showToast('Baixe primeiro o Backup Completo (JSON) antes de executar a Virada de Ano.', 'warning');
       return;
@@ -255,7 +320,7 @@ export default function AdminPage() {
   };
 
   const salvarLogoEscola = async () => {
-    if (!logoPreview) return;
+    if (!ehDiretor || !logoPreview) return;
     setSalvandoLogo(true);
     try {
       // REGRA CRÍTICA: Nunca incluir id ou _id
@@ -273,9 +338,110 @@ export default function AdminPage() {
     }
   };
 
+  // TODOS OS PERFIS FORA DO DIRETOR: acesso estritamente à alteração da própria senha
+  if (!ehDiretor) {
+    const emSimulacaoDiretor = isDiretorReal() && roleNorm !== 'DIRETOR';
+    return (
+      <div className="space-y-5 max-w-xl mx-auto">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-slate-900 text-cyan-300 flex items-center justify-center text-lg shrink-0">
+            <i className="fa-solid fa-key" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-black text-slate-900">Alterar Minha Senha</h2>
+            <p className="text-xs text-slate-500">
+              Perfil atual: <strong>{roleNorm}</strong> · Ano Letivo <strong>{anoVigente}</strong>
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+            <div className="font-bold text-slate-900">{usuarioAtivo?.nome || 'Usuário'}</div>
+            <div className="text-slate-600">{usuarioAtivo?.email || '—'}</div>
+            <div className="text-[11px] text-slate-500 pt-1">
+              As configurações administrativas do sistema são exclusivas da Direção. Neste espaço você pode atualizar apenas a sua senha de acesso.
+            </div>
+          </div>
+
+          {emSimulacaoDiretor && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+              <i className="fa-solid fa-circle-info mr-1.5" />
+              Visualização simulada do perfil <strong>{roleNorm}</strong>: neste perfil o usuário visualiza exclusivamente esta tela de troca de senha.
+            </div>
+          )}
+
+          <form onSubmit={alterarMinhaSenha} className="space-y-3.5 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Senha Atual *</label>
+              <input
+                type={mostrarSenhas ? 'text' : 'password'}
+                required
+                autoComplete="current-password"
+                value={senhaAtual}
+                onChange={(e) => setSenhaAtual(e.target.value)}
+                placeholder="Digite sua senha atual"
+                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Nova Senha *</label>
+              <input
+                type={mostrarSenhas ? 'text' : 'password'}
+                required
+                minLength={4}
+                autoComplete="new-password"
+                value={novaSenha}
+                onChange={(e) => setNovaSenha(e.target.value)}
+                placeholder="Mínimo de 4 caracteres"
+                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Confirmar Nova Senha *</label>
+              <input
+                type={mostrarSenhas ? 'text' : 'password'}
+                required
+                minLength={4}
+                autoComplete="new-password"
+                value={confirmarNovaSenha}
+                onChange={(e) => setConfirmarNovaSenha(e.target.value)}
+                placeholder="Repita a nova senha"
+                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 font-semibold cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={mostrarSenhas}
+                onChange={(e) => setMostrarSenhas(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-blue-800"
+              />
+              Mostrar senhas
+            </label>
+
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={salvandoMinhaSenha}
+                className="w-full py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-black cursor-pointer disabled:opacity-60 transition-colors"
+              >
+                <i className="fa-solid fa-lock mr-1.5" />
+                {salvandoMinhaSenha ? 'Atualizando Senha...' : 'Salvar Nova Senha'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5 max-w-7xl mx-auto">
-      {/* Cabeçalho */}
+      {/* Cabeçalho (Exclusivo DIRETOR) */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-2xl bg-slate-900 text-cyan-300 flex items-center justify-center text-lg shrink-0">
@@ -283,7 +449,7 @@ export default function AdminPage() {
           </div>
           <div>
             <h2 className="text-base sm:text-lg font-black text-slate-900">
-              {ehGestaoAdmin ? 'Administração, Usuários & Banco de Dados' : 'Minha Conta & Alteração de Senha'}
+              Administração, Usuários &amp; Banco de Dados
             </h2>
             <p className="text-xs text-slate-500">
               Ano Letivo Vigente: <strong>{anoVigente}</strong> · Perfil atual: <strong>{roleNorm}</strong>
@@ -291,109 +457,102 @@ export default function AdminPage() {
           </div>
         </div>
 
-        {ehGestaoAdmin && (
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
-            {[
-              { id: 'usuarios', label: 'Usuários', icon: 'fa-solid fa-users' },
-              { id: 'backup', label: 'Backup & Banco', icon: 'fa-solid fa-database' },
-              { id: 'virada', label: 'Virada de Ano', icon: 'fa-solid fa-calendar-plus' },
-              { id: 'identidade', label: 'Identidade Visual', icon: 'fa-solid fa-image' }
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setAba(t.id as any)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  aba === t.id ? 'bg-white text-blue-950 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <i className={t.icon} />
-                <span>{t.label}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+          {[
+            { id: 'usuarios', label: 'Usuários', icon: 'fa-solid fa-users' },
+            { id: 'backup', label: 'Backup & Banco', icon: 'fa-solid fa-database' },
+            { id: 'virada', label: 'Virada de Ano', icon: 'fa-solid fa-calendar-plus' },
+            { id: 'identidade', label: 'Identidade Visual', icon: 'fa-solid fa-image' }
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setAba(t.id as any)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                aba === t.id ? 'bg-white text-blue-950 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <i className={t.icon} />
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* ABA USUÁRIOS */}
-      {(aba === 'usuarios' || !ehGestaoAdmin) && (
+      {aba === 'usuarios' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Formulário */}
           <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4 h-fit">
             <h3 className="text-sm font-black text-slate-900">
-              {editUserId ? 'Editar Usuário' : ehGestaoAdmin ? 'Cadastrar Novo Usuário' : 'Selecione sua linha ao lado para editar'}
+              {editUserId ? 'Editar Usuário' : 'Cadastrar Novo Usuário'}
             </h3>
-            {(ehGestaoAdmin || editUserId) && (
-              <form onSubmit={salvarUsuario} className="space-y-3 text-xs">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Nome Completo *</label>
-                  <input
-                    type="text"
-                    required
-                    value={uNome}
-                    onChange={(e) => setUNome(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">E-mail de Acesso *</label>
-                  <input
-                    type="email"
-                    required
-                    disabled={!ehGestaoAdmin}
-                    value={uEmail}
-                    onChange={(e) => setUEmail(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold disabled:opacity-60"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    {editUserId ? 'Nova Senha (deixe vazio para manter)' : 'Senha Inicial *'}
-                  </label>
-                  <input
-                    type="text"
-                    value={uSenha}
-                    onChange={(e) => setUSenha(e.target.value)}
-                    placeholder="Ex: Clovis@2027"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
-                  />
-                </div>
-                {ehGestaoAdmin && (
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Perfil / Cargo</label>
-                    <select
-                      value={uCargo}
-                      onChange={(e) => setUCargo(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                    >
-                      {CARGOS_SISTEMA.map((c) => (
-                        <option key={c.value} value={c.value}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-                <div className="flex items-center gap-2 pt-2">
+            <form onSubmit={salvarUsuario} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Nome Completo *</label>
+                <input
+                  type="text"
+                  required
+                  value={uNome}
+                  onChange={(e) => setUNome(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">E-mail de Acesso *</label>
+                <input
+                  type="email"
+                  required
+                  value={uEmail}
+                  onChange={(e) => setUEmail(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  {editUserId ? 'Nova Senha (deixe vazio para manter)' : 'Senha Inicial *'}
+                </label>
+                <input
+                  type="text"
+                  value={uSenha}
+                  onChange={(e) => setUSenha(e.target.value)}
+                  placeholder="Ex: Clovis@2027"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Perfil / Cargo</label>
+                <select
+                  value={uCargo}
+                  onChange={(e) => setUCargo(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                >
+                  {CARGOS_SISTEMA.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="submit"
+                  disabled={salvandoUser}
+                  className="flex-1 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-black cursor-pointer disabled:opacity-60"
+                >
+                  {salvandoUser ? 'Salvando...' : editUserId ? 'Salvar Alterações' : 'Cadastrar Usuário'}
+                </button>
+                {editUserId && (
                   <button
-                    type="submit"
-                    disabled={salvandoUser}
-                    className="flex-1 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-black cursor-pointer disabled:opacity-60"
+                    type="button"
+                    onClick={limparFormUsuario}
+                    className="px-3 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold cursor-pointer"
                   >
-                    {salvandoUser ? 'Salvando...' : editUserId ? 'Salvar Alterações' : 'Cadastrar Usuário'}
+                    Cancelar
                   </button>
-                  {editUserId && (
-                    <button
-                      type="button"
-                      onClick={limparFormUsuario}
-                      className="px-3 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                  )}
-                </div>
-              </form>
-            )}
+                )}
+              </div>
+            </form>
           </div>
 
           {/* Lista de Usuários */}
@@ -441,16 +600,14 @@ export default function AdminPage() {
                           >
                             Editar
                           </button>
-                          {ehGestaoAdmin && (
-                            <button
-                              type="button"
-                              onClick={() => excluirUsuario(u)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 cursor-pointer"
-                              title="Excluir"
-                            >
-                              <i className="fa-solid fa-trash" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => excluirUsuario(u)}
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 cursor-pointer"
+                            title="Excluir"
+                          >
+                            <i className="fa-solid fa-trash" />
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -463,7 +620,7 @@ export default function AdminPage() {
       )}
 
       {/* ABA BACKUP & SAÚDE DO BANCO */}
-      {ehGestaoAdmin && aba === 'backup' && (
+      {ehDiretor && aba === 'backup' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="bg-white p-6 rounded-2xl border border-emerald-200 shadow-xs space-y-4">
             <h3 className="text-sm font-black text-emerald-950 uppercase">Backup Completo do MongoDB Atlas (JSON)</h3>
@@ -511,7 +668,7 @@ export default function AdminPage() {
       )}
 
       {/* ABA VIRADA DE ANO */}
-      {ehGestaoAdmin && aba === 'virada' && (
+      {ehDiretor && aba === 'virada' && (
         <div className="bg-white p-6 rounded-2xl border border-amber-200 shadow-xs space-y-5 max-w-3xl">
           <div>
             <h3 className="text-sm font-black text-slate-900 uppercase">
@@ -588,7 +745,7 @@ export default function AdminPage() {
       )}
 
       {/* ABA IDENTIDADE VISUAL */}
-      {ehGestaoAdmin && aba === 'identidade' && (
+      {ehDiretor && aba === 'identidade' && (
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4 max-w-xl">
           <h3 className="text-sm font-black text-slate-900 uppercase">Logotipo Oficial da Escola</h3>
           <div className="flex items-center gap-4">

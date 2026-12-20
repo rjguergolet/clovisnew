@@ -34,6 +34,7 @@ import AtrasosMassaModal from './AtrasosMassaModal';
 import OcorrenciaColetivaModal from './OcorrenciaColetivaModal';
 import TutoriaColetivaModal from './TutoriaColetivaModal';
 import RelatorioPedagogicoIATab from './alunos/RelatorioPedagogicoIATab';
+import { imprimirDossieCompleto } from './alunos/imprimirDossieCompleto';
 
 interface PlanilhaDraft {
   turma: string;
@@ -172,7 +173,7 @@ export default function AlunosPage() {
 
   // Dossiê Modal
   const [dossieAluno, setDossieAluno] = useState<AlunoDoc | null>(null);
-  const [dossieAba, setDossieAba] = useState<'cadastro' | 'ocorrencias' | 'busca-ativa' | 'boletim' | 'relatorio-ia'>('cadastro');
+  const [dossieAba, setDossieAba] = useState<'cadastro' | 'ocorrencias' | 'tutorias' | 'busca-ativa' | 'boletim' | 'relatorio-ia'>('cadastro');
   const [dossieHistoricoAnos, setDossieHistoricoAnos] = useState(false);
   const [dossieHistOc, setDossieHistOc] = useState<any[]>([]);
   const [dossieHistBa, setDossieHistBa] = useState<any[]>([]);
@@ -191,7 +192,15 @@ export default function AlunosPage() {
   const [ocTipo, setOcTipo] = useState('Ocorrência Disciplinar');
   const [ocDesc, setOcDesc] = useState('');
   const [ocEnc, setOcEnc] = useState('');
+  const [ocNotificarGestao, setOcNotificarGestao] = useState(false);
   const [salvandoOc, setSalvandoOc] = useState(false);
+
+  // Nova tutoria rápida dentro do Dossiê
+  const [tutTema, setTutTema] = useState('');
+  const [tutDesc, setTutDesc] = useState('');
+  const [tutEnc, setTutEnc] = useState('');
+  const [tutNotificarGestao, setTutNotificarGestao] = useState(false);
+  const [salvandoTut, setSalvandoTut] = useState(false);
 
   // Modal Novo Aluno
   const [modalNovoAluno, setModalNovoAluno] = useState(false);
@@ -209,7 +218,8 @@ export default function AlunosPage() {
 
   const roleNorm = normalizarCargo(obterRoleAtual());
   const isReadOnly = roleNorm === 'SUPERVISOR_ENSINO';
-  const podeEditar = !isReadOnly && roleNorm !== 'PROFESSOR' && roleNorm !== 'PROF_RECOMPOSICAO';
+  const podeEditar = !isReadOnly && !['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(roleNorm);
+  const podeSubirFoto = !isReadOnly;
   const usuarioAtivo = useMemo(() => obterUsuarioAtivoCompleto(), []);
 
   const carregarDados = useCallback(async (force = false) => {
@@ -1028,8 +1038,10 @@ export default function AlunosPage() {
     if (!dossieAluno || !ocDesc.trim()) return;
     setSalvandoOc(true);
     try {
+      const agoraIso = new Date().toISOString();
+      const autorNome = usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar';
       // REGRA CRÍTICA: Nunca incluir id ou _id
-      const payload = {
+      const payload: Record<string, any> = {
         ra: dossieAluno.ra,
         alunoNome: dossieAluno.nome,
         nomeAluno: dossieAluno.nome,
@@ -1040,21 +1052,115 @@ export default function AlunosPage() {
         encaminhamento: ocEnc.trim(),
         isAtraso: ocTipo.toLowerCase().includes('atraso'),
         isDispensa: ocTipo.toLowerCase().includes('saída') || ocTipo.toLowerCase().includes('dispensa'),
-        data: new Date().toISOString().slice(0, 10),
+        isTutoria: false,
+        notificarDirecao: ocNotificarGestao,
+        notificarGestao: ocNotificarGestao,
+        ...(ocNotificarGestao
+          ? {
+              notificacaoAtendida: false,
+              destinatariosNotificacao: ['DIRETOR', 'VICE_DIRETOR'],
+              notificacaoSolicitadaPor: autorNome,
+              notificacaoSolicitadaCargo: roleNorm,
+              notificacaoSolicitadaEm: agoraIso
+            }
+          : {}),
+        data: agoraIso.slice(0, 10),
         horario: new Date().toTimeString().slice(0, 5),
-        registradoPor: usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar',
-        criadoEm: new Date().toISOString(),
+        registradoPor: autorNome,
+        autorNome,
+        criadoEm: agoraIso,
         anoLetivoRegistro: anoVigente
       };
       const ref = await addDoc(collection(db, 'ocorrencias'), payload);
       setOcorrencias((prev) => [{ id: ref.id, ...payload }, ...prev]);
       setOcDesc('');
       setOcEnc('');
-      showToast('Ocorrência registrada no dossiê!', 'success');
+      setOcNotificarGestao(false);
+      showToast(
+        ocNotificarGestao
+          ? 'Ocorrência registrada e Gestão (Diretor e Vice-Diretor) notificada!'
+          : 'Ocorrência registrada no dossiê!',
+        'success'
+      );
     } catch (err: any) {
       showToast(err?.message || 'Erro ao registrar ocorrência.', 'error');
     } finally {
       setSalvandoOc(false);
+    }
+  };
+
+  const registrarTutoriaDossie = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dossieAluno || !tutDesc.trim()) return;
+    setSalvandoTut(true);
+    try {
+      const agoraIso = new Date().toISOString();
+      const hoje = agoraIso.slice(0, 10);
+      const autorNome = usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar';
+      const temaLimpo = tutTema.trim() || 'Atendimento de Tutoria Individual';
+      // REGRA CRÍTICA: Nunca incluir id ou _id
+      const payload: Record<string, any> = {
+        ra: dossieAluno.ra,
+        alunoNome: dossieAluno.nome,
+        nomeAluno: dossieAluno.nome,
+        turma: dossieAluno.turma || '',
+        titulo: `Tutoria — ${temaLimpo}`,
+        tipo: 'Tutoria e Acolhimento',
+        categoria: 'Tutoria e Acolhimento',
+        subtipo: 'Tutoria Individual',
+        tema: temaLimpo,
+        tutor: obterTutorAno(dossieAluno, anoVigente) || autorNome,
+        descricao: tutDesc.trim(),
+        encaminhamento: tutEnc.trim(),
+        isTutoria: true,
+        isAtraso: false,
+        isDispensa: false,
+        notificarDirecao: tutNotificarGestao,
+        notificarGestao: tutNotificarGestao,
+        ...(tutNotificarGestao
+          ? {
+              notificacaoAtendida: false,
+              destinatariosNotificacao: ['DIRETOR', 'VICE_DIRETOR'],
+              notificacaoSolicitadaPor: autorNome,
+              notificacaoSolicitadaCargo: roleNorm,
+              notificacaoSolicitadaEm: agoraIso
+            }
+          : {}),
+        data: hoje,
+        horario: new Date().toTimeString().slice(0, 5),
+        registradoPor: autorNome,
+        autorNome,
+        criadoEm: agoraIso,
+        anoLetivoRegistro: anoVigente
+      };
+      const ref = await addDoc(collection(db, 'ocorrencias'), payload);
+      setOcorrencias((prev) => [{ id: ref.id, ...payload }, ...prev]);
+
+      // Atualiza metadado da última tutoria no estudante (permitido também para professores)
+      try {
+        await updateDoc(doc(db, 'alunos', dossieAluno.id || dossieAluno.ra), {
+          ultima_tutoria: hoje,
+          ultimo_tema_tutoria: temaLimpo.toUpperCase(),
+          atualizadoEm: agoraIso
+        });
+      } catch {
+        // Não bloqueia o registro principal caso a atualização auxiliar falhe
+      }
+
+      setTutTema('');
+      setTutDesc('');
+      setTutEnc('');
+      setTutNotificarGestao(false);
+      showToast(
+        tutNotificarGestao
+          ? 'Tutoria registrada e Gestão (Diretor e Vice-Diretor) notificada!'
+          : 'Tutoria registrada no dossiê!',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao registrar tutoria.', 'error');
+    } finally {
+      setSalvandoTut(false);
     }
   };
 
@@ -1165,6 +1271,24 @@ export default function AlunosPage() {
       .sort((a, b) => new Date(b.data || b.criadoEm || 0).getTime() - new Date(a.data || a.criadoEm || 0).getTime());
   }, [dossieAluno, ocorrencias, dossieHistOc, dossieHistoricoAnos, anoVigente]);
 
+  const ehRegistroTutoriaDossie = useCallback((o: any): boolean => {
+    if (!o) return false;
+    if (o.isAtraso === true || o.isDispensa === true) return false;
+    if (o.isTutoria === true || o.isTutoriaColetiva === true) return true;
+    const txt = `${o.tipo || ''} ${o.categoria || ''} ${o.subtipo || ''}`.toLowerCase();
+    return txt.includes('tutoria') || txt.includes('acolhimento');
+  }, []);
+
+  const tutoriasDoAluno = useMemo(
+    () => ocorrenciasDoAluno.filter((o) => ehRegistroTutoriaDossie(o)),
+    [ocorrenciasDoAluno, ehRegistroTutoriaDossie]
+  );
+
+  const ocorrenciasSomenteDoAluno = useMemo(
+    () => ocorrenciasDoAluno.filter((o) => !ehRegistroTutoriaDossie(o)),
+    [ocorrenciasDoAluno, ehRegistroTutoriaDossie]
+  );
+
   const buscaAtivaDoAluno = useMemo(() => {
     if (!dossieAluno) return [];
     const base = dossieHistoricoAnos && dossieHistBa.length > 0 ? dossieHistBa : buscaAtivaDocs;
@@ -1173,6 +1297,49 @@ export default function AlunosPage() {
       .filter((b) => dossieHistoricoAnos || ehRegistroDoAnoVigente(b, anoVigente))
       .sort((a, b) => new Date(b.data || b.criadoEm || 0).getTime() - new Date(a.data || a.criadoEm || 0).getTime());
   }, [dossieAluno, buscaAtivaDocs, dossieHistBa, dossieHistoricoAnos, anoVigente]);
+
+  const [imprimindoDossie, setImprimindoDossie] = useState(false);
+
+  const handleImprimirDossieCompleto = useCallback(async () => {
+    if (!dossieAluno || imprimindoDossie) return;
+    setImprimindoDossie(true);
+    let atas: any[] = [];
+    let aee: { estudo?: any; pei?: any; paee?: any; relatorios?: any[] } | undefined = undefined;
+    try {
+      const resp = await fetch(`/api/alunos/${encodeURIComponent(dossieAluno.ra)}/dossie-impressao`, {
+        headers: getAuthHeaders()
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        atas = Array.isArray(data?.atas) ? data.atas : [];
+        aee = data?.aee || undefined;
+      }
+    } catch {
+      // Continua imprimindo normalmente mesmo se os complementos falharem
+    } finally {
+      const usuarioAtivo = obterUsuarioAtivoCompleto();
+      imprimirDossieCompleto({
+        aluno: dossieAluno,
+        anoVigente,
+        incluirHistoricoAnos: dossieHistoricoAnos,
+        ocorrencias: ocorrenciasSomenteDoAluno,
+        tutorias: tutoriasDoAluno,
+        buscaAtiva: buscaAtivaDoAluno,
+        atas,
+        aee,
+        emitidoPor: usuarioAtivo?.nome || undefined
+      });
+      setImprimindoDossie(false);
+    }
+  }, [
+    dossieAluno,
+    imprimindoDossie,
+    anoVigente,
+    dossieHistoricoAnos,
+    ocorrenciasSomenteDoAluno,
+    tutoriasDoAluno,
+    buscaAtivaDoAluno
+  ]);
 
   const limparTodosFiltros = () => {
     setBusca('');
@@ -2194,7 +2361,7 @@ export default function AlunosPage() {
                   <div className="text-xs text-cyan-300 font-bold mt-0.5">
                     RA: {dossieAluno.ra} · Turma: {dossieAluno.turma || '—'} · {dossieAluno.situacao || dossieAluno.status || 'ATIVO'}
                   </div>
-                  {podeEditar && (
+                  {podeSubirFoto && (
                     <div className="flex items-center gap-2 mt-2">
                       <input
                         ref={fotoInputRef}
@@ -2227,11 +2394,13 @@ export default function AlunosPage() {
               <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold cursor-pointer"
+                  onClick={handleImprimirDossieCompleto}
+                  disabled={imprimindoDossie}
+                  className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white text-xs font-bold cursor-pointer transition"
+                  title="Imprimir Dossiê Completo do Estudante (Foto, Dados PEI, Boletim, Ocorrências, Tutorias, Busca Ativa, Atas e AEE)"
                 >
-                  <i className="fa-solid fa-print mr-1" />
-                  Imprimir
+                  <i className={`fa-solid ${imprimindoDossie ? 'fa-spinner fa-spin' : 'fa-print'} mr-1.5`} />
+                  {imprimindoDossie ? 'Preparando...' : 'Imprimir Dossiê'}
                 </button>
                 <button
                   type="button"
@@ -2247,7 +2416,8 @@ export default function AlunosPage() {
             <div className="px-4 py-2 bg-slate-100 border-b border-slate-200 flex items-center gap-1 overflow-x-auto">
               {[
                 { id: 'cadastro', label: 'Dados & PEI', icon: 'fa-solid fa-id-card' },
-                { id: 'ocorrencias', label: `Ocorrências (${ocorrenciasDoAluno.length})`, icon: 'fa-solid fa-clipboard-list' },
+                { id: 'ocorrencias', label: `Ocorrências (${ocorrenciasSomenteDoAluno.length})`, icon: 'fa-solid fa-clipboard-list' },
+                { id: 'tutorias', label: `Tutorias (${tutoriasDoAluno.length})`, icon: 'fa-solid fa-handshake-angle' },
                 { id: 'busca-ativa', label: `Busca Ativa (${buscaAtivaDoAluno.length})`, icon: 'fa-solid fa-phone-volume' },
                 { id: 'boletim', label: 'Boletim & Frequência', icon: 'fa-solid fa-graduation-cap' },
                 { id: 'relatorio-ia', label: 'Relatório IA', icon: 'fa-solid fa-wand-magic-sparkles' }
@@ -2260,10 +2430,14 @@ export default function AlunosPage() {
                     dossieAba === t.id
                       ? t.id === 'relatorio-ia'
                         ? 'bg-indigo-600 text-white shadow-2xs'
-                        : 'bg-white text-blue-950 shadow-2xs'
+                        : t.id === 'tutorias'
+                          ? 'bg-cyan-700 text-white shadow-2xs'
+                          : 'bg-white text-blue-950 shadow-2xs'
                       : t.id === 'relatorio-ia'
                         ? 'text-indigo-700 hover:bg-indigo-50'
-                        : 'text-slate-600 hover:text-slate-900'
+                        : t.id === 'tutorias'
+                          ? 'text-cyan-800 hover:bg-cyan-50'
+                          : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <i className={t.icon} />
@@ -2463,7 +2637,7 @@ export default function AlunosPage() {
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-black uppercase text-slate-700">
-                      Registros do Estudante ({dossieHistoricoAnos ? 'Histórico Completo' : `Ano Letivo ${anoVigente}`})
+                      Ocorrências do Estudante ({dossieHistoricoAnos ? 'Histórico Completo' : `Ano Letivo ${anoVigente}`})
                     </h4>
                     <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 cursor-pointer">
                       <input
@@ -2515,6 +2689,31 @@ export default function AlunosPage() {
                           {salvandoOc ? 'Salvando...' : 'Registrar'}
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setOcNotificarGestao((prev) => !prev)}
+                        className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          ocNotificarGestao
+                            ? 'bg-rose-50 border-rose-300 text-rose-900'
+                            : 'bg-white hover:bg-amber-50/70 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 text-xs font-bold">
+                          <i className={`fa-solid fa-bell ${ocNotificarGestao ? 'text-rose-600' : 'text-amber-600'}`} />
+                          <span>
+                            {ocNotificarGestao
+                              ? 'Gestão (Diretor e Vice-Diretor) será notificada!'
+                              : 'Notificar Gestão (Diretor e Vice-Diretor) se for algo importante'}
+                          </span>
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                            ocNotificarGestao ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {ocNotificarGestao ? 'Ativado' : 'Ativar'}
+                        </span>
+                      </button>
                     </form>
                   )}
 
@@ -2523,22 +2722,189 @@ export default function AlunosPage() {
                       <i className="fa-solid fa-spinner animate-spin mr-1.5 text-blue-700" />
                       Carregando histórico de anos anteriores...
                     </p>
-                  ) : ocorrenciasDoAluno.length === 0 ? (
-                    <p className="text-xs text-slate-500 text-center py-6">Nenhum registro neste período.</p>
+                  ) : ocorrenciasSomenteDoAluno.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center py-6">Nenhuma ocorrência registrada neste período.</p>
                   ) : (
                     <div className="space-y-2">
-                      {ocorrenciasDoAluno.map((o) => (
-                        <div key={o.id} className="p-3 rounded-xl border border-slate-200 bg-white text-xs space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-black text-slate-900">{o.tipo || o.categoria || 'Registro'}</span>
-                            <span className="text-[11px] font-mono text-slate-500">
-                              {o.data || String(o.criadoEm || '').slice(0, 10)}
-                            </span>
+                      {ocorrenciasSomenteDoAluno.map((o) => {
+                        const foiNotificado = o.notificarDirecao === true || o.notificarGestao === true;
+                        const atendido = o.notificacaoAtendida === true || o.atendida === true || o.resolvida === true;
+                        return (
+                          <div key={o.id} className="p-3 rounded-xl border border-slate-200 bg-white text-xs space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-black text-slate-900">{o.tipo || o.categoria || 'Registro'}</span>
+                                {foiNotificado && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                                      atendido
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : 'bg-rose-50 text-rose-800 border border-rose-200'
+                                    }`}
+                                  >
+                                    <i className="fa-solid fa-bell mr-1" />
+                                    {atendido ? 'Atendido pela Gestão' : 'Notificado à Gestão'}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[11px] font-mono text-slate-500">
+                                {o.data || String(o.criadoEm || '').slice(0, 10)}
+                              </span>
+                            </div>
+                            <p className="text-slate-700 whitespace-pre-line">{o.descricao}</p>
+                            {o.encaminhamento && <p className="text-blue-800 font-semibold">Encaminhamento: {o.encaminhamento}</p>}
+                            {o.registradoPor && (
+                              <p className="text-[10px] text-slate-400">Registrado por: {o.registradoPor}</p>
+                            )}
                           </div>
-                          <p className="text-slate-700">{o.descricao}</p>
-                          {o.encaminhamento && <p className="text-blue-800 font-semibold">Encaminhamento: {o.encaminhamento}</p>}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {dossieAba === 'tutorias' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-black uppercase text-cyan-900">
+                      Acompanhamento de Tutoria ({dossieHistoricoAnos ? 'Histórico Completo' : `Ano Letivo ${anoVigente}`})
+                    </h4>
+                    <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={dossieHistoricoAnos}
+                        onChange={(e) => setDossieHistoricoAnos(e.target.checked)}
+                      />
+                      <span>Ver histórico de anos anteriores</span>
+                    </label>
+                  </div>
+
+                  {!isReadOnly && (
+                    <form onSubmit={registrarTutoriaDossie} className="p-3.5 bg-cyan-50/70 rounded-xl border border-cyan-200 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-extrabold text-cyan-950">
+                          <i className="fa-solid fa-handshake-angle mr-1.5 text-cyan-700" />
+                          Registrar Nova Tutoria / Acolhimento
                         </div>
-                      ))}
+                        {obterTutorAno(dossieAluno, anoVigente) && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white border border-cyan-200 text-cyan-900">
+                            Tutor: {obterTutorAno(dossieAluno, anoVigente)}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={tutTema}
+                        onChange={(e) => setTutTema(e.target.value)}
+                        placeholder="Tema / Pauta da tutoria (ex: Projeto de Vida, Organização de Estudos, Acolhimento)..."
+                        className="w-full px-3 py-2 bg-white border border-cyan-200 rounded-lg text-xs font-semibold"
+                      />
+                      <textarea
+                        rows={2}
+                        value={tutDesc}
+                        onChange={(e) => setTutDesc(e.target.value)}
+                        placeholder="Relato do atendimento de tutoria..."
+                        required
+                        className="w-full px-3 py-2 bg-white border border-cyan-200 rounded-lg text-xs"
+                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={tutEnc}
+                          onChange={(e) => setTutEnc(e.target.value)}
+                          placeholder="Combinados / Encaminhamento (opcional)..."
+                          className="flex-1 px-3 py-2 bg-white border border-cyan-200 rounded-lg text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={salvandoTut}
+                          className="px-4 py-2 rounded-lg bg-cyan-700 hover:bg-cyan-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {salvandoTut ? 'Salvando...' : 'Salvar Tutoria'}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTutNotificarGestao((prev) => !prev)}
+                        className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          tutNotificarGestao
+                            ? 'bg-rose-50 border-rose-300 text-rose-900'
+                            : 'bg-white hover:bg-amber-50/70 border-cyan-200 text-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 text-xs font-bold">
+                          <i className={`fa-solid fa-bell ${tutNotificarGestao ? 'text-rose-600' : 'text-amber-600'}`} />
+                          <span>
+                            {tutNotificarGestao
+                              ? 'Gestão (Diretor e Vice-Diretor) será notificada!'
+                              : 'Notificar Gestão (Diretor e Vice-Diretor) se houver ponto importante'}
+                          </span>
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                            tutNotificarGestao ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {tutNotificarGestao ? 'Ativado' : 'Ativar'}
+                        </span>
+                      </button>
+                    </form>
+                  )}
+
+                  {carregandoHistDossie ? (
+                    <p className="text-xs text-slate-500 text-center py-6">
+                      <i className="fa-solid fa-spinner animate-spin mr-1.5 text-cyan-700" />
+                      Carregando histórico de tutorias...
+                    </p>
+                  ) : tutoriasDoAluno.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center py-6">Nenhuma tutoria registrada neste período.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {tutoriasDoAluno.map((t) => {
+                        const foiNotificado = t.notificarDirecao === true || t.notificarGestao === true;
+                        const atendido = t.notificacaoAtendida === true || t.atendida === true || t.resolvida === true;
+                        return (
+                          <div key={t.id} className="p-3 rounded-xl border border-cyan-200/80 bg-white text-xs space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-black text-cyan-950">
+                                  {t.titulo || t.tema || t.tipo || 'Tutoria e Acolhimento'}
+                                </span>
+                                {t.subtipo && (
+                                  <span className="px-2 py-0.5 rounded-md bg-cyan-50 text-cyan-900 border border-cyan-200 text-[10px] font-bold">
+                                    {t.subtipo}
+                                  </span>
+                                )}
+                                {foiNotificado && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                                      atendido
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : 'bg-rose-50 text-rose-800 border border-rose-200'
+                                    }`}
+                                  >
+                                    <i className="fa-solid fa-bell mr-1" />
+                                    {atendido ? 'Atendido pela Gestão' : 'Notificado à Gestão'}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[11px] font-mono text-slate-500">
+                                {t.data || String(t.criadoEm || '').slice(0, 10)}
+                              </span>
+                            </div>
+                            <p className="text-slate-700 whitespace-pre-line">{t.descricao}</p>
+                            {t.encaminhamento && <p className="text-cyan-900 font-semibold">Combinados: {t.encaminhamento}</p>}
+                            {(t.tutor || t.registradoPor) && (
+                              <p className="text-[10px] text-slate-400">
+                                {t.tutor ? `Tutor: ${t.tutor}` : ''}
+                                {t.tutor && t.registradoPor ? ' · ' : ''}
+                                {t.registradoPor ? `Registrado por: ${t.registradoPor}` : ''}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

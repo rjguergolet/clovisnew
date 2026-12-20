@@ -35,6 +35,7 @@ export default function OcorrenciaColetivaModal({
   const [horaReg, setHoraReg] = useState(() => new Date().toTimeString().slice(0, 5));
   const [descricao, setDescricao] = useState('');
   const [encaminhamento, setEncaminhamento] = useState('');
+  const [notificarGestao, setNotificarGestao] = useState(false);
 
   const [turmaFiltro, setTurmaFiltro] = useState('');
   const [busca, setBusca] = useState('');
@@ -150,6 +151,17 @@ export default function OcorrenciaColetivaModal({
             encaminhamento: encaminhamento.trim(),
             isAtraso: false,
             isDispensa,
+            notificarDirecao: notificarGestao,
+            notificarGestao,
+            ...(notificarGestao
+              ? {
+                  notificacaoAtendida: false,
+                  destinatariosNotificacao: ['DIRETOR', 'VICE_DIRETOR'],
+                  notificacaoSolicitadaPor: autorTexto,
+                  notificacaoSolicitadaCargo: String(usuarioAtivo?.cargo || '').toUpperCase(),
+                  notificacaoSolicitadaEm: agoraIso
+                }
+              : {}),
             cienciaResponsavel: false,
             dataCiencia: '',
             registradoConviva: tipo === 'Conviva SP',
@@ -176,12 +188,15 @@ export default function OcorrenciaColetivaModal({
       if (onRegistrosSalvos) onRegistrosSalvos(novosCriados);
 
       showToast(
-        `Ocorrência coletiva registrada para ${novosCriados.length} estudante(s)!`,
+        notificarGestao
+          ? `Ocorrência coletiva registrada para ${novosCriados.length} estudante(s) e Gestão (Diretor e Vice) notificada!`
+          : `Ocorrência coletiva registrada para ${novosCriados.length} estudante(s)!`,
         'success',
         3000
       );
       setDescricao('');
       setEncaminhamento('');
+      setNotificarGestao(false);
       setSelecionados(new Set());
       setObsIndividuais({});
       setBusca('');
@@ -295,6 +310,32 @@ export default function OcorrenciaColetivaModal({
                 />
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setNotificarGestao((prev) => !prev)}
+              className={`w-full px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                notificarGestao
+                  ? 'bg-rose-50 border-rose-300 text-rose-900'
+                  : 'bg-white hover:bg-amber-50/70 border-slate-200 text-slate-700'
+              }`}
+            >
+              <span className="flex items-center gap-2 text-xs font-bold">
+                <i className={`fa-solid fa-bell ${notificarGestao ? 'text-rose-600' : 'text-amber-600'}`} />
+                <span>
+                  {notificarGestao
+                    ? 'Gestão (Diretor e Vice-Diretor) será notificada sobre esta ocorrência'
+                    : 'Notificar Gestão (Diretor e Vice-Diretor) se for algo importante'}
+                </span>
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                  notificarGestao ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {notificarGestao ? 'Ativado' : 'Ativar'}
+              </span>
+            </button>
 
             {/* Filtros de Seleção de Estudantes */}
             <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center pt-1">
