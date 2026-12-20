@@ -1238,12 +1238,15 @@ export async function setDoc(
 
   if (isMerge) {
     const updateOperation = parseDataForMongo(data);
-    const setOnInsert: Record<string, any> = { 
-      id: cleanId, 
-      criadoEm: data.criadoEm || new Date().toISOString() 
+    const setObj = (updateOperation.$set as Record<string, any>) || {};
+    const setOnInsert: Record<string, any> = {
+      id: cleanId
     };
+    if (!('criadoEm' in setObj)) {
+      setOnInsert.criadoEm = data.criadoEm || new Date().toISOString();
+    }
     // Adiciona RA apenas para alunos e se não foi fornecido no payload de atualização
-    if (realName === 'alunos' && !('ra' in (updateOperation.$set as any || {}))) {
+    if (realName === 'alunos' && !('ra' in setObj)) {
       setOnInsert.ra = cleanId;
     }
     updateOperation.$setOnInsert = setOnInsert;
@@ -1333,11 +1336,14 @@ export async function updateDoc(
   const updateOperation = parseDataForMongo(data);
   const cleanId = String(id).trim();
 
-  const setOnInsert: Record<string, any> = { 
-    id: cleanId, 
-    criadoEm: new Date().toISOString() 
+  const setObj = (updateOperation.$set as Record<string, any>) || {};
+  const setOnInsert: Record<string, any> = {
+    id: cleanId
   };
-  if (realName === 'alunos' && !('ra' in (updateOperation.$set as any || {}))) {
+  if (!('criadoEm' in setObj)) {
+    setOnInsert.criadoEm = data.criadoEm || new Date().toISOString();
+  }
+  if (realName === 'alunos' && !('ra' in setObj)) {
     setOnInsert.ra = cleanId;
   }
   updateOperation.$setOnInsert = setOnInsert;
