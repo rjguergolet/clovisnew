@@ -33,6 +33,7 @@ import { ModalAtribuicaoLote, ModalGestaoRapidaTag, CampoLote } from './alunos/G
 import AtrasosMassaModal from './AtrasosMassaModal';
 import OcorrenciaColetivaModal from './OcorrenciaColetivaModal';
 import TutoriaColetivaModal from './TutoriaColetivaModal';
+import RelatorioPedagogicoIATab from './alunos/RelatorioPedagogicoIATab';
 
 interface PlanilhaDraft {
   turma: string;
@@ -171,7 +172,7 @@ export default function AlunosPage() {
 
   // Dossiê Modal
   const [dossieAluno, setDossieAluno] = useState<AlunoDoc | null>(null);
-  const [dossieAba, setDossieAba] = useState<'cadastro' | 'ocorrencias' | 'busca-ativa' | 'boletim'>('cadastro');
+  const [dossieAba, setDossieAba] = useState<'cadastro' | 'ocorrencias' | 'busca-ativa' | 'boletim' | 'relatorio-ia'>('cadastro');
   const [dossieHistoricoAnos, setDossieHistoricoAnos] = useState(false);
   const [dossieHistOc, setDossieHistOc] = useState<any[]>([]);
   const [dossieHistBa, setDossieHistBa] = useState<any[]>([]);
@@ -1055,6 +1056,33 @@ export default function AlunosPage() {
     } finally {
       setSalvandoOc(false);
     }
+  };
+
+  const salvarRelatorioIaNoDossie = async (relatorioTexto: string, finalidade: string) => {
+    if (!dossieAluno || !relatorioTexto.trim()) return;
+    // REGRA CRÍTICA: Nunca incluir id ou _id no payload enviado ao banco
+    const payload = {
+      ra: dossieAluno.ra,
+      alunoNome: dossieAluno.nome,
+      nomeAluno: dossieAluno.nome,
+      turma: dossieAluno.turma || '',
+      tipo: 'Relatório Pedagógico (IA)',
+      categoria: 'Registro Pedagógico / Rotina',
+      titulo: `${finalidade} - ${dossieAluno.nome}`,
+      descricao: relatorioTexto.trim(),
+      encaminhamento: `Relatório gerado para: ${finalidade}`,
+      isAtraso: false,
+      isDispensa: false,
+      isRelatorioPedagogicoIA: true,
+      data: new Date().toISOString().slice(0, 10),
+      horario: new Date().toTimeString().slice(0, 5),
+      registradoPor: usuarioAtivo?.nome || usuarioAtivo?.email || 'Equipe Escolar',
+      criadoEm: new Date().toISOString(),
+      anoLetivoRegistro: anoVigente
+    };
+    const ref = await addDoc(collection(db, 'ocorrencias'), payload);
+    setOcorrencias((prev) => [{ id: ref.id, ...payload }, ...prev]);
+    showToast('Relatório pedagógico salvo no histórico do dossiê!', 'success');
   };
 
   const criarNovoAluno = async (e: React.FormEvent) => {
@@ -2221,14 +2249,21 @@ export default function AlunosPage() {
                 { id: 'cadastro', label: 'Dados & PEI', icon: 'fa-solid fa-id-card' },
                 { id: 'ocorrencias', label: `Ocorrências (${ocorrenciasDoAluno.length})`, icon: 'fa-solid fa-clipboard-list' },
                 { id: 'busca-ativa', label: `Busca Ativa (${buscaAtivaDoAluno.length})`, icon: 'fa-solid fa-phone-volume' },
-                { id: 'boletim', label: 'Boletim & Frequência', icon: 'fa-solid fa-graduation-cap' }
+                { id: 'boletim', label: 'Boletim & Frequência', icon: 'fa-solid fa-graduation-cap' },
+                { id: 'relatorio-ia', label: 'Relatório IA', icon: 'fa-solid fa-wand-magic-sparkles' }
               ].map((t) => (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setDossieAba(t.id as any)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                    dossieAba === t.id ? 'bg-white text-blue-950 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                    dossieAba === t.id
+                      ? t.id === 'relatorio-ia'
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'bg-white text-blue-950 shadow-2xs'
+                      : t.id === 'relatorio-ia'
+                        ? 'text-indigo-700 hover:bg-indigo-50'
+                        : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <i className={t.icon} />
@@ -2671,6 +2706,17 @@ export default function AlunosPage() {
                     </p>
                   )}
                 </div>
+              )}
+
+              {dossieAba === 'relatorio-ia' && (
+                <RelatorioPedagogicoIATab
+                  aluno={dossieAluno}
+                  anoVigente={anoVigente}
+                  ocorrenciasCount={ocorrenciasDoAluno.length}
+                  buscaAtivaCount={buscaAtivaDoAluno.length}
+                  isReadOnly={isReadOnly}
+                  onSalvarNoHistorico={salvarRelatorioIaNoDossie}
+                />
               )}
             </div>
           </div>

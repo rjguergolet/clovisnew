@@ -29,9 +29,9 @@ export default function AppShell({
   children
 }: AppShellProps) {
   const activeRoute = useMemo(() => getRouteByTab(activeTab), [activeTab]);
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
-    [activeRoute.group]: true
-  }));
+  const [openGroup, setOpenGroup] = useState<string | null>(() =>
+    activeRoute.group !== 'direct' ? activeRoute.group : null
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [customLogo, setCustomLogo] = useState<string>(() => {
     try {
@@ -41,10 +41,12 @@ export default function AppShell({
     }
   });
 
-  // Garante que o grupo da página atual esteja aberto no menu lateral
+  // Garante que apenas o grupo da página atual fique aberto ao mudar de módulo
   useEffect(() => {
     if (activeRoute.group !== 'direct') {
-      setOpenGroups((prev) => (prev[activeRoute.group] ? prev : { ...prev, [activeRoute.group]: true }));
+      setOpenGroup(activeRoute.group);
+    } else {
+      setOpenGroup(null);
     }
   }, [activeRoute.group]);
 
@@ -108,7 +110,7 @@ export default function AppShell({
   };
 
   const toggleGroup = (gid: string) => {
-    setOpenGroups((prev) => ({ ...prev, [gid]: !prev[gid] }));
+    setOpenGroup((prev) => (prev === gid ? null : gid));
   };
 
   return (
@@ -172,7 +174,7 @@ export default function AppShell({
           {/* Grupos Expansíveis */}
           {groupedRoutes.map((group) => {
             const isGroupActive = group.items.some((r) => r.tab === activeRoute.tab);
-            const isOpen = Boolean(openGroups[group.id]);
+            const isOpen = openGroup === group.id;
             return (
               <div key={group.id} className="space-y-1">
                 <button

@@ -3887,42 +3887,50 @@ Rigorosamente retorne APENAS um JSON válido no formato:
   "totalDisciplinas": 10
 }`;
 
-          let aiResponse;
-          if (fileBase64) {
-            const cleanBase64 = String(fileBase64).replace(/^data:application\/pdf;base64,/, '');
-            aiResponse = await ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { inlineData: { mimeType: 'application/pdf', data: cleanBase64 } },
-                    { text: prompt }
-                  ]
-                }
-              ],
-              config: {
-                responseMimeType: 'application/json'
+          let aiResponse: any = null;
+          const boletimModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+          for (const modeloBoletim of boletimModels) {
+            try {
+              if (fileBase64) {
+                const cleanBase64 = String(fileBase64).replace(/^data:application\/pdf;base64,/, '');
+                aiResponse = await ai.models.generateContent({
+                  model: modeloBoletim,
+                  contents: [
+                    {
+                      role: 'user',
+                      parts: [
+                        { inlineData: { mimeType: 'application/pdf', data: cleanBase64 } },
+                        { text: prompt }
+                      ]
+                    }
+                  ],
+                  config: {
+                    responseMimeType: 'application/json'
+                  }
+                });
+              } else {
+                aiResponse = await ai.models.generateContent({
+                  model: modeloBoletim,
+                  contents: [
+                    {
+                      role: 'user',
+                      parts: [
+                        { text: `${prompt}\n\nTexto Extraído do Boletim:\n${extractedText}` }
+                      ]
+                    }
+                  ],
+                  config: {
+                    responseMimeType: 'application/json'
+                  }
+                });
               }
-            });
-          } else {
-            aiResponse = await ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { text: `${prompt}\n\nTexto Extraído do Boletim:\n${extractedText}` }
-                  ]
-                }
-              ],
-              config: {
-                responseMimeType: 'application/json'
-              }
-            });
+              if (aiResponse?.text) break;
+            } catch (boletimModelErr: any) {
+              console.warn(`[API Boletim PDF] Modelo ${modeloBoletim} falhou:`, boletimModelErr?.message);
+            }
           }
 
-          const responseText = aiResponse.text || '';
+          const responseText = aiResponse?.text || '';
           const cleanedJson = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
           const aiParsed = JSON.parse(cleanedJson);
           if (aiParsed && aiParsed.bimestres) {
@@ -5664,7 +5672,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
               );
             };
 
-            // Prioriza gemini-3.5-flash-lite (rápido e maior cota gratuita) com fallback para gemini-4-hydrogen via Interactions API
+            // Prioriza gemini-3.5-flash-lite e gemini-helium (alta disponibilidade e velocidade) via Interactions API
             const candidatos: Array<{
               model: string;
               thinkingLevel: 'minimal' | 'low';
@@ -5676,7 +5684,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
                 timeoutMs: 22000
               },
               {
-                model: 'gemini-4-hydrogen',
+                model: 'gemini-helium',
                 thinkingLevel: 'low',
                 timeoutMs: 25000
               }
@@ -10165,8 +10173,8 @@ ${estagioDesejado && estagioDesejado !== 'auto' ? `O operador solicitou explicit
 `;
 
       const modelosDisponiveis = sortCandidatesByHealth([
-        { model: 'gemini-3.1-flash-lite' },
-        { model: 'gemini-4-hydrogen' }
+        { model: 'gemini-helium' },
+        { model: 'gemini-3.5-flash-lite' }
       ]).map(c => c.model);
       let jsonResult: any;
       let sucesso = false;
@@ -10179,9 +10187,6 @@ ${estagioDesejado && estagioDesejado !== 'auto' ? `O operador solicitou explicit
               systemInstruction,
               responseMimeType: 'application/json'
             };
-            if (modelo !== 'gemini-4-hydrogen') {
-              configPayload.temperature = 0.3;
-            }
             const response = await ai.models.generateContent({
               model: modelo,
               contents: promptUser,
@@ -10588,8 +10593,8 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
 --- FIM DO DOSSIÊ ---`;
 
       const modelosDisponiveis = sortCandidatesByHealth([
-        { model: 'gemini-3.1-flash-lite' },
-        { model: 'gemini-4-hydrogen' }
+        { model: 'gemini-helium' },
+        { model: 'gemini-3.5-flash-lite' }
       ]).map(c => c.model);
       let textoGerado = '';
 
@@ -10597,17 +10602,19 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
         for (const modelo of modelosDisponiveis) {
           if (textoGerado && textoGerado.length > 50) break;
           try {
-            const configPayload: any = { systemInstruction };
-            if (modelo !== 'gemini-4-hydrogen') {
-              configPayload.temperature = 0.5;
-            }
-            const response = await ai.models.generateContent({
-              model: modelo,
-              contents: promptUser,
-              config: configPayload
-            });
+            const interaction = await withGeminiTimeout(
+              ai.interactions.create({
+                model: modelo,
+                system_instruction: systemInstruction,
+                input: promptUser,
+                generation_config: { thinking_level: 'low' },
+                store: false
+              } as any),
+              25000,
+              modelo
+            );
 
-            const txt = response.text ? response.text.trim() : '';
+            const txt = String((interaction as any)?.output_text || '').trim();
             if (txt && txt.length > 50) {
               textoGerado = txt;
               break;
@@ -10658,6 +10665,276 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
           details: err.message
         });
       }
+    }
+  });
+
+  // ==========================================
+  // ROTA DE IA: GERADOR DE RELATÓRIO PEDAGÓGICO COMPLETO DO DOSSIÊ DO ALUNO
+  // Lê todo o dossiê no MongoDB (cadastro, PEI, boletim, ocorrências, busca ativa, atas, AEE)
+  // + integra observações, perfil e diagnóstico informados pela equipe via Interactions API
+  // ==========================================
+  app.post('/api/ai/relatorio-pedagogico-dossie', async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({
+          error: 'Autenticação obrigatória para gerar Relatório Pedagógico com IA.'
+        });
+      }
+
+      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          error: 'Chave da API Gemini não configurada no servidor (GEMINI_API_KEY).'
+        });
+      }
+
+      const {
+        ra = '',
+        alunoCliente = null,
+        observacoesEquipe = '',
+        perfilEstudante = '',
+        diagnosticoInfo = '',
+        finalidade = 'Relatório Pedagógico Completo',
+        incluirHistoricoAnterior = true
+      } = req.body || {};
+
+      const raClean = String(ra || alunoCliente?.ra || '').trim();
+      if (!raClean) {
+        return res.status(400).json({ error: 'RA do estudante é obrigatório.' });
+      }
+
+      const dbInst = await getDatabase();
+      const raDigits = raClean.replace(/\D/g, '');
+      const raFilter = {
+        $or: [
+          { ra: raClean },
+          ...(raDigits ? [{ ra: raDigits }, { ra: Number(raDigits) }] : []),
+          { id: raClean }
+        ]
+      };
+
+      const [alunoDb, ocorrenciasDb, buscaAtivaDb, atasDb, aeeEstudo, aeePei, aeePaee, aeeRel] = await Promise.all([
+        getDocFresh<any>('alunos', raClean).catch(() => null),
+        dbInst.collection('ocorrencias').find(raFilter).sort({ data: -1, criadoEm: -1 }).limit(120).toArray().catch(() => []),
+        dbInst.collection('busca_ativa').find(raFilter).sort({ data: -1, criadoEm: -1 }).limit(60).toArray().catch(() => []),
+        dbInst.collection('atas_inteligentes').find({
+          $or: [
+            { 'estudantes.ra': raClean },
+            { rasEstudantes: raClean }
+          ]
+        }).sort({ criadoEm: -1 }).limit(20).toArray().catch(() => []),
+        dbInst.collection('aee_estudo_caso').findOne(raFilter).catch(() => null),
+        dbInst.collection('aee_pei').findOne(raFilter).catch(() => null),
+        dbInst.collection('aee_paee').findOne(raFilter).catch(() => null),
+        dbInst.collection('aee_relatorio_bimestral').find(raFilter).sort({ atualizadoEm: -1 }).limit(4).toArray().catch(() => [])
+      ]);
+
+      const aluno = { ...(alunoDb || {}), ...(alunoCliente || {}) };
+      const filtrarAno = (docItem: any) => {
+        if (incluirHistoricoAnterior) return true;
+        return docItem?.encerradoNaVirada !== true;
+      };
+
+      const ocorrenciasFiltradas = ocorrenciasDb.filter(filtrarAno);
+      const buscaAtivaFiltrada = buscaAtivaDb.filter(filtrarAno);
+
+      let atrasosCount = 0;
+      let disciplinaresCount = 0;
+      let tutoriasCount = 0;
+      let encaminhamentosCount = 0;
+      let saidasCount = 0;
+
+      const resumoOcorrencias = ocorrenciasFiltradas.slice(0, 45).map((o: any, i: number) => {
+        const tipoStr = String(o.tipo || o.categoria || 'Registro');
+        const low = tipoStr.toLowerCase();
+        if (o.isAtraso || low.includes('atraso')) atrasosCount++;
+        else if (o.isTutoria || low.includes('tutoria')) tutoriasCount++;
+        else if (o.isDispensa || low.includes('saída') || low.includes('dispensa')) saidasCount++;
+        else if (low.includes('encaminh')) encaminhamentosCount++;
+        else disciplinaresCount++;
+
+        const dt = String(o.data || o.criadoEm || '').slice(0, 10);
+        const enc = o.encaminhamento ? ` | Encaminhamento: ${String(o.encaminhamento).slice(0, 180)}` : '';
+        return `${i + 1}. [${dt}] (${tipoStr}) ${String(o.descricao || '').slice(0, 260)}${enc}`;
+      });
+
+      const resumoBuscaAtiva = buscaAtivaFiltrada.slice(0, 25).map((b: any, i: number) => {
+        const dt = String(b.data || b.criadoEm || '').slice(0, 10);
+        return `${i + 1}. [${dt}] ${b.meio || 'Contato'} · Status: ${b.status || 'Registrado'} — ${String(b.resumo || b.observacao || '').slice(0, 240)}`;
+      });
+
+      const resumoAtas = atasDb.slice(0, 10).map((a: any, i: number) => {
+        const dt = String(a.dataReuniao || a.criadoEm || '').slice(0, 10);
+        return `${i + 1}. [${dt}] Ata (${a.tipoAta || 'Atendimento'}): ${String(a.resumoDossie || a.textoFinal || '').slice(0, 260)}`;
+      });
+
+      const resumoBoletim = aluno.boletim && typeof aluno.boletim === 'object'
+        ? Object.entries(aluno.boletim)
+            .map(([disc, vals]: [string, any]) => `${disc}: 1B=${vals?.b1 ?? vals?.['1B'] ?? '—'}, 2B=${vals?.b2 ?? vals?.['2B'] ?? '—'}, 3B=${vals?.b3 ?? vals?.['3B'] ?? '—'}, 4B=${vals?.b4 ?? vals?.['4B'] ?? '—'}`)
+            .join('\n')
+        : 'Nenhuma nota bimestral lançada no boletim até o momento.';
+
+      const resumoAeePartes: string[] = [];
+      if (aeeEstudo) resumoAeePartes.push(`Estudo de Caso AEE: ${JSON.stringify(aeeEstudo).slice(0, 700)}`);
+      if (aeePei) resumoAeePartes.push(`PEI/AEE: ${JSON.stringify(aeePei).slice(0, 700)}`);
+      if (aeePaee) resumoAeePartes.push(`PAEE: ${JSON.stringify(aeePaee).slice(0, 700)}`);
+      if (aeeRel.length > 0) resumoAeePartes.push(`Relatórios Bimestrais AEE (${aeeRel.length}): ${JSON.stringify(aeeRel[0]).slice(0, 500)}`);
+
+      const systemInstruction = `Você é um Especialista em Pedagogia Escolar, Gestão Educacional PEI (Programa Ensino Integral - SEDUC-SP) e Educação Inclusiva da Escola Estadual Professor Clóvis de Lucca.
+Sua missão é redigir um RELATÓRIO PEDAGÓGICO OFICIAL completo, humanizado, técnico, ético e fiel aos fatos com base EXCLUSIVAMENTE:
+1. Em todo o dossiê real do estudante lido do sistema escolar.
+2. Nas observações, perfil e diagnóstico informados diretamente pela equipe escolar na solicitação.
+
+REGRAS OBRIGATÓRIAS:
+- Jamais invente notas, datas, diagnósticos médicos (CID), ocorrências ou contatos que não estejam nos dados fornecidos.
+- Se não houver diagnóstico clínico/laudo informado, deixe claro que trata-se de observação pedagógica escolar (sem patologizar ou diagnosticar clinicamente).
+- Integre de forma natural e respeitosa o que a equipe informou nos campos "Observações da Equipe", "Perfil do Estudante" e "Diagnóstico / Necessidades Específicas" com as evidências reais do dossiê (frequência, boletim, ocorrências, atrasos, tutoria, busca ativa, atas e AEE).
+- Escreva em português formal claro, empático e pronto para documento oficial (sem usar asteriscos Markdown ** ou ### — use títulos em CAIXA ALTA e parágrafos bem organizados).
+- Finalidade solicitada: ${finalidade}.
+
+ESTRUTURA OBRIGATÓRIA DO RELATÓRIO:
+CABEÇALHO: ESCOLA ESTADUAL PROFESSOR CLÓVIS DE LUCCA (PEI - SEDUC/SP) - RELATÓRIO PEDAGÓGICO
+1. IDENTIFICAÇÃO DO ESTUDANTE E CONTEXTO PEI (nome, RA, turma, segmento, situação, tutor, clube, eletiva, projeto de vida, AEE/recomposição)
+2. PERFIL DO ESTUDANTE, OBSERVAÇÕES DA EQUIPE E DIAGNÓSTICO / NECESSIDADES ESPECÍFICAS (incorporando integralmente o que foi informado pela equipe e dados de AEE/dossiê)
+3. TRAJETÓRIA ACADÊMICA, FREQUÊNCIA E PARTICIPAÇÃO (boletim, frequência, atrasos e engajamento)
+4. CONVIVÊNCIA ESCOLAR, TUTORIA, BUSCA ATIVA E ATENDIMENTOS REALIZADOS (síntese cronológica e objetiva de ocorrências, tutorias, contatos com família e atas)
+5. ENCAMINHAMENTOS, ESTRATÉGIAS PEDAGÓGICAS E RECOMENDAÇÕES (ações práticas para sala de aula, tutoria, família e rede de apoio, adequadas à finalidade "${finalidade}")
+FECHAMENTO COM CAMPO DE DATA E ASSINATURA DA EQUIPE ESCOLAR.`;
+
+      const dossieConsolidado = `=== DADOS DO DOSSIÊ DO ESTUDANTE ===
+Nome: ${aluno.nome || 'Não informado'}
+RA: ${raClean}
+Turma: ${aluno.turma || 'Não informada'} | Segmento: ${aluno.segmento || 'Não informado'} | Situação: ${aluno.situacao || aluno.status || 'ATIVO'}
+Data de Nascimento: ${aluno.dataNascimento || 'Não informada'}
+Responsável Legal: ${aluno.responsavel || 'Não informado'} | Telefone: ${aluno.telefone || 'Não informado'}
+Tutor: ${aluno.tutor_2027 || aluno.tutor || aluno.tutor2026 || 'Não atribuído'}
+Clube Juvenil: ${aluno.clubeJuvenil || aluno.clube || 'Não informado'}
+Eletiva: ${aluno.eletiva || aluno.eletivas || 'Não informada'}
+Projeto de Vida: ${aluno.projetoVida || aluno.projeto_vida || aluno.pv || 'Não informado'}
+Protagonismo Juvenil: ${aluno.protagonismo || 'Não informado'}
+Público-Alvo AEE: ${aluno.aee === true || String(aluno.aee).toUpperCase() === 'SIM' ? 'SIM' : 'NÃO'}
+Recomposição da Aprendizagem: ${aluno.recomposicao === true || String(aluno.recomposicao).toUpperCase() === 'SIM' ? 'SIM' : 'NÃO'}
+Frequência Registrada: ${aluno.frequenciaAtual ?? aluno.frequenciaSed ?? aluno.frequencia ?? 'Sem informação no período atual'}
+Observações Pedagógicas Cadastradas no Dossiê: ${aluno.observacoes || 'Nenhuma observação prévia cadastrada.'}
+
+=== INFORMAÇÕES INCLUÍDAS AGORA PELA EQUIPE / PROFESSOR ===
+• Observações sobre o estudante: ${String(observacoesEquipe || '').trim() || 'Não informadas nesta solicitação.'}
+• Perfil do estudante: ${String(perfilEstudante || '').trim() || 'Não informado nesta solicitação.'}
+• Diagnóstico / Laudo / Necessidades específicas: ${String(diagnosticoInfo || '').trim() || 'Não informado nesta solicitação.'}
+
+=== BOLETIM ESCOLAR ===
+${resumoBoletim}
+
+=== RESUMO QUANTITATIVO DO HISTÓRICO (${incluirHistoricoAnterior ? 'Inclui anos anteriores' : 'Ano letivo vigente'}) ===
+Total de registros: ${ocorrenciasFiltradas.length} (Disciplinares/Rotina: ${disciplinaresCount}, Atrasos: ${atrasosCount}, Tutorias: ${tutoriasCount}, Saídas/Dispensas: ${saidasCount}, Encaminhamentos: ${encaminhamentosCount})
+Contatos de Busca Ativa: ${buscaAtivaFiltrada.length} | Atas vinculadas: ${atasDb.length}
+
+=== OCORRÊNCIAS, TUTORIAS E REGISTROS ===
+${resumoOcorrencias.length > 0 ? resumoOcorrencias.join('\n') : 'Nenhum registro de ocorrência ou tutoria encontrado.'}
+
+=== HISTÓRICO DE BUSCA ATIVA ===
+${resumoBuscaAtiva.length > 0 ? resumoBuscaAtiva.join('\n') : 'Nenhum contato de Busca Ativa registrado.'}
+
+=== ATAS E ATENDIMENTOS ===
+${resumoAtas.length > 0 ? resumoAtas.join('\n') : 'Nenhuma ata vinculada.'}
+
+=== REGISTROS DE AEE ===
+${resumoAeePartes.length > 0 ? resumoAeePartes.join('\n') : 'Nenhum documento AEE específico cadastrado.'}
+
+Data de emissão: ${new Date().toLocaleDateString('pt-BR')} | Solicitado por: ${realUser.nome || realUser.email} (${realUser.realRole})`;
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+      });
+
+      const candidatosRel = sortCandidatesByHealth([
+        { model: 'gemini-helium', thinkingLevel: 'low' as const, timeoutMs: 30000 },
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const, timeoutMs: 25000 }
+      ]);
+
+      let relatorioTexto = '';
+      let modeloUsado = '';
+      let ultimoErro: any = null;
+
+      for (const cand of candidatosRel) {
+        try {
+          const interaction = await withGeminiTimeout(
+            ai.interactions.create({
+              model: cand.model,
+              system_instruction: systemInstruction,
+              input: dossieConsolidado,
+              generation_config: { thinking_level: cand.thinkingLevel },
+              store: false
+            } as any),
+            cand.timeoutMs,
+            cand.model
+          );
+
+          const rawOutputText =
+            String((interaction as any)?.output_text || '').trim() ||
+            (Array.isArray((interaction as any)?.outputs)
+              ? (interaction as any).outputs
+                  .filter((o: any) => o?.type === 'text' && o?.text)
+                  .map((o: any) => String(o.text))
+                  .join('\n')
+              : '');
+          const out = limparMarkdownParaPlainText(rawOutputText);
+          if (out && out.length > 80) {
+            relatorioTexto = out;
+            modeloUsado = cand.model;
+            clearGeminiModelHealth(cand.model);
+            break;
+          }
+        } catch (errModel: any) {
+          ultimoErro = errModel;
+          if (isGeminiQuotaError(errModel)) {
+            markGeminiModelQuotaExhausted(cand.model, errModel);
+          } else if (isTransientGeminiError(errModel)) {
+            markGeminiModelCooldown(cand.model, 20000);
+          }
+          console.warn(`[API AI Relatório Dossiê] Falha em ${cand.model}:`, errModel?.message);
+        }
+      }
+
+      if (!relatorioTexto) {
+        const statusErr = isGeminiQuotaError(ultimoErro)
+          ? 429
+          : isTransientGeminiError(ultimoErro)
+            ? 503
+            : 502;
+        const msgErr = isGeminiQuotaError(ultimoErro)
+          ? 'Limite temporário da API de IA atingido. Aguarde alguns instantes e tente novamente.'
+          : isTransientGeminiError(ultimoErro)
+            ? 'Serviço de IA temporariamente instável. Tente novamente em alguns segundos.'
+            : 'Não foi possível gerar o relatório pedagógico com a IA no momento.';
+        return res.status(statusErr).json({
+          error: msgErr,
+          details: String(ultimoErro?.message || '')
+        });
+      }
+
+      res.json({
+        success: true,
+        relatorio: relatorioTexto,
+        modelo: modeloUsado,
+        resumoLeitura: {
+          ocorrenciasLidas: ocorrenciasFiltradas.length,
+          buscaAtivaLida: buscaAtivaFiltrada.length,
+          atasLidas: atasDb.length,
+          possuiBoletim: Boolean(aluno.boletim && Object.keys(aluno.boletim).length > 0),
+          possuiAee: resumoAeePartes.length > 0
+        },
+        geradoEm: new Date().toISOString()
+      });
+    } catch (err: any) {
+      console.error('[API AI Relatório Dossiê] Erro:', err?.message);
+      const statusErr = isGeminiQuotaError(err) ? 429 : isTransientGeminiError(err) ? 503 : 500;
+      res.status(statusErr).json({
+        error: 'Erro ao gerar relatório pedagógico com IA.',
+        details: err?.message
+      });
     }
   });
 
@@ -10768,20 +11045,33 @@ Processe o áudio em anexo, diferencie todas as vozes e retorne o JSON estrutura
         }
       };
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [
-          {
-            role: 'user',
-            parts: [audioPart, { text: promptSystem + '\n\n' + promptUser }]
-          }
-        ],
-        config: {
-          responseMimeType: 'application/json'
+      let responseText = '';
+      let lastAudioErr: any = null;
+      for (const modeloAudio of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modeloAudio,
+            contents: [
+              {
+                role: 'user',
+                parts: [audioPart, { text: promptSystem + '\n\n' + promptUser }]
+              }
+            ],
+            config: {
+              responseMimeType: 'application/json'
+            }
+          });
+          responseText = response.text || '';
+          if (responseText.trim()) break;
+        } catch (mErr: any) {
+          lastAudioErr = mErr;
+          console.warn(`[API AI Gravar Ata] Modelo ${modeloAudio} falhou:`, mErr?.message);
         }
-      });
+      }
+      if (!responseText.trim()) {
+        throw lastAudioErr || new Error('Não foi possível processar o áudio com a IA.');
+      }
 
-      const responseText = response.text || '{}';
       const cleanJsonStr = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
       let parsed = JSON.parse(cleanJsonStr);
 
@@ -10990,10 +11280,10 @@ ${String(notasBrutas).trim()}`;
         return { textoAtaLimpo, resumoLimpo };
       };
 
-      // Prioriza gemini-3.1-flash-lite (alta vazão e menor consumo de cota diária gratuita), com fallback para gemini-4-hydrogen
+      // Prioriza gemini-3.5-flash-lite e gemini-helium (alta vazão, estabilidade e velocidade)
       const ataCandidatesBase: Array<{ model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = [
-        { model: 'gemini-3.1-flash-lite', timeoutMs: 16000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22000 }
+        { model: 'gemini-helium', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
+        { model: 'gemini-3.5-flash-lite', timeoutMs: 18000 }
       ];
       const ataCandidates = sortCandidatesByHealth(ataCandidatesBase);
 
@@ -11345,8 +11635,8 @@ ${String(notasBrutas).trim()}`;
         const aiResumo = getSharedGeminiClient();
         if (aiResumo) {
           const resumoModels = sortCandidatesByHealth<Array<{ model: string; thinkingLevel?: ThinkingLevel }>[number]>([
-            { model: 'gemini-3.1-flash-lite' },
-            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW }
+            { model: 'gemini-3.5-flash-lite' },
+            { model: 'gemini-helium', thinkingLevel: ThinkingLevel.LOW }
           ]);
           for (const rc of resumoModels) {
             try {
@@ -11977,8 +12267,8 @@ Você deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
 `;
 
       const modelosDisponiveis = sortCandidatesByHealth([
-        { model: 'gemini-3.1-flash-lite' },
-        { model: 'gemini-4-hydrogen' }
+        { model: 'gemini-3.5-flash-lite' },
+        { model: 'gemini-helium' }
       ]).map(c => c.model);
       let jsonResult: any;
       let sucesso = false;
@@ -11991,9 +12281,6 @@ Você deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
               systemInstruction,
               responseMimeType: 'application/json'
             };
-            if (modelo !== 'gemini-4-hydrogen') {
-              configPayload.temperature = 0.2;
-            }
             const generatePromise = ai.models.generateContent({
               model: modelo,
               contents: promptUser,
@@ -12297,18 +12584,25 @@ ${JSON.stringify(amostraEstudantes, null, 2)}
 
 Analise os padrões comportamentais, destaque a 3ª métrica de faltas efetivas e projete os planos de ação preventiva para ${anoLetivoAlvo}.`;
 
-          const response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: promptUser,
-            config: {
-              systemInstruction: promptSistema,
-              responseMimeType: 'application/json'
-            }
-          });
+          for (const modeloAnalise of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+            try {
+              const response = await ai.models.generateContent({
+                model: modeloAnalise,
+                contents: promptUser,
+                config: {
+                  systemInstruction: promptSistema,
+                  responseMimeType: 'application/json'
+                }
+              });
 
-          const rawText = response.text ? response.text.trim() : '';
-          const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
-          jsonResult = JSON.parse(cleanJson);
+              const rawText = response.text ? response.text.trim() : '';
+              const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
+              jsonResult = JSON.parse(cleanJson);
+              if (jsonResult && jsonResult.diagnosticoGeral) break;
+            } catch (mErr: any) {
+              console.warn(`[API AI Analise 2027] Modelo ${modeloAnalise} falhou:`, mErr?.message);
+            }
+          }
         } catch (geminiErr: any) {
           console.warn('[API AI Analise 2027] Falha no Gemini, alternando para contingência determinística:', geminiErr.message);
         }
@@ -12468,12 +12762,16 @@ Analise os padrões comportamentais, destaque a 3ª métrica de faltas efetivas 
         ensinoMedio
       };
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Analise os dados reais de frequência/presença, faltas consecutivas, maiores atrasos registrados, últimos contatos com responsáveis e encaminhamentos (Conselho Tutelar, Ministério Público, SED) da E.E. Professor Clóvis de Lucca (PEI - São Paulo), separando rigorosamente Ensino Fundamental e Ensino Médio para orientar a Busca Ativa diária.\n\nDADOS CONSOLIDADOS:\n${JSON.stringify(dadosCompactos)}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction: `Você é especialista em Gestão Escolar e Busca Ativa (SEDUC-SP / PEI).
+      let rawText = '';
+      let lastSegErr: any = null;
+      for (const modeloSeg of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modeloSeg,
+            contents: `Analise os dados reais de frequência/presença, faltas consecutivas, maiores atrasos registrados, últimos contatos com responsáveis e encaminhamentos (Conselho Tutelar, Ministério Público, SED) da E.E. Professor Clóvis de Lucca (PEI - São Paulo), separando rigorosamente Ensino Fundamental e Ensino Médio para orientar a Busca Ativa diária.\n\nDADOS CONSOLIDADOS:\n${JSON.stringify(dadosCompactos)}`,
+            config: {
+              ...(modeloSeg === 'gemini-helium' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+              systemInstruction: `Você é especialista em Gestão Escolar e Busca Ativa (SEDUC-SP / PEI).
 Regras obrigatórias:
 - Baseie-se estritamente nos números, turmas, estudantes, RAs, últimos contatos e encaminhamentos fornecidos no JSON de entrada. Jamais invente nomes, RAs, datas ou contatos.
 - Ajude operacionalmente a equipe a executar a Busca Ativa nas TRÊS frentes: (1) Faltas consecutivas e baixa presença, (2) Maiores atrasos registrados, e (3) Follow-up de contatos com responsáveis e encaminhamentos formais.
@@ -12485,28 +12783,35 @@ Regras obrigatórias:
 - Separe com clareza Ensino Fundamental (6º ao 9º ano) e Ensino Médio (1ª à 3ª série).
 - Se não houver casos críticos em uma lista (ex: atrasos ou faltas em um segmento), retorne a lista vazia [] e explique brevemente no panorama.
 - Seja objetivo, claro e pronto para ação imediata.`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              resumoExecutivo: {
-                type: Type.STRING,
-                description: 'Visão executiva geral da escola (presença, faltas consecutivas, atrasos e situação dos contatos/encaminhamentos) em 2 a 3 frases objetivas.'
-              },
-              comparativoEntreSegmentos: {
-                type: Type.STRING,
-                description: 'Comparação direta destacando onde priorizar busca ativa de faltas, de atrasos e de cobrança de retornos entre Ensino Fundamental e Ensino Médio.'
-              },
-              ensinoFundamental: segmentSchema,
-              ensinoMedio: segmentSchema
-            },
-            required: ['resumoExecutivo', 'comparativoEntreSegmentos', 'ensinoFundamental', 'ensinoMedio']
-          }
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  resumoExecutivo: {
+                    type: Type.STRING,
+                    description: 'Visão executiva geral da escola (presença, faltas consecutivas, atrasos e situação dos contatos/encaminhamentos) em 2 a 3 frases objetivas.'
+                  },
+                  comparativoEntreSegmentos: {
+                    type: Type.STRING,
+                    description: 'Comparação direta destacando onde priorizar busca ativa de faltas, de atrasos e de cobrança de retornos entre Ensino Fundamental e Ensino Médio.'
+                  },
+                  ensinoFundamental: segmentSchema,
+                  ensinoMedio: segmentSchema
+                },
+                required: ['resumoExecutivo', 'comparativoEntreSegmentos', 'ensinoFundamental', 'ensinoMedio']
+              }
+            }
+          });
+          rawText = (response.text || '').trim();
+          if (rawText) break;
+        } catch (segErr: any) {
+          lastSegErr = segErr;
+          console.warn(`[API AI Busca Ativa Segmentos] Modelo ${modeloSeg} falhou:`, segErr?.message);
         }
-      });
+      }
 
-      const rawText = (response.text || '').trim();
       if (!rawText) {
+        if (lastSegErr) throw lastSegErr;
         return res.status(502).json({
           error: 'A API Gemini retornou uma resposta vazia.',
           details: 'Tente novamente em alguns instantes.'
@@ -12605,18 +12910,25 @@ REGRAS ESTRITAS (INVIOLÁVEIS):
 - Alertas de Reincidência / Faltas Consecutivas (mencionar orientação geral sem expor nome individual com estigma): ${JSON.stringify(faltasConsecutivasAlerta)}
 - Alertas de Reincidência / Atrasos em Dias Seguidos (mencionar acolhimento perguntando às famílias se houve algum imprevisto, sem expor nome com estigma): ${JSON.stringify(atrasosConsecutivosAlerta)}`;
 
-          const response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: promptUser,
-            config: {
-              systemInstruction: promptSistema
-            }
-          });
+          for (const modeloMsg of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+            try {
+              const response = await ai.models.generateContent({
+                model: modeloMsg,
+                contents: promptUser,
+                config: {
+                  systemInstruction: promptSistema
+                }
+              });
 
-          const textOut = response.text ? response.text.trim() : '';
-          if (textOut && textOut.length > 40) {
-            mensagemGerada = textOut;
-            origem = 'gemini';
+              const textOut = response.text ? response.text.trim() : '';
+              if (textOut && textOut.length > 40) {
+                mensagemGerada = textOut;
+                origem = 'gemini';
+                break;
+              }
+            } catch (mErr: any) {
+              console.warn(`[API AI Mensagem Faltosos] Modelo ${modeloMsg} falhou:`, mErr?.message);
+            }
           }
         } catch (geminiErr: any) {
           console.warn('[API AI Mensagem Faltosos] Falha no Gemini, usando modelo determinístico:', geminiErr.message);
@@ -12790,8 +13102,8 @@ REGRAS PARA O RESUMINHO ("resumo"):
       };
 
       const apoioCandidatesBase: Array<{ model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = [
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32000 }
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22000 },
+        { model: 'gemini-helium', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32000 }
       ];
 
       const apoioResponseSchema = {
