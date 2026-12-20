@@ -5,6 +5,9 @@ import { normalizarCargo, obterUsuarioAtivoCompleto } from '../modules/authHelpe
 import { obterAnoLetivoVigente, ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
 import { showToast, obterRoleAtual, navigateToRoute } from '../modules/modernRuntimeBridge';
 import { podeExcluir } from '../utils';
+import AtrasosMassaModal from './AtrasosMassaModal';
+import OcorrenciaColetivaModal from './OcorrenciaColetivaModal';
+import TutoriaColetivaModal from './TutoriaColetivaModal';
 
 interface OcorrenciaDoc {
   id: string;
@@ -35,6 +38,7 @@ const TIPOS_OCORRENCIA = [
   { value: 'Saída Antecipada / Dispensa', label: 'Saída Antecipada / Dispensa', cat: 'saidas-dispensas' },
   { value: 'Encaminhamento', label: 'Encaminhamento (Gestão / Família / Rede)', cat: 'encaminhamentos' },
   { value: 'Conviva SP', label: 'Registro Conviva SP', cat: 'disciplina' },
+  { value: 'Tutoria e Acolhimento', label: 'Tutoria e Acolhimento', cat: 'tutoria' },
   { value: 'Registro Pedagógico / Rotina', label: 'Registro Pedagógico / Rotina', cat: 'rotina' }
 ];
 
@@ -44,6 +48,7 @@ function classificarRegistro(oc: Partial<OcorrenciaDoc>): string {
     return 'saidas-dispensas';
   }
   if (oc.isAtraso || txt.includes('atraso')) return 'atraso';
+  if ((oc as any).isTutoria || txt.includes('tutoria')) return 'tutoria';
   if (txt.includes('encaminh')) return 'encaminhamentos';
   if (txt.includes('rotina') || txt.includes('pedagóg') || txt.includes('pedagog') || txt.includes('elogio')) return 'rotina';
   return 'disciplina';
@@ -53,6 +58,8 @@ function badgeTipoClass(cat: string): string {
   switch (cat) {
     case 'atraso':
       return 'bg-amber-100 text-amber-900 border-amber-200';
+    case 'tutoria':
+      return 'bg-cyan-100 text-cyan-900 border-cyan-200';
     case 'saidas-dispensas':
       return 'bg-sky-100 text-sky-900 border-sky-200';
     case 'encaminhamentos':
@@ -79,7 +86,7 @@ export default function RegistrosPage() {
   const [loading, setLoading] = useState<boolean>(() => ocorrencias.length === 0);
   const [syncing, setSyncing] = useState(false);
 
-  const [abaCat, setAbaCat] = useState<'todos' | 'disciplina' | 'atraso' | 'saidas-dispensas' | 'encaminhamentos' | 'rotina'>('todos');
+  const [abaCat, setAbaCat] = useState<'todos' | 'disciplina' | 'atraso' | 'tutoria' | 'saidas-dispensas' | 'encaminhamentos' | 'rotina'>('todos');
   const [busca, setBusca] = useState('');
   const [turmaFiltro, setTurmaFiltro] = useState('');
   const [mostrarHistorico, setMostrarHistorico] = useState(false);
@@ -101,8 +108,11 @@ export default function RegistrosPage() {
   const [encaminhamento, setEncaminhamento] = useState('');
   const [salvando, setSalvando] = useState(false);
 
-  // Modal Detalhe
+  // Modal Detalhe & Modais em Massa
   const [detalhe, setDetalhe] = useState<OcorrenciaDoc | null>(null);
+  const [modalAtrasosMassa, setModalAtrasosMassa] = useState(false);
+  const [modalOcorrenciaColetiva, setModalOcorrenciaColetiva] = useState(false);
+  const [modalTutoriaColetiva, setModalTutoriaColetiva] = useState(false);
 
   const roleNorm = normalizarCargo(obterRoleAtual());
   const isReadOnly = roleNorm === 'SUPERVISOR_ENSINO';
@@ -191,7 +201,7 @@ export default function RegistrosPage() {
   }, [baseAno]);
 
   const contadores = useMemo(() => {
-    const c = { todos: baseAno.length, disciplina: 0, atraso: 0, 'saidas-dispensas': 0, encaminhamentos: 0, rotina: 0 };
+    const c = { todos: baseAno.length, disciplina: 0, atraso: 0, tutoria: 0, 'saidas-dispensas': 0, encaminhamentos: 0, rotina: 0 };
     for (const o of baseAno) {
       const cat = classificarRegistro(o) as keyof typeof c;
       if (cat in c) c[cat]++;
@@ -359,16 +369,34 @@ export default function RegistrosPage() {
             <>
               <button
                 type="button"
-                onClick={() => abrirModalNovo('Atraso')}
-                className="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                onClick={() => setModalAtrasosMassa(true)}
+                className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center gap-1.5 shadow-2xs cursor-pointer"
               >
-                <i className="fa-solid fa-clock" />
-                <span>Registrar Atraso</span>
+                <i className="fa-solid fa-clock-rotate-left" />
+                <span>Atrasos em Massa</span>
               </button>
               <button
                 type="button"
+                onClick={() => setModalOcorrenciaColetiva(true)}
+                className="px-3 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-black flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <i className="fa-solid fa-users-rectangle" />
+                <span>Ocorrência em Massa</span>
+              </button>
+              {roleNorm !== 'SECRETARIA' && (
+                <button
+                  type="button"
+                  onClick={() => setModalTutoriaColetiva(true)}
+                  className="px-3 py-2 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white text-xs font-black flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <i className="fa-solid fa-people-group" />
+                  <span>Tutoria em Massa</span>
+                </button>
+              )}
+              <button
+                type="button"
                 onClick={() => abrirModalNovo('Ocorrência Disciplinar')}
-                className="px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-black flex items-center gap-1.5 shadow-xs cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-black flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <i className="fa-solid fa-plus" />
                 <span>Novo Registro</span>
@@ -385,6 +413,7 @@ export default function RegistrosPage() {
             { id: 'todos', label: 'Todos', count: contadores.todos },
             { id: 'disciplina', label: 'Disciplinares', count: contadores.disciplina },
             { id: 'atraso', label: 'Atrasos', count: contadores.atraso },
+            { id: 'tutoria', label: 'Tutoria', count: contadores.tutoria },
             { id: 'saidas-dispensas', label: 'Saídas & Dispensas', count: contadores['saidas-dispensas'] },
             { id: 'encaminhamentos', label: 'Encaminhamentos', count: contadores.encaminhamentos },
             { id: 'rotina', label: 'Pedagógico / Rotina', count: contadores.rotina }
@@ -858,6 +887,35 @@ export default function RegistrosPage() {
           </div>
         </div>
       )}
+      <AtrasosMassaModal
+        aberto={modalAtrasosMassa}
+        onFechar={() => setModalAtrasosMassa(false)}
+        alunos={alunos}
+        onAtrasosSalvos={(novos) => {
+          setOcorrencias((prev) => [...novos, ...prev]);
+          setHistoricoOcorrencias((prev) => (prev ? [...novos, ...prev] : null));
+        }}
+      />
+
+      <OcorrenciaColetivaModal
+        aberto={modalOcorrenciaColetiva}
+        onFechar={() => setModalOcorrenciaColetiva(false)}
+        alunos={alunos}
+        onRegistrosSalvos={(novos) => {
+          setOcorrencias((prev) => [...novos, ...prev]);
+          setHistoricoOcorrencias((prev) => (prev ? [...novos, ...prev] : null));
+        }}
+      />
+
+      <TutoriaColetivaModal
+        aberto={modalTutoriaColetiva}
+        onFechar={() => setModalTutoriaColetiva(false)}
+        alunos={alunos}
+        onTutoriaSalva={(novos) => {
+          setOcorrencias((prev) => [...novos, ...prev]);
+          setHistoricoOcorrencias((prev) => (prev ? [...novos, ...prev] : null));
+        }}
+      />
     </div>
   );
 }
