@@ -257,6 +257,10 @@ export function ensureRealtimeSyncConnected() {
               }
             }
           }
+          if (payload.serverless) {
+            es.close();
+            if (realtimeEventSource === es) realtimeEventSource = null;
+          }
         } catch {}
       });
 

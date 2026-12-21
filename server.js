@@ -1,11 +1,11 @@
 // server.ts
 import "dotenv/config";
 import express from "express";
-import path from "path";
-import fs from "fs";
-import crypto from "crypto";
+import path2 from "path";
+import fs2 from "fs";
+import crypto2 from "crypto";
+import zlib from "zlib";
 import compression from "compression";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { ObjectId as ObjectId2 } from "mongodb";
 import * as pdfParseModule from "pdf-parse";
@@ -60,12 +60,62 @@ async function ensurePerformanceIndexes(db) {
   indexesEnsured = true;
   try {
     const oc = db.collection("ocorrencias");
+    const alunosCol = db.collection("alunos");
+    const baCol = db.collection("busca_ativa");
+    const profAnotCol = db.collection("professores_anotacoes");
+    const notifCol = db.collection("notificacoes_tutor");
+    const freqCol = db.collection("frequencia_diaria");
+    const atasCol = db.collection("atas_escolares");
+    const muralCol = db.collection("mural_recados_memoria");
+    const eventosCol = db.collection("agenda_eventos");
+    const tarefasCol = db.collection("tarefas_equipe");
+    const conselhosCol = db.collection("conselhos_bimestre");
+    const guiasCol = db.collection("guias_aprendizagem");
     await Promise.allSettled([
+      oc.createIndex({ encerradoNaVirada: 1, criadoEm: -1 }, { background: true }),
+      oc.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      oc.createIndex({ ra: 1 }, { background: true }),
       oc.createIndex({ criadoEm: -1 }, { background: true }),
       oc.createIndex({ data: -1 }, { background: true }),
       oc.createIndex({ notificarDirecao: 1, notificacaoAtendida: 1 }, { background: true }),
       oc.createIndex({ notificarGestao: 1, notificacaoAtendida: 1 }, { background: true }),
-      oc.createIndex({ notificar_direcao: 1, notificacaoAtendida: 1 }, { background: true })
+      oc.createIndex({ notificar_direcao: 1, notificacaoAtendida: 1 }, { background: true }),
+      alunosCol.createIndex({ ra: 1 }, { background: true }),
+      alunosCol.createIndex({ id: 1 }, { background: true }),
+      alunosCol.createIndex({ turma: 1 }, { background: true }),
+      baCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      baCol.createIndex({ ra: 1 }, { background: true }),
+      profAnotCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      profAnotCol.createIndex({ criadoEm: -1 }, { background: true }),
+      notifCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      notifCol.createIndex({ ra: 1 }, { background: true }),
+      freqCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      atasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      muralCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      eventosCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      tarefasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      conselhosCol.createIndex({ anoLetivo: 1 }, { background: true }),
+      conselhosCol.createIndex({ "metadata.anoLetivo": 1, "metadata.bimestreKey": 1 }, { background: true }),
+      conselhosCol.createIndex({ "metadata.bimestreKey": 1 }, { background: true }),
+      conselhosCol.createIndex({ chaveTurmaBimestre: 1 }, { background: true }),
+      conselhosCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      guiasCol.createIndex({ encerradoNaVirada: 1 }, { background: true }),
+      guiasCol.createIndex({ anoLetivo: 1 }, { background: true }),
+      db.collection("config_escola").createIndex({ id: 1 }, { background: true }),
+      db.collection("config_escola").createIndex({ docId: 1 }, { background: true }),
+      db.collection("configuracoes").createIndex({ id: 1 }, { background: true }),
+      db.collection("clovis_cadastro_professores").createIndex({ id: 1 }, { background: true }),
+      db.collection("clovis_horarios_cache").createIndex({ id: 1 }, { background: true }),
+      db.collection("clovis_horarios_cache").createIndex({ turma: 1 }, { background: true }),
+      db.collection("clovis_horarios_cache").createIndex({ professor: 1 }, { background: true }),
+      db.collection("equipamentos").createIndex({ categoria: 1, statusEquipamento: 1 }, { background: true }),
+      db.collection("equipamentos").createIndex({ numeroSerie: 1 }, { background: true }),
+      db.collection("equipamentos").createIndex({ usoPermanente: 1 }, { background: true }),
+      db.collection("equipamentos_kits").createIndex({ status: 1, nome: 1 }, { background: true }),
+      db.collection("equipamentos_emprestimos").createIndex({ status: 1, dataRetirada: 1, dataDevolucao: 1 }, { background: true }),
+      db.collection("equipamentos_emprestimos").createIndex({ equipamentoId: 1, status: 1 }, { background: true }),
+      db.collection("equipamentos_emprestimos").createIndex({ recorrenciaId: 1 }, { background: true }),
+      db.collection("equipamentos_emprestimos").createIndex({ dataDevolucaoReal: -1 }, { background: true })
     ]);
   } catch (_) {
   }
@@ -194,16 +244,85 @@ function parseDataForMongo(data) {
   }
   return updateObj;
 }
+var DISABLED_AUDIT_COLLECTIONS = /* @__PURE__ */ new Set(["audit_logs", "logs_auditoria"]);
+var ALUNOS_NOTAS_CACHE_KEY = "alunos__notas";
+var OPERATIONAL_VIRADA_COLLECTIONS = /* @__PURE__ */ new Set([
+  "ocorrencias",
+  "busca_ativa",
+  "professores_anotacoes",
+  "frequencia_diaria",
+  "notificacoes_tutor",
+  "auditoria_frequencia",
+  "substituicoes_diarias",
+  "substituicoes_pei",
+  "atas_escolares",
+  "historico_atrasos",
+  "fechamento_notas",
+  "mural_recados_memoria",
+  "agenda_eventos",
+  "tarefas_equipe",
+  "guias_aprendizagem"
+]);
+var ACTIVE_VIRADA_FILTER = {
+  encerradoNaVirada: { $ne: true },
+  arquivadoVirada: { $ne: true }
+};
+var ALUNOS_LITE_PROJECTION = {
+  ocorrencias: 0,
+  fechamento_notas: 0,
+  fechamentos: 0,
+  notas: 0,
+  boletim: 0,
+  foto: 0,
+  historico_ocorrencias: 0,
+  registros: 0,
+  acoes: 0,
+  conselhos_finais_historico: 0,
+  historico_frequencia_diaria: 0,
+  historico_frequencia_anos: 0
+};
+var ALUNOS_NOTAS_PROJECTION = {
+  ocorrencias: 0,
+  foto: 0,
+  historico_ocorrencias: 0,
+  registros: 0,
+  acoes: 0,
+  historico_frequencia_diaria: 0,
+  historico_frequencia_anos: 0
+};
+var ALUNOS_LITE_OMIT_KEYS = new Set(Object.keys(ALUNOS_LITE_PROJECTION));
+var ALUNOS_NOTAS_OMIT_KEYS = new Set(Object.keys(ALUNOS_NOTAS_PROJECTION));
 var collectionCache = /* @__PURE__ */ new Map();
 var pendingFetches = /* @__PURE__ */ new Map();
-var CACHE_TTL_MS = 15 * 60 * 1e3;
-async function fetchLargeCollectionChunked(realName, chunkSize, maxConcurrency = 6) {
+var singleAlunoFullCache = /* @__PURE__ */ new Map();
+var singleConfigDocCache = /* @__PURE__ */ new Map();
+var CACHE_TTL_MS = 30 * 60 * 1e3;
+var SINGLE_ALUNO_TTL_MS = 5 * 60 * 1e3;
+var SINGLE_CONFIG_TTL_MS = 30 * 60 * 1e3;
+function stripDataForProjectedCache(data, omitKeys) {
+  const filtered = {};
+  for (const [k, v] of Object.entries(data || {})) {
+    const rootKey = k.includes(".") ? k.split(".")[0] : k;
+    if (omitKeys.has(rootKey)) continue;
+    filtered[k] = v;
+  }
+  return filtered;
+}
+async function fetchLargeCollectionChunked(realName, chunkSize, maxConcurrency = 6, projection, markLite = false, baseFilter = {}) {
   const db = await getDatabase();
-  const idDocs = await db.collection(realName).find({}, { projection: { _id: 1 }, batchSize: 5e3 }).toArray();
+  const idDocs = await db.collection(realName).find(baseFilter, { projection: { _id: 1 }, batchSize: 5e3 }).toArray();
   if (!idDocs || idDocs.length === 0) return [];
+  const findOpts = { batchSize: chunkSize };
+  if (projection) findOpts.projection = projection;
+  const formatItem = (doc) => {
+    const formatted = formatMongoDoc(doc);
+    if (!formatted) return null;
+    if (markLite) formatted._isLite = true;
+    return formatted;
+  };
   if (idDocs.length <= chunkSize) {
-    const rawDocs = await db.collection(realName).find({}, { batchSize: 5e3 }).toArray();
-    return rawDocs.map((doc) => formatMongoDoc(doc)).filter(Boolean);
+    const rawDocs = await db.collection(realName).find(baseFilter, findOpts).toArray();
+    return rawDocs.map(formatItem).filter(Boolean);
   }
   const chunks = [];
   for (let i = 0; i < idDocs.length; i += chunkSize) {
@@ -215,27 +334,62 @@ async function fetchLargeCollectionChunked(realName, chunkSize, maxConcurrency =
     while (cursor < chunks.length) {
       const idx = cursor++;
       const cIds = chunks[idx];
-      results[idx] = await db.collection(realName).find({ _id: { $in: cIds } }, { batchSize: chunkSize }).toArray();
+      results[idx] = await db.collection(realName).find({ _id: { $in: cIds } }, findOpts).toArray();
     }
   });
   await Promise.all(workers);
-  return results.flat().map((doc) => formatMongoDoc(doc)).filter(Boolean);
+  return results.flat().map(formatItem).filter(Boolean);
 }
 function isCollectionCached(collectionName) {
-  const realName = resolveCollectionName(collectionName);
+  const realName = collectionName === ALUNOS_NOTAS_CACHE_KEY ? ALUNOS_NOTAS_CACHE_KEY : resolveCollectionName(collectionName);
   const entry = collectionCache.get(realName);
-  return Boolean(entry && Array.isArray(entry.docs) && entry.docs.length > 0);
+  return Boolean(entry && Array.isArray(entry.docs) && entry.timestamp > 0);
 }
-async function fetchCollectionFromDb(realName) {
-  if (realName === "alunos") {
-    return fetchLargeCollectionChunked("alunos", 150, 5);
+async function fetchCollectionFromDb(cacheKey) {
+  if (DISABLED_AUDIT_COLLECTIONS.has(cacheKey)) {
+    return [];
   }
-  if (realName === "ocorrencias") {
-    return fetchLargeCollectionChunked("ocorrencias", 500, 6);
+  if (cacheKey === "alunos") {
+    return fetchLargeCollectionChunked("alunos", 120, 7, ALUNOS_LITE_PROJECTION, true);
+  }
+  if (cacheKey === ALUNOS_NOTAS_CACHE_KEY) {
+    return fetchLargeCollectionChunked("alunos", 120, 6, ALUNOS_NOTAS_PROJECTION, true);
+  }
+  if (cacheKey === "ocorrencias") {
+    return fetchLargeCollectionChunked("ocorrencias", 500, 6, void 0, false, ACTIVE_VIRADA_FILTER);
+  }
+  if (cacheKey === "clovis_horarios_cache") {
+    return fetchLargeCollectionChunked("clovis_horarios_cache", 220, 6);
+  }
+  if (cacheKey === "conselhos_bimestre") {
+    return fetchLargeCollectionChunked("conselhos_bimestre", 10, 5);
   }
   const db = await getDatabase();
-  const rawDocs = await db.collection(realName).find({}, { batchSize: 5e3 }).toArray();
+  const baseFilter = OPERATIONAL_VIRADA_COLLECTIONS.has(cacheKey) ? ACTIVE_VIRADA_FILTER : {};
+  const rawDocs = await db.collection(cacheKey).find(baseFilter, { batchSize: 5e3 }).toArray();
   return rawDocs.map((doc) => formatMongoDoc(doc)).filter(Boolean);
+}
+function triggerBackgroundRefresh(cacheKey) {
+  if (pendingFetches.has(cacheKey)) {
+    return pendingFetches.get(cacheKey);
+  }
+  const fetchPromise = (async () => {
+    try {
+      const freshDocs = await fetchCollectionFromDb(cacheKey);
+      collectionCache.set(cacheKey, { docs: freshDocs, timestamp: Date.now() });
+      return freshDocs;
+    } catch (err) {
+      console.error(`[MongoDB Cache] Erro ao carregar ${cacheKey}:`, err?.message || err);
+      if (collectionCache.has(cacheKey)) {
+        return collectionCache.get(cacheKey).docs;
+      }
+      throw err;
+    } finally {
+      pendingFetches.delete(cacheKey);
+    }
+  })();
+  pendingFetches.set(cacheKey, fetchPromise);
+  return fetchPromise;
 }
 function setNestedCacheValue(target, dottedKey, value) {
   if (!dottedKey.includes(".")) {
@@ -266,16 +420,17 @@ function getNestedCacheValue(source, dottedKey) {
   }
   return cursor;
 }
-function updateCacheItem(realName, id, data, isMerge) {
-  const entry = collectionCache.get(realName);
+function applyWriteThroughToCacheKey(cacheKey, realName, id, data, isMerge, omitKeys, markLite = false) {
+  const entry = collectionCache.get(cacheKey);
   if (!entry || !Array.isArray(entry.docs)) return;
   const cleanId = String(id).trim();
   const idx = entry.docs.findIndex(
-    (d) => String(d.id || "") === cleanId || String(d.ra || "") === cleanId || String(d.docId || "") === cleanId
+    (d) => String(d.id || "") === cleanId || String(d.ra || "") === cleanId || String(d.docId || "") === cleanId || String(d.chaveTurmaBimestre || "") === cleanId
   );
   const existingDoc = idx >= 0 ? entry.docs[idx] : {};
   const nextDoc = isMerge ? { ...existingDoc } : {};
-  for (const [k, v] of Object.entries(data || {})) {
+  const filteredData = omitKeys ? stripDataForProjectedCache(data, omitKeys) : data || {};
+  for (const [k, v] of Object.entries(filteredData)) {
     if (k === "_id") continue;
     if (v && typeof v === "object" && v.__arrayUnion === true && Array.isArray(v.elements)) {
       const prevVal = getNestedCacheValue(existingDoc, k);
@@ -295,10 +450,13 @@ function updateCacheItem(realName, id, data, isMerge) {
       setNestedCacheValue(nextDoc, k, v);
     }
   }
-  nextDoc.id = cleanId;
-  nextDoc.docId = cleanId;
+  nextDoc.id = isMerge && existingDoc.id ? existingDoc.id : cleanId;
+  nextDoc.docId = isMerge && existingDoc.docId ? existingDoc.docId : nextDoc.id;
   if (realName === "alunos" && !nextDoc.ra) {
     nextDoc.ra = cleanId;
+  }
+  if (markLite) {
+    nextDoc._isLite = true;
   }
   nextDoc.atualizadoEm = nextDoc.atualizadoEm || (/* @__PURE__ */ new Date()).toISOString();
   if (idx >= 0) {
@@ -308,18 +466,79 @@ function updateCacheItem(realName, id, data, isMerge) {
   }
   entry.timestamp = Date.now();
 }
-function removeCacheItem(realName, id) {
-  const entry = collectionCache.get(realName);
-  if (!entry || !Array.isArray(entry.docs)) return;
+function updateCacheItem(realName, id, data, isMerge) {
   const cleanId = String(id).trim();
-  entry.docs = entry.docs.filter(
-    (d) => String(d.id || "") !== cleanId && String(d.ra || "") !== cleanId && String(d.docId || "") !== cleanId
-  );
+  if (realName === "alunos") {
+    applyWriteThroughToCacheKey("alunos", "alunos", cleanId, data, isMerge, ALUNOS_LITE_OMIT_KEYS, true);
+    applyWriteThroughToCacheKey(ALUNOS_NOTAS_CACHE_KEY, "alunos", cleanId, data, isMerge, ALUNOS_NOTAS_OMIT_KEYS, true);
+    singleAlunoFullCache.delete(cleanId);
+    if (data?.ra) singleAlunoFullCache.delete(String(data.ra).trim());
+    return;
+  }
+  if (realName === "config_escola") {
+    const prevCfg = singleConfigDocCache.get(cleanId)?.doc || null;
+    if (isMerge && prevCfg) {
+      singleConfigDocCache.set(cleanId, {
+        doc: { ...prevCfg, ...data, id: cleanId, atualizadoEm: (/* @__PURE__ */ new Date()).toISOString() },
+        timestamp: Date.now()
+      });
+    } else if (!isMerge) {
+      singleConfigDocCache.set(cleanId, {
+        doc: { ...data, id: cleanId, atualizadoEm: (/* @__PURE__ */ new Date()).toISOString() },
+        timestamp: Date.now()
+      });
+    } else {
+      singleConfigDocCache.delete(cleanId);
+    }
+  }
+  applyWriteThroughToCacheKey(realName, realName, cleanId, data, isMerge);
 }
-function invalidateCollectionCache(collectionName) {
+function removeCacheItem(realName, id) {
+  const cleanId = String(id).trim();
+  const keysToClean = realName === "alunos" ? ["alunos", ALUNOS_NOTAS_CACHE_KEY] : [realName];
+  if (realName === "alunos") {
+    singleAlunoFullCache.delete(cleanId);
+  }
+  if (realName === "config_escola") {
+    singleConfigDocCache.delete(cleanId);
+  }
+  for (const cacheKey of keysToClean) {
+    const entry = collectionCache.get(cacheKey);
+    if (!entry || !Array.isArray(entry.docs)) continue;
+    entry.docs = entry.docs.filter(
+      (d) => String(d.id || "") !== cleanId && String(d.ra || "") !== cleanId && String(d.docId || "") !== cleanId && String(d.chaveTurmaBimestre || "") !== cleanId
+    );
+  }
+}
+function patchCollectionCacheItem(collectionName, id, data, isMerge = true) {
   const realName = resolveCollectionName(collectionName);
-  collectionCache.delete(realName);
-  pendingFetches.delete(realName);
+  updateCacheItem(realName, id, data, isMerge);
+}
+function removeCollectionCacheItem(collectionName, id) {
+  const realName = resolveCollectionName(collectionName);
+  removeCacheItem(realName, id);
+}
+function invalidateCollectionCache(collectionName, hard = false) {
+  const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return;
+  const keysToRefresh = realName === "alunos" ? ["alunos", ALUNOS_NOTAS_CACHE_KEY] : [realName];
+  if (realName === "alunos") {
+    singleAlunoFullCache.clear();
+  }
+  if (realName === "config_escola") {
+    singleConfigDocCache.clear();
+  }
+  for (const cacheKey of keysToRefresh) {
+    const existing = collectionCache.get(cacheKey);
+    if (hard || !existing) {
+      collectionCache.delete(cacheKey);
+      pendingFetches.delete(cacheKey);
+    } else {
+      existing.timestamp = 0;
+      triggerBackgroundRefresh(cacheKey).catch(() => {
+      });
+    }
+  }
 }
 async function prewarmCache() {
   const fastCollections = [
@@ -327,60 +546,157 @@ async function prewarmCache() {
     "agenda_eventos",
     "mural_recados_memoria",
     "tarefas_equipe",
-    "clovis_horarios_cache",
     "substituicoes_diarias",
     "frequencia_diaria",
-    "notificacoes_tutor"
+    "notificacoes_tutor",
+    "ocorrencias",
+    "busca_ativa",
+    "configuracoes",
+    "clovis_cadastro_professores",
+    "clovis_periodos_aula"
   ];
-  console.log("[MongoDB Prewarm] Pr\xE9-aquecendo cole\xE7\xF5es essenciais em paralelo...");
-  await Promise.allSettled(
-    fastCollections.map(async (col) => {
+  const hotConfigDocs = [
+    "ano_letivo_vigente",
+    "calendario_bimestres_2027",
+    "cadastros_base",
+    "cadastro_professores",
+    "periodos_aula",
+    "regras_tutoria_pei",
+    "indisponibilidade_professores",
+    "grade_horarios_2027",
+    "grade_horarios_custom"
+  ];
+  const t0 = Date.now();
+  console.log("[MongoDB Prewarm] Pr\xE9-aquecendo cole\xE7\xF5es essenciais + alunos (lite) em paralelo...");
+  await Promise.allSettled([
+    ...fastCollections.map(async (col) => {
       try {
         const docs = await getDocs(col);
         console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
       } catch (err) {
         console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
       }
-    })
-  );
-  for (const col of ["alunos", "ocorrencias"]) {
-    try {
-      const docs = await getDocs(col);
-      console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
-    } catch (err) {
-      console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
-    }
-  }
+    }),
+    (async () => {
+      try {
+        const db = await getDatabase();
+        const cfgDocs = await db.collection("config_escola").find({ $or: [{ id: { $in: hotConfigDocs } }, { docId: { $in: hotConfigDocs } }] }).toArray();
+        const nowTs = Date.now();
+        const foundIds = /* @__PURE__ */ new Set();
+        for (const raw of cfgDocs) {
+          const fmt = formatMongoDoc(raw);
+          if (fmt && fmt.id) {
+            singleConfigDocCache.set(String(fmt.id).trim(), { doc: fmt, timestamp: nowTs });
+            foundIds.add(String(fmt.id).trim());
+          }
+        }
+        for (const k of hotConfigDocs) {
+          if (!foundIds.has(k)) {
+            singleConfigDocCache.set(k, { doc: null, timestamp: nowTs });
+          }
+        }
+        console.log(`[MongoDB Prewarm] 'config_escola' (hot docs): ${foundIds.size} em RAM.`);
+      } catch (err) {
+        console.warn("[MongoDB Prewarm] Aviso ao carregar hot docs de config_escola:", err?.message || err);
+      }
+    })(),
+    (async () => {
+      try {
+        const docs = await getDocs("alunos");
+        console.log(`[MongoDB Prewarm] 'alunos (lite)': ${docs.length} registros em RAM.`);
+      } catch (err) {
+        console.warn(`[MongoDB Prewarm] Aviso ao carregar 'alunos (lite)':`, err?.message || err);
+      }
+    })()
+  ]);
+  console.log(`[MongoDB Prewarm] Fase 1 conclu\xEDda em ${Date.now() - t0}ms. Aquecendo cole\xE7\xF5es secund\xE1rias em segundo plano...`);
+  const phase2Cols = [
+    "clovis_horarios_cache",
+    "professores_anotacoes",
+    "guias_aprendizagem",
+    "atas_escolares",
+    "aee_pei",
+    "aee_paee",
+    "aee_acolhimento",
+    "aee_relatorio_bimestral",
+    "aee_estudo_caso",
+    "substituicoes_pei",
+    "boletins_frequencia",
+    "modelos_documentos"
+  ];
+  Promise.allSettled([
+    ...phase2Cols.map(
+      (col) => getDocs(col).then((docs) => {
+        console.log(`[MongoDB Prewarm] '${col}': ${docs.length} registros em RAM.`);
+      }).catch((err) => {
+        console.warn(`[MongoDB Prewarm] Aviso ao carregar '${col}':`, err?.message || err);
+      })
+    ),
+    getDocs("alunos", {}, { include: "notas" }).then((docs) => {
+      console.log(`[MongoDB Prewarm] 'alunos (notas)': ${docs.length} registros em RAM.`);
+    }).catch(() => {
+    }),
+    getDoc("config_escola", "direcao_gerador_horario_draft").catch(() => null)
+  ]).catch(() => {
+  });
 }
 async function getDocs(collectionName, filter = {}, options = {}) {
   const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) {
+    return [];
+  }
+  if (realName === "alunos" && options.include === "full") {
+    const fullDocs = await fetchLargeCollectionChunked("alunos", 150, 5);
+    return fullDocs;
+  }
+  const rawRaFilter = filter?.ra ?? filter?.alunoRa ?? filter?.raAluno;
+  const hasScalarRaFilter = (typeof rawRaFilter === "string" || typeof rawRaFilter === "number") && String(rawRaFilter).trim().length > 0;
+  if ((realName === "ocorrencias" || realName === "busca_ativa") && hasScalarRaFilter) {
+    const raStr = String(rawRaFilter).trim();
+    const raDigits = raStr.replace(/\D/g, "");
+    const raCandidates = [raStr];
+    if (raDigits && raDigits !== raStr) raCandidates.push(raDigits);
+    if (raDigits && !isNaN(Number(raDigits))) raCandidates.push(Number(raDigits));
+    const raQuery = {
+      $or: [
+        { ra: { $in: raCandidates } },
+        { alunoRa: { $in: raCandidates } },
+        { raAluno: { $in: raCandidates } }
+      ]
+    };
+    const db2 = await getDatabase();
+    let cursor2 = db2.collection(realName).find(raQuery);
+    if (options.sort) cursor2 = cursor2.sort(options.sort);
+    if (options.limit && options.limit > 0) cursor2 = cursor2.limit(options.limit);
+    const rawDocs2 = await cursor2.toArray();
+    return rawDocs2.map((doc) => formatMongoDoc(doc)).filter(Boolean);
+  }
+  if (OPERATIONAL_VIRADA_COLLECTIONS.has(realName) && (options.includeHistorico === true || options.include === "full")) {
+    const db2 = await getDatabase();
+    const safeFilter = {};
+    for (const [k, v] of Object.entries(filter || {})) {
+      if (k.startsWith("$") || k.startsWith("_")) continue;
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+        safeFilter[k] = v;
+      }
+    }
+    let cursor2 = db2.collection(realName).find(safeFilter);
+    if (options.sort) cursor2 = cursor2.sort(options.sort);
+    if (options.limit && options.limit > 0) cursor2 = cursor2.limit(options.limit);
+    const rawDocs2 = await cursor2.toArray();
+    return rawDocs2.map((doc) => formatMongoDoc(doc)).filter(Boolean);
+  }
+  const cacheKey = realName === "alunos" && options.include === "notas" ? ALUNOS_NOTAS_CACHE_KEY : realName;
   const now = Date.now();
   const filterKeys = Object.keys(filter).filter((k) => filter[k] !== void 0 && filter[k] !== null && filter[k] !== "");
   const hasFilter = filterKeys.length > 0;
-  let cachedEntry = collectionCache.get(realName);
+  let cachedEntry = collectionCache.get(cacheKey);
   if (!cachedEntry || now - cachedEntry.timestamp > CACHE_TTL_MS) {
-    if (!pendingFetches.has(realName)) {
-      const fetchPromise = (async () => {
-        try {
-          const freshDocs = await fetchCollectionFromDb(realName);
-          collectionCache.set(realName, { docs: freshDocs, timestamp: Date.now() });
-          return freshDocs;
-        } catch (err) {
-          console.error(`[MongoDB Cache] Erro ao carregar ${realName}:`, err.message);
-          if (collectionCache.has(realName)) {
-            return collectionCache.get(realName).docs;
-          }
-          throw err;
-        } finally {
-          pendingFetches.delete(realName);
-        }
-      })();
-      pendingFetches.set(realName, fetchPromise);
-    }
+    const fetchPromise = triggerBackgroundRefresh(cacheKey);
     if (cachedEntry) {
     } else {
-      await pendingFetches.get(realName);
-      cachedEntry = collectionCache.get(realName);
+      await fetchPromise;
+      cachedEntry = collectionCache.get(cacheKey);
     }
   }
   if (realName === "alunos" && (filter.q || filter.search || filter.termo)) {
@@ -460,7 +776,7 @@ async function searchAlunosInDb(queryText, options = {}) {
     }
     const nomeNorm = normalizarTextoParaBusca(student.nome);
     const turmaNorm = normalizarTextoParaBusca(student.turma);
-    const tutorNorm = normalizarTextoParaBusca(student.tutor || student.tutor_2026);
+    const tutorNorm = normalizarTextoParaBusca(student.tutor || student.tutor_2027 || student.tutor_2026);
     const statusNorm = normalizarTextoParaBusca(student.status || "ativo");
     const searchBlob = `${nomeNorm} ${raStr} ${raClean} ${turmaNorm} ${tutorNorm} ${statusNorm}`;
     return tokens.every((tk) => searchBlob.includes(tk));
@@ -500,17 +816,56 @@ async function searchAlunosInDb(queryText, options = {}) {
 }
 async function countDocs(collectionName, filter = {}) {
   const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return 0;
   const cachedEntry = collectionCache.get(realName);
   const filterKeys = Object.keys(filter).filter((k) => filter[k] !== void 0 && filter[k] !== null && filter[k] !== "");
   if (cachedEntry && Array.isArray(cachedEntry.docs) && filterKeys.length === 0) {
     return cachedEntry.docs.length;
   }
   const db = await getDatabase();
-  return db.collection(realName).countDocuments(filter);
+  const safeFilter = OPERATIONAL_VIRADA_COLLECTIONS.has(realName) ? { ...ACTIVE_VIRADA_FILTER } : {};
+  for (const k of filterKeys) {
+    if (k.startsWith("$") || k.startsWith("_")) continue;
+    const v = filter[k];
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      safeFilter[k] = v;
+    }
+  }
+  return db.collection(realName).countDocuments(safeFilter);
 }
 async function getDoc(collectionName, id) {
   const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return null;
   const cleanId = String(id).trim();
+  if (realName === "alunos") {
+    const cachedSingle = singleAlunoFullCache.get(cleanId);
+    if (cachedSingle && Date.now() - cachedSingle.timestamp < SINGLE_ALUNO_TTL_MS) {
+      return cachedSingle.doc;
+    }
+    const db2 = await getDatabase();
+    const doc2 = await db2.collection("alunos").findOne(buildDocumentQuery(cleanId));
+    const formatted = formatMongoDoc(doc2);
+    if (formatted) {
+      const rec = formatted;
+      rec._isLite = false;
+      singleAlunoFullCache.set(cleanId, { doc: rec, timestamp: Date.now() });
+      if (rec.ra && String(rec.ra) !== cleanId) {
+        singleAlunoFullCache.set(String(rec.ra), { doc: rec, timestamp: Date.now() });
+      }
+    }
+    return formatted;
+  }
+  if (realName === "config_escola") {
+    const cachedCfg = singleConfigDocCache.get(cleanId);
+    if (cachedCfg && Date.now() - cachedCfg.timestamp < SINGLE_CONFIG_TTL_MS) {
+      return cachedCfg.doc || null;
+    }
+    const db2 = await getDatabase();
+    const doc2 = await db2.collection("config_escola").findOne(buildDocumentQuery(cleanId));
+    const formatted = formatMongoDoc(doc2);
+    singleConfigDocCache.set(cleanId, { doc: formatted || null, timestamp: Date.now() });
+    return formatted;
+  }
   const cachedEntry = collectionCache.get(realName);
   if (cachedEntry && Array.isArray(cachedEntry.docs)) {
     const found = cachedEntry.docs.find(
@@ -528,6 +883,7 @@ async function getDoc(collectionName, id) {
 }
 async function getDocFresh(collectionName, id) {
   const realName = resolveCollectionName(collectionName);
+  if (DISABLED_AUDIT_COLLECTIONS.has(realName)) return null;
   const cleanId = String(id).trim();
   const db = await getDatabase();
   const col = db.collection(realName);
@@ -536,8 +892,19 @@ async function getDocFresh(collectionName, id) {
   const formatted = formatMongoDoc(rawDoc);
   if (formatted) {
     updateCacheItem(realName, cleanId, formatted, false);
+    if (realName === "alunos") {
+      const rec = formatted;
+      rec._isLite = false;
+      singleAlunoFullCache.set(cleanId, { doc: rec, timestamp: Date.now() });
+      if (rec.ra && String(rec.ra) !== cleanId) {
+        singleAlunoFullCache.set(String(rec.ra), { doc: rec, timestamp: Date.now() });
+      }
+    }
   } else {
     removeCacheItem(realName, cleanId);
+    if (realName === "config_escola") {
+      singleConfigDocCache.set(cleanId, { doc: null, timestamp: Date.now() });
+    }
   }
   return formatted;
 }
@@ -550,11 +917,14 @@ async function setDoc(collectionName, id, data, options = { merge: true }) {
   const isMerge = options.merge !== false;
   if (isMerge) {
     const updateOperation = parseDataForMongo(data);
+    const setObj = updateOperation.$set || {};
     const setOnInsert = {
-      id: cleanId,
-      criadoEm: data.criadoEm || (/* @__PURE__ */ new Date()).toISOString()
+      id: cleanId
     };
-    if (realName === "alunos" && !("ra" in (updateOperation.$set || {}))) {
+    if (!("criadoEm" in setObj)) {
+      setOnInsert.criadoEm = data.criadoEm || (/* @__PURE__ */ new Date()).toISOString();
+    }
+    if (realName === "alunos" && !("ra" in setObj)) {
       setOnInsert.ra = cleanId;
     }
     updateOperation.$setOnInsert = setOnInsert;
@@ -584,6 +954,16 @@ async function addDoc(collectionName, data, options = {}) {
     atualizadoEm: (/* @__PURE__ */ new Date()).toISOString()
   };
   delete payload._id;
+  if (OPERATIONAL_VIRADA_COLLECTIONS.has(realName) && !payload.anoLetivo && !payload.anoLetivoRegistro) {
+    try {
+      const cfgDoc = await getDoc("config_escola", "ano_letivo_vigente");
+      const anoVig = Number(cfgDoc?.anoLetivo);
+      if (Number.isFinite(anoVig) && anoVig >= 2024 && anoVig <= 2100) {
+        payload.anoLetivo = anoVig;
+      }
+    } catch {
+    }
+  }
   const result = await col.insertOne(payload);
   const id = result.insertedId.toHexString ? result.insertedId.toHexString() : result.insertedId.toString();
   await col.updateOne({ _id: result.insertedId }, { $set: { id } });
@@ -600,11 +980,14 @@ async function updateDoc(collectionName, id, data, options = {}) {
   const filter = buildDocumentQuery(id);
   const updateOperation = parseDataForMongo(data);
   const cleanId = String(id).trim();
+  const setObj = updateOperation.$set || {};
   const setOnInsert = {
-    id: cleanId,
-    criadoEm: (/* @__PURE__ */ new Date()).toISOString()
+    id: cleanId
   };
-  if (realName === "alunos" && !("ra" in (updateOperation.$set || {}))) {
+  if (!("criadoEm" in setObj)) {
+    setOnInsert.criadoEm = data.criadoEm || (/* @__PURE__ */ new Date()).toISOString();
+  }
+  if (realName === "alunos" && !("ra" in setObj)) {
     setOnInsert.ra = cleanId;
   }
   updateOperation.$setOnInsert = setOnInsert;
@@ -651,6 +1034,2479 @@ async function executeBatch(operations) {
   }
   touchedCollections.forEach((colName) => {
     emitDbChange(colName, "batch");
+  });
+}
+
+// src/server/equipamentosRoutes.ts
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
+
+// src/modules/equipamentosTypes.ts
+function getHojeIsoSP() {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(/* @__PURE__ */ new Date());
+    const y = parts.find((p) => p.type === "year")?.value || "2026";
+    const m = parts.find((p) => p.type === "month")?.value || "01";
+    const d = parts.find((p) => p.type === "day")?.value || "01";
+    return `${y}-${m}-${d}`;
+  } catch {
+    return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  }
+}
+function normalizarStatusEquipamento(raw) {
+  const s = String(raw || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (s.includes("manut")) return "Manuten\xE7\xE3o";
+  if (s.includes("inat") || s.includes("baix") || s.includes("descart")) return "Inativo";
+  return "Ativo";
+}
+function parseCsvLine(line, delimiter) {
+  const result = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      result.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+function normHeaderKey(h) {
+  return String(h || "").replace(/^\uFEFF/, "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+}
+function parseEquipamentosCsvText(csvText) {
+  const cleaned = String(csvText || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = cleaned.split("\n").filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+  const headerLine = lines[0];
+  const semicolonCount = (headerLine.match(/;/g) || []).length;
+  const commaCount = (headerLine.match(/,/g) || []).length;
+  const delimiter = semicolonCount >= commaCount ? ";" : ",";
+  const rawHeaders = parseCsvLine(headerLine, delimiter);
+  const headers = rawHeaders.map(normHeaderKey);
+  const items = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = parseCsvLine(lines[i], delimiter);
+    if (cols.every((c) => !c)) continue;
+    const row = {};
+    headers.forEach((h, idx) => {
+      row[h] = cols[idx] ?? "";
+    });
+    const categoria = row.categoria_do_equipamento || row.categoria || "Outros";
+    const fabricante = row.fabricante || row.marca || "";
+    const modelo = row.modelo || "";
+    const seriePat = row.numero_de_serie_patrimonio || row.patrimonio_serie || row.numero_de_serie || row.numeroserie || row.patrimonio || "";
+    const patrimonio = row.patrimonio || seriePat;
+    const numeroSerie = row.numero_de_serie || row.numeroserie || seriePat;
+    const nomeDireto = row.nome || row.equipamento || "";
+    const nome = nomeDireto || (modelo && fabricante && !modelo.toLowerCase().includes(fabricante.toLowerCase()) ? `${fabricante} ${modelo}`.trim() : modelo || fabricante || categoria);
+    const statusEquipamento = normalizarStatusEquipamento(
+      row.status_do_equipamento || row.statusequipamento || row.status || "Ativo"
+    );
+    const estadoConservacao = row.estado_de_conservacao || row.estadoconservacao || row.condicao || "Bom";
+    const observacoes = row.observacoes || row.observacao || "";
+    const localizacao = row.localizacao || row.local || "Arm\xE1rio / Sala TI";
+    const qtdNum = Number.parseInt(String(row.quantidade || "1").replace(/\D/g, ""), 10);
+    const quantidade = Number.isFinite(qtdNum) && qtdNum > 0 ? qtdNum : 1;
+    const usoPermRaw = String(row.uso_permanente || row.usopermanente || "").toLowerCase();
+    const usoPermanente = usoPermRaw === "sim" || usoPermRaw === "true" || usoPermRaw === "1";
+    if (!nome.trim()) continue;
+    items.push({
+      nome: nome.trim().slice(0, 250),
+      patrimonio: String(patrimonio || "").trim().slice(0, 120),
+      numeroSerie: String(numeroSerie || "").trim().slice(0, 120),
+      categoria: String(categoria || "Outros").trim().slice(0, 100),
+      fabricante: String(fabricante || "").trim().slice(0, 120),
+      modelo: String(modelo || "").trim().slice(0, 180),
+      statusEquipamento,
+      estadoConservacao: String(estadoConservacao || "Bom").trim().slice(0, 200),
+      localizacao: String(localizacao || "").trim().slice(0, 200),
+      quantidade,
+      usoPermanente,
+      responsavelPermanente: String(row.responsavel_permanente || row.responsavelpermanente || "").trim().slice(0, 200),
+      localPermanente: String(row.local_permanente || row.localpermanente || "").trim().slice(0, 200),
+      motivoUsoPermanente: String(row.motivo_uso_permanente || row.motivousopermanente || "").trim().slice(0, 500),
+      observacoes: String(observacoes || "").trim().slice(0, 1500)
+    });
+  }
+  return items;
+}
+
+// src/modules/calendarioEscolar2026.ts
+var BIMESTRES_OFICIAIS_2026 = [
+  {
+    key: "1B",
+    numero: 1,
+    label: "1\xBA Bimestre",
+    labelCurto: "1\xBA BIM",
+    inicio: "2026-02-02",
+    fim: "2026-04-22",
+    descricao: "In\xEDcio do ano letivo (02/02/2026) at\xE9 encerramento do 1\xBA Bimestre (22/04/2026)"
+  },
+  {
+    key: "2B",
+    numero: 2,
+    label: "2\xBA Bimestre",
+    labelCurto: "2\xBA BIM",
+    inicio: "2026-04-23",
+    fim: "2026-07-06",
+    descricao: "In\xEDcio do 2\xBA Bimestre (23/04/2026) at\xE9 encerramento do 1\xBA Semestre (06/07/2026)"
+  },
+  {
+    key: "3B",
+    numero: 3,
+    label: "3\xBA Bimestre",
+    labelCurto: "3\xBA BIM",
+    inicio: "2026-07-24",
+    fim: "2026-10-02",
+    descricao: "Retorno do 2\xBA Semestre (24/07/2026) at\xE9 encerramento do 3\xBA Bimestre (02/10/2026)"
+  },
+  {
+    key: "4B",
+    numero: 4,
+    label: "4\xBA Bimestre",
+    labelCurto: "4\xBA BIM",
+    inicio: "2026-10-05",
+    fim: "2026-12-18",
+    descricao: "In\xEDcio do 4\xBA Bimestre (05/10/2026) at\xE9 encerramento do Ano Letivo (18/12/2026)"
+  }
+];
+var MARCOS_OFICIAIS_CALENDARIO_2026 = [
+  {
+    titulo: "In\xEDcio do 1\xBA Bimestre / Ano Letivo 2026 (Acolhimento)",
+    categoria: "Acolhimento PEI",
+    dataInicio: "2026-02-02",
+    dataFim: "2026-02-02",
+    descricao: "In\xEDcio oficial das aulas do 1\xBA Bimestre (SEDUC-SP 2026) e acolhimento dos estudantes.",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Carnaval (Ponto Facultativo)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-02-16",
+    dataFim: "2026-02-17",
+    descricao: "Recesso/ponto facultativo de Carnaval (sem aulas regulares).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Quarta-feira de Cinzas / Planejamento Escolar SEDUC",
+    categoria: "Planejamento Escolar",
+    dataInicio: "2026-02-18",
+    dataFim: "2026-02-20",
+    descricao: "Planejamento Escolar 2026 da equipe pedag\xF3gica (19 e 20/02 \u2014 SEDUC-SP).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Paix\xE3o de Cristo (Sexta-feira Santa)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-04-03",
+    dataFim: "2026-04-03",
+    descricao: "Feriado Nacional \u2014 Paix\xE3o de Cristo.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Tiradentes",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-04-21",
+    dataFim: "2026-04-21",
+    descricao: "Feriado Nacional \u2014 Dia de Tiradentes.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Encerramento do 1\xBA Bimestre 2026",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2026-04-22",
+    dataFim: "2026-04-22",
+    descricao: "Data oficial de encerramento do 1\xBA Bimestre (SEDUC-SP 2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "In\xEDcio do 2\xBA Bimestre 2026",
+    categoria: "Evento Escolar Geral",
+    dataInicio: "2026-04-23",
+    dataFim: "2026-04-23",
+    descricao: "In\xEDcio oficial do 2\xBA Bimestre Letivo (SEDUC-SP 2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Dia Mundial do Trabalho",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-05-01",
+    dataFim: "2026-05-01",
+    descricao: "Feriado Nacional \u2014 Dia do Trabalho.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Corpus Christi",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-06-04",
+    dataFim: "2026-06-04",
+    descricao: "Feriado / Ponto Facultativo \u2014 Corpus Christi.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Encerramento do 2\xBA Bimestre e 1\xBA Semestre 2026",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2026-07-06",
+    dataFim: "2026-07-06",
+    descricao: "Encerramento oficial do 2\xBA Bimestre e do 1\xBA Semestre Letivo (SEDUC-SP 2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Recesso Escolar e F\xE9rias de Meio de Ano (SEDUC-SP)",
+    categoria: "Recesso Escolar / Sem Aulas",
+    dataInicio: "2026-07-07",
+    dataFim: "2026-07-21",
+    descricao: "F\xE9rias docentes (07/07 a 21/07) e recesso escolar dos estudantes (07/07 a 23/07). Inclui 09/07 \u2014 Revolu\xE7\xE3o Constitucionalista.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Replanejamento Escolar 2\xBA Semestre (SEDUC-SP)",
+    categoria: "Planejamento Escolar",
+    dataInicio: "2026-07-22",
+    dataFim: "2026-07-23",
+    descricao: "Replanejamento pedag\xF3gico do 2\xBA semestre (sem aulas regulares para estudantes).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "In\xEDcio do 3\xBA Bimestre / 2\xBA Semestre (Acolhimento)",
+    categoria: "Acolhimento PEI",
+    dataInicio: "2026-07-24",
+    dataFim: "2026-07-24",
+    descricao: "Retorno \xE0s aulas do 2\xBA semestre e Acolhimento PEI (SEDUC-SP 2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Anivers\xE1rio de S\xE3o Bernardo do Campo (Feriado Municipal)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-08-20",
+    dataFim: "2026-08-20",
+    descricao: "Feriado Municipal \u2014 Anivers\xE1rio de S\xE3o Bernardo do Campo.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Independ\xEAncia do Brasil",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-09-07",
+    dataFim: "2026-09-07",
+    descricao: "Feriado Nacional \u2014 Independ\xEAncia do Brasil.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Encerramento do 3\xBA Bimestre 2026",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2026-10-02",
+    dataFim: "2026-10-02",
+    descricao: "Data oficial de encerramento do 3\xBA Bimestre (SEDUC-SP 2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "In\xEDcio do 4\xBA Bimestre 2026",
+    categoria: "Evento Escolar Geral",
+    dataInicio: "2026-10-05",
+    dataFim: "2026-10-05",
+    descricao: "In\xEDcio oficial do 4\xBA Bimestre Letivo (SEDUC-SP 2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Nossa Senhora Aparecida",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-10-12",
+    dataFim: "2026-10-12",
+    descricao: "Feriado Nacional \u2014 Padroeira do Brasil.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Dia de Finados",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-11-02",
+    dataFim: "2026-11-02",
+    descricao: "Feriado Nacional \u2014 Finados.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Dia da Consci\xEAncia Negra",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2026-11-20",
+    dataFim: "2026-11-20",
+    descricao: "Feriado Nacional e Municipal \u2014 Dia Nacional de Zumbi e da Consci\xEAncia Negra.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Encerramento do 4\xBA Bimestre e Ano Letivo 2026",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2026-12-18",
+    dataFim: "2026-12-18",
+    descricao: "Encerramento oficial do 4\xBA Bimestre e do Ano Letivo de 2026 (SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Recesso Escolar de Fim de Ano",
+    categoria: "Recesso Escolar / Sem Aulas",
+    dataInicio: "2026-12-19",
+    dataFim: "2026-12-31",
+    descricao: "Recesso escolar de final de ano (SEDUC-SP 2026).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  }
+];
+var BIMESTRES_OFICIAIS_2027 = [
+  {
+    key: "1B",
+    numero: 1,
+    label: "1\xBA Bimestre",
+    labelCurto: "1\xBA BIM",
+    inicio: "2027-02-11",
+    fim: "2027-04-23",
+    descricao: "In\xEDcio do ano letivo (11/02/2027) at\xE9 encerramento do 1\xBA Bimestre (23/04/2027) \xB7 50 dias letivos"
+  },
+  {
+    key: "2B",
+    numero: 2,
+    label: "2\xBA Bimestre",
+    labelCurto: "2\xBA BIM",
+    inicio: "2027-04-26",
+    fim: "2027-07-06",
+    descricao: "In\xEDcio do 2\xBA Bimestre (26/04/2027) at\xE9 encerramento do 1\xBA Semestre (06/07/2027) \xB7 50 dias letivos"
+  },
+  {
+    key: "3B",
+    numero: 3,
+    label: "3\xBA Bimestre",
+    labelCurto: "3\xBA BIM",
+    inicio: "2027-07-26",
+    fim: "2027-10-05",
+    descricao: "Retorno do 2\xBA Semestre (26/07/2027) at\xE9 encerramento do 3\xBA Bimestre (05/10/2027) \xB7 50 dias letivos"
+  },
+  {
+    key: "4B",
+    numero: 4,
+    label: "4\xBA Bimestre",
+    labelCurto: "4\xBA BIM",
+    inicio: "2027-10-06",
+    fim: "2027-12-22",
+    descricao: "In\xEDcio do 4\xBA Bimestre (06/10/2027) at\xE9 encerramento do Ano Letivo (22/12/2027) \xB7 50 dias letivos"
+  }
+];
+var MARCOS_OFICIAIS_CALENDARIO_2027 = [
+  // --- JANEIRO 2027 ---
+  {
+    titulo: "Confraterniza\xE7\xE3o Universal (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-01-01",
+    dataFim: "2027-01-01",
+    descricao: "Feriado Nacional (FN) \u2014 Confraterniza\xE7\xE3o Universal.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "F\xE9rias Docentes (1\xBA Per\xEDodo)",
+    categoria: "Recesso Escolar / Sem Aulas",
+    dataInicio: "2027-01-04",
+    dataFim: "2027-01-18",
+    descricao: "F\xE9rias docentes (F) \u2014 04/01/2027 a 18/01/2027 (Resolu\xE7\xE3o SEDUC n\xBA 80/2026).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Recesso Escolar (1\xBA Per\xEDodo)",
+    categoria: "Recesso Escolar / Sem Aulas",
+    dataInicio: "2027-01-19",
+    dataFim: "2027-02-03",
+    descricao: "Recesso escolar (RE) \u2014 19/01/2027 a 03/02/2027 (Resolu\xE7\xE3o SEDUC n\xBA 80/2026).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  // --- FEVEREIRO 2027 ---
+  {
+    titulo: "Planejamento Escolar 2027 (PL)",
+    categoria: "Planejamento Escolar",
+    dataInicio: "2027-02-04",
+    dataFim: "2027-02-05",
+    descricao: "Planejamento Escolar (PL) da equipe docente e gestora \u2014 04 e 05/02/2027 (sem aulas para estudantes).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Carnaval 2027 (Ponto Facultativo / Feriado)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-02-08",
+    dataFim: "2027-02-09",
+    descricao: "Carnaval \u2014 08/02 (PTF) e 09/02 (FE). Sem aulas regulares.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Quarta-feira de Cinzas \u2014 PTF at\xE9 12h / Reuni\xE3o Pedag\xF3gica (RPG)",
+    categoria: "Planejamento Escolar",
+    dataInicio: "2027-02-10",
+    dataFim: "2027-02-10",
+    descricao: "Ponto Facultativo at\xE9 12h (PTF) e Reuni\xE3o Pedag\xF3gica (RPG) \u2014 Dia n\xE3o letivo (NLC).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "In\xEDcio do Ano Letivo e 1\xBA Bimestre 2027 \u2014 Acolhimento (ACT)",
+    categoria: "Acolhimento PEI",
+    dataInicio: "2027-02-11",
+    dataFim: "2027-02-11",
+    descricao: "In\xEDcio oficial das aulas do Ano Letivo e do 1\xBA Bimestre (11/02/2027 a 23/04/2027 \u2014 50 dias letivos) com Acolhimento (ACT).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "1\xAA Avalia\xE7\xE3o Diagn\xF3stica (ADE) \u2014 Abertura (15/02 a 26/05)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-02-15",
+    dataFim: "2027-02-15",
+    descricao: "In\xEDcio da janela da 1\xAA Avalia\xE7\xE3o Diagn\xF3stica de Entrada (ADE) \u2014 per\xEDodo previsto de 15/02/2027 a 26/05/2027 (Calend\xE1rio Pedag\xF3gico SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  // --- MARÇO 2027 ---
+  {
+    titulo: "1\xBA Simulado SAEB (9\xBA Ano e 3\xAA S\xE9rie)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-03-08",
+    dataFim: "2027-03-12",
+    descricao: "Aplica\xE7\xE3o do 1\xBA Simulado SAEB (SSA) para turmas de 9\xBA Ano (EF) e 3\xAA S\xE9rie (EM) \u2014 08/03 a 12/03/2027.",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "Paix\xE3o de Cristo (Sexta-feira Santa)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-03-26",
+    dataFim: "2027-03-26",
+    descricao: "Feriado Nacional (FN) \u2014 Paix\xE3o de Cristo (26/03/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  // --- ABRIL 2027 ---
+  {
+    titulo: "1\xAA Prova Paulista (APP) e 2\xBA Simulado SAEB (3\xAA S\xE9rie)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-04-12",
+    dataFim: "2027-04-16",
+    descricao: "Aplica\xE7\xE3o da 1\xAA Prova Paulista (APP) e do 2\xBA Simulado SAEB (SSA) da 3\xAA S\xE9rie do Ensino M\xE9dio \u2014 12/04 a 16/04/2027.",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "Tiradentes (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-04-21",
+    dataFim: "2027-04-21",
+    descricao: "Feriado Nacional (FN) \u2014 Dia de Tiradentes (21/04/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Encerramento do 1\xBA Bimestre 2027",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2027-04-23",
+    dataFim: "2027-04-23",
+    descricao: "Encerramento oficial do 1\xBA Bimestre (50 dias letivos \u2014 Resolu\xE7\xE3o SEDUC n\xBA 80/2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "In\xEDcio do 2\xBA Bimestre 2027",
+    categoria: "Evento Escolar Geral",
+    dataInicio: "2027-04-26",
+    dataFim: "2027-04-26",
+    descricao: "In\xEDcio oficial do 2\xBA Bimestre Letivo (26/04/2027 a 06/07/2027 \u2014 50 dias letivos).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  // --- MAIO 2027 ---
+  {
+    titulo: "Dia Mundial do Trabalho (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-05-01",
+    dataFim: "2027-05-01",
+    descricao: "Feriado Nacional (FN) \u2014 Dia do Trabalho (01/05/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "OMASP \u2014 Olimp\xEDada de Matem\xE1tica (1\xAA Etapa)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-05-11",
+    dataFim: "2027-05-13",
+    descricao: "OMASP (OM) \u2014 Olimp\xEDada de Matem\xE1tica das Escolas Estaduais de S\xE3o Paulo (11/05 a 13/05/2027).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "SP.ACE 2027",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-05-14",
+    dataFim: "2027-05-14",
+    descricao: "SP.ACE \u2014 Calend\xE1rio Pedag\xF3gico SEDUC-SP (14/05/2027).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "OMASP \u2014 Aplica\xE7\xE3o 17/05",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-05-17",
+    dataFim: "2027-05-17",
+    descricao: "OMASP (OM) \u2014 Aplica\xE7\xE3o prevista para 17/05/2027 (Calend\xE1rio Pedag\xF3gico SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "2\xBA Simulado SAEB (9\xBA Ano) e 3\xBA Simulado SAEB (3\xAA S\xE9rie)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-05-17",
+    dataFim: "2027-05-21",
+    descricao: "Aplica\xE7\xE3o do 2\xBA Simulado SAEB (9\xBA Ano) e 3\xBA Simulado SAEB (3\xAA S\xE9rie) \u2014 SSA (17/05 a 21/05/2027).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "Corpus Christi e Ponto Facultativo (27 e 28/05)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-05-27",
+    dataFim: "2027-05-28",
+    descricao: "Corpus Christi (27/05 \u2014 FE/PTF) e emenda de Ponto Facultativo (28/05 \u2014 NLC/PTF). Sem aulas.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  // --- JUNHO 2027 ---
+  {
+    titulo: "2\xAA Prova Paulista (APP) e 4\xBA Simulado SAEB (3\xAA S\xE9rie)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-06-14",
+    dataFim: "2027-06-18",
+    descricao: "Aplica\xE7\xE3o da 2\xAA Prova Paulista (APP) e do 4\xBA Simulado SAEB da 3\xAA S\xE9rie (EM) \u2014 14/06 a 18/06/2027.",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "2\xAA Avalia\xE7\xE3o Diagn\xF3stica (ADE)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-06-28",
+    dataFim: "2027-07-02",
+    descricao: "Aplica\xE7\xE3o da 2\xAA Avalia\xE7\xE3o Diagn\xF3stica (ADE) \u2014 28/06 a 02/07/2027 (Calend\xE1rio Pedag\xF3gico SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  // --- JULHO 2027 ---
+  {
+    titulo: "Encerramento do 2\xBA Bimestre e 1\xBA Semestre 2027",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2027-07-06",
+    dataFim: "2027-07-06",
+    descricao: "Encerramento oficial do 2\xBA Bimestre (50 dias letivos) e do 1\xBA Semestre Letivo de 2027.",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "F\xE9rias Docentes (2\xBA Per\xEDodo \u2014 SEDUC-SP)",
+    categoria: "Recesso Escolar / Sem Aulas",
+    dataInicio: "2027-07-07",
+    dataFim: "2027-07-21",
+    descricao: "F\xE9rias docentes (F) de meio de ano \u2014 07/07/2027 a 21/07/2027 (Resolu\xE7\xE3o SEDUC n\xBA 80/2026).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Revolu\xE7\xE3o Constitucionalista de 1932 (Feriado Estadual)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-07-09",
+    dataFim: "2027-07-09",
+    descricao: "Feriado Estadual (FE) \u2014 Revolu\xE7\xE3o Constitucionalista de 1932 (09/07/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Replanejamento Escolar 2\xBA Semestre (REP)",
+    categoria: "Planejamento Escolar",
+    dataInicio: "2027-07-22",
+    dataFim: "2027-07-23",
+    descricao: "Replanejamento Escolar (REP) do 2\xBA Semestre \u2014 22 e 23/07/2027 (sem aulas para estudantes).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "In\xEDcio do 3\xBA Bimestre e 2\xBA Semestre 2027 (Acolhimento)",
+    categoria: "Acolhimento PEI",
+    dataInicio: "2027-07-26",
+    dataFim: "2027-07-26",
+    descricao: "Retorno \xE0s aulas do 2\xBA Semestre e in\xEDcio do 3\xBA Bimestre (26/07/2027 a 05/10/2027 \u2014 50 dias letivos) com Acolhimento PEI.",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  // --- AGOSTO 2027 ---
+  {
+    titulo: "Prova de Recupera\xE7\xE3o \u2014 1\xBA Semestre (RE)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-08-02",
+    dataFim: "2027-08-06",
+    descricao: "Aplica\xE7\xE3o da Prova de Recupera\xE7\xE3o (RE) referente ao 1\xBA Semestre \u2014 02/08 a 06/08/2027.",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "OMASP \u2014 Etapa 05/08",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-08-05",
+    dataFim: "2027-08-05",
+    descricao: "OMASP (OM) \u2014 Etapa prevista para 05/08/2027 (Calend\xE1rio Pedag\xF3gico SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "3\xBA Simulado SAEB (9\xBA Ano) e 5\xBA Simulado SAEB (3\xAA S\xE9rie)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-08-09",
+    dataFim: "2027-08-13",
+    descricao: "Aplica\xE7\xE3o do 3\xBA Simulado SAEB (9\xBA Ano) e 5\xBA Simulado SAEB (3\xAA S\xE9rie) \u2014 SSA (09/08 a 13/08/2027).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "Anivers\xE1rio de S\xE3o Bernardo do Campo (Feriado Municipal)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-08-20",
+    dataFim: "2027-08-20",
+    descricao: "Feriado Municipal (FM/FE) \u2014 Anivers\xE1rio de S\xE3o Bernardo do Campo (20/08/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "OLISP \u2014 Olimp\xEDada de L\xEDngua Portuguesa / Reda\xE7\xE3o (RD)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-08-24",
+    dataFim: "2027-08-27",
+    descricao: "OLISP (RD) \u2014 Olimp\xEDada de Reda\xE7\xE3o / L\xEDngua Portuguesa das Escolas Estaduais (24/08 a 27/08/2027).",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  // --- SETEMBRO 2027 ---
+  {
+    titulo: "Independ\xEAncia do Brasil (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-09-07",
+    dataFim: "2027-09-07",
+    descricao: "Feriado Nacional (FN) \u2014 Independ\xEAncia do Brasil (07/09/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "3\xAA Prova Paulista (APP) e 6\xBA Simulado SAEB (3\xAA S\xE9rie)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-09-20",
+    dataFim: "2027-09-24",
+    descricao: "Aplica\xE7\xE3o da 3\xAA Prova Paulista (APP) e do 6\xBA Simulado SAEB da 3\xAA S\xE9rie (EM) \u2014 20/09 a 24/09/2027.",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  // --- OUTUBRO 2027 ---
+  {
+    titulo: "Encerramento do 3\xBA Bimestre 2027",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2027-10-05",
+    dataFim: "2027-10-05",
+    descricao: "Encerramento oficial do 3\xBA Bimestre Letivo (50 dias letivos \u2014 Resolu\xE7\xE3o SEDUC n\xBA 80/2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "In\xEDcio do 4\xBA Bimestre 2027",
+    categoria: "Evento Escolar Geral",
+    dataInicio: "2027-10-06",
+    dataFim: "2027-10-06",
+    descricao: "In\xEDcio oficial do 4\xBA Bimestre Letivo (06/10/2027 a 22/12/2027 \u2014 50 dias letivos).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Nossa Senhora Aparecida (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-10-12",
+    dataFim: "2027-10-12",
+    descricao: "Feriado Nacional (FN) \u2014 Padroeira do Brasil (12/10/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Dia do Professor \u2014 Feriado Escolar (FES / Dia N\xE3o Letivo)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-10-15",
+    dataFim: "2027-10-15",
+    descricao: "Feriado Escolar (FES / NLC) \u2014 Dia do Professor (15/10/2027). Sem aulas.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "SAEB 2027 \u2014 Previs\xE3o (Avalia\xE7\xE3o Nacional)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-10-18",
+    dataFim: "2027-10-27",
+    descricao: "Per\xEDodo previsto para aplica\xE7\xE3o do SAEB (SAE) \u2014 18/10 a 27/10/2027.",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Dia do Servidor P\xFAblico (Ponto Facultativo)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-10-28",
+    dataFim: "2027-10-28",
+    descricao: "Ponto Facultativo (FE / PTF) \u2014 Dia do Servidor P\xFAblico (28/10/2027). Sem aulas.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  // --- NOVEMBRO 2027 ---
+  {
+    titulo: "Ponto Facultativo \u2014 V\xE9spera de Finados (Dia N\xE3o Letivo)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-11-01",
+    dataFim: "2027-11-01",
+    descricao: "Ponto Facultativo (PTF / NLC) \u2014 Emenda do feriado de Finados (01/11/2027). Sem aulas.",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Dia de Finados (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-11-02",
+    dataFim: "2027-11-02",
+    descricao: "Feriado Nacional (FN) \u2014 Finados (02/11/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Prov\xE3o Paulista Seriado \u2014 Etapa 1 (03 e 04/11)",
+    categoria: "Prov\xE3o Paulista",
+    dataInicio: "2027-11-03",
+    dataFim: "2027-11-04",
+    descricao: "Aplica\xE7\xE3o do Prov\xE3o Paulista Seriado \u2014 Etapa 1 (03/11 e 04/11/2027).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "SARESP 2027 \u2014 Aplica\xE7\xE3o (05/11)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-11-05",
+    dataFim: "2027-11-05",
+    descricao: "SARESP 2027 \u2014 Aplica\xE7\xE3o prevista em 05/11/2027 (Calend\xE1rio Pedag\xF3gico SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "ENEM 2027 \u2014 1\xBA Dia (Previs\xE3o)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-11-07",
+    dataFim: "2027-11-07",
+    descricao: "ENEM 2027 \u2014 Previs\xE3o do 1\xBA dia de provas (07/11/2027).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "SARESP 2027 \u2014 Aplica\xE7\xE3o (08/11)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-11-08",
+    dataFim: "2027-11-08",
+    descricao: "SARESP 2027 \u2014 Aplica\xE7\xE3o prevista em 08/11/2027 (Calend\xE1rio Pedag\xF3gico SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Prov\xE3o Paulista Seriado \u2014 Etapa 2 (09 a 12/11)",
+    categoria: "Prov\xE3o Paulista",
+    dataInicio: "2027-11-09",
+    dataFim: "2027-11-12",
+    descricao: "Aplica\xE7\xE3o do Prov\xE3o Paulista Seriado \u2014 Etapa 2 (09/11 a 12/11/2027).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "ENEM 2027 \u2014 2\xBA Dia (Previs\xE3o)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-11-14",
+    dataFim: "2027-11-14",
+    descricao: "ENEM 2027 \u2014 Previs\xE3o do 2\xBA dia de provas (14/11/2027).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Proclama\xE7\xE3o da Rep\xFAblica (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-11-15",
+    dataFim: "2027-11-15",
+    descricao: "Feriado Nacional (FN) \u2014 Proclama\xE7\xE3o da Rep\xFAblica (15/11/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Prov\xE3o Paulista Seriado \u2014 Etapa 3 (16 e 17/11)",
+    categoria: "Prov\xE3o Paulista",
+    dataInicio: "2027-11-16",
+    dataFim: "2027-11-17",
+    descricao: "Aplica\xE7\xE3o do Prov\xE3o Paulista Seriado \u2014 Etapa 3 (16/11 e 17/11/2027).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "SARESP 2027 \u2014 Per\xEDodo Principal (18/11 a 03/12)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-11-18",
+    dataFim: "2027-12-03",
+    descricao: "SARESP 2027 \u2014 Aplica\xE7\xE3o principal (18/11 a 03/12/2027 \u2014 Calend\xE1rio Pedag\xF3gico SEDUC-SP).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Dia da Consci\xEAncia Negra (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-11-20",
+    dataFim: "2027-11-20",
+    descricao: "Feriado Nacional (FN) \u2014 Dia Nacional de Zumbi e da Consci\xEAncia Negra (20/11/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  // --- DEZEMBRO 2027 ---
+  {
+    titulo: "Prova de Recupera\xE7\xE3o \u2014 2\xBA Semestre (RE)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-12-06",
+    dataFim: "2027-12-10",
+    descricao: "Aplica\xE7\xE3o da Prova de Recupera\xE7\xE3o (RE) do 2\xBA Semestre \u2014 06/12 a 10/12/2027.",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "Prov\xE3o Paulista Seriado \u2014 Etapa 4 (09 e 10/12)",
+    categoria: "Prov\xE3o Paulista",
+    dataInicio: "2027-12-09",
+    dataFim: "2027-12-10",
+    descricao: "Aplica\xE7\xE3o do Prov\xE3o Paulista Seriado \u2014 Etapa 4 (09/12 e 10/12/2027).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "3\xAA Avalia\xE7\xE3o Diagn\xF3stica (ADE)",
+    categoria: "Avalia\xE7\xF5es & Provas",
+    dataInicio: "2027-12-13",
+    dataFim: "2027-12-17",
+    descricao: "Aplica\xE7\xE3o da 3\xAA Avalia\xE7\xE3o Diagn\xF3stica (ADE) \u2014 13/12 a 17/12/2027.",
+    naoLetivo: false,
+    atribuirA: "PROFESSORES"
+  },
+  {
+    titulo: "Encerramento do 4\xBA Bimestre e Ano Letivo 2027",
+    categoria: "Conselho de Classe & S\xE9rie",
+    dataInicio: "2027-12-22",
+    dataFim: "2027-12-22",
+    descricao: "Encerramento oficial do 4\xBA Bimestre (50 dias letivos) e do Ano Letivo de 2027 (200 dias letivos \u2014 Resolu\xE7\xE3o SEDUC n\xBA 80/2026).",
+    naoLetivo: false,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Recesso Escolar de Fim de Ano (23 a 31/12)",
+    categoria: "Recesso Escolar / Sem Aulas",
+    dataInicio: "2027-12-23",
+    dataFim: "2027-12-31",
+    descricao: "Recesso escolar (RE) de final de ano \u2014 23/12/2027 a 31/12/2027 (Resolu\xE7\xE3o SEDUC n\xBA 80/2026).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  },
+  {
+    titulo: "Natal (Feriado Nacional)",
+    categoria: "Feriado / Ponto Facultativo",
+    dataInicio: "2027-12-25",
+    dataFim: "2027-12-25",
+    descricao: "Feriado Nacional (FN) \u2014 Natal (25/12/2027).",
+    naoLetivo: true,
+    atribuirA: "TODA A EQUIPE"
+  }
+];
+function obterBimestresPadraoPorAno(ano = 2026) {
+  const y = Number(ano) || 2026;
+  if (y === 2026) return BIMESTRES_OFICIAIS_2026.map((b) => ({ ...b }));
+  if (y === 2027) return BIMESTRES_OFICIAIS_2027.map((b) => ({ ...b }));
+  const yStr = String(y);
+  return BIMESTRES_OFICIAIS_2027.map((b) => ({
+    ...b,
+    inicio: b.inicio.replace(/^2027-/, `${yStr}-`),
+    fim: b.fim.replace(/^2027-/, `${yStr}-`),
+    descricao: String(b.descricao || "").replace(/2027/g, yStr)
+  }));
+}
+function obterMarcosCalendarioPorAno(ano = 2026) {
+  const y = Number(ano) || 2026;
+  if (y === 2026) return MARCOS_OFICIAIS_CALENDARIO_2026.map((m) => ({ ...m }));
+  if (y === 2027) return MARCOS_OFICIAIS_CALENDARIO_2027.map((m) => ({ ...m }));
+  const yStr = String(y);
+  return MARCOS_OFICIAIS_CALENDARIO_2027.map((m) => ({
+    ...m,
+    titulo: m.titulo.replace(/2027/g, yStr),
+    dataInicio: m.dataInicio.replace(/^2027-/, `${yStr}-`),
+    dataFim: m.dataFim.replace(/^2027-/, `${yStr}-`),
+    descricao: m.descricao.replace(/2027/g, yStr)
+  }));
+}
+function normalizarBimestresDoAno(custom, ano = 2026) {
+  const base = obterBimestresPadraoPorAno(ano);
+  if (!Array.isArray(custom) || custom.length === 0) {
+    return base;
+  }
+  return base.map((def) => {
+    const found = custom.find((c) => c && String(c.key || "").toUpperCase() === def.key);
+    const inicio = found?.inicio && /^\d{4}-\d{2}-\d{2}$/.test(found.inicio) ? found.inicio : def.inicio;
+    const fim = found?.fim && /^\d{4}-\d{2}-\d{2}$/.test(found.fim) ? found.fim : def.fim;
+    return {
+      ...def,
+      inicio,
+      fim: fim >= inicio ? fim : def.fim,
+      descricao: found?.descricao || def.descricao
+    };
+  });
+}
+function normalizarDiaSemanaParaChave(raw) {
+  const s = String(raw || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  if (!s) return null;
+  if (s.startsWith("seg")) return "segunda";
+  if (s.startsWith("ter")) return "terca";
+  if (s.startsWith("qua")) return "quarta";
+  if (s.startsWith("qui")) return "quinta";
+  if (s.startsWith("sex")) return "sexta";
+  return null;
+}
+
+// src/server/equipamentosRoutes.ts
+var COL_ITENS = "equipamentos";
+var COL_KITS = "equipamentos_kits";
+var COL_EMPRESTIMOS = "equipamentos_emprestimos";
+var SEED_META_KEY = "equipamentos_seed_csv_2026_v1";
+var GESTAO_ROLES = /* @__PURE__ */ new Set(["DIRETOR", "VICE_DIRETOR", "CGPG", "SENIOR_GOE"]);
+var OPERADOR_ROLES = /* @__PURE__ */ new Set(["DIRETOR", "VICE_DIRETOR", "CGPG", "SENIOR_GOE", "PAAC", "SECRETARIA"]);
+var CACHE_TTL_MS2 = 12e4;
+var itensCache = null;
+var kitsCache = null;
+var seedCheckedInMemory = false;
+function invalidateItensCache() {
+  itensCache = null;
+}
+function invalidateKitsCache() {
+  kitsCache = null;
+}
+function cleanStr(val, maxLen) {
+  return String(val ?? "").trim().slice(0, maxLen);
+}
+function cleanDateIso(val) {
+  const s = String(val ?? "").trim();
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : "";
+}
+function cleanAulasArray(raw) {
+  if (!Array.isArray(raw)) return [];
+  const nums = raw.map((n) => Number.parseInt(String(n), 10)).filter((n) => Number.isFinite(n) && n >= 1 && n <= 14);
+  return Array.from(new Set(nums)).sort((a, b) => a - b);
+}
+function normNameCompare(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\b(prof[aª]?\.?|professor[a]?)\b/g, "").replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+}
+function isSameSolicitante(a, b) {
+  const na = normNameCompare(a);
+  const nb = normNameCompare(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 5 && nb.length >= 5 && (na.includes(nb) || nb.includes(na))) return true;
+  const pa = na.split(" ").filter((w) => w.length >= 3);
+  const pb = nb.split(" ").filter((w) => w.length >= 3);
+  if (pa.length >= 2 && pb.length >= 2 && pa[0] === pb[0] && pa[pa.length - 1] === pb[pb.length - 1]) {
+    return true;
+  }
+  return false;
+}
+function sanitizeEquipamentoPayload(body) {
+  const fabricante = cleanStr(body?.fabricante, 120);
+  const modelo = cleanStr(body?.modelo, 180);
+  const nomeRaw = cleanStr(body?.nome, 250);
+  const nome = nomeRaw || (fabricante && modelo ? `${fabricante} ${modelo}`.trim() : modelo || fabricante || "Equipamento");
+  const patrimonio = cleanStr(body?.patrimonio || body?.numeroSerie, 120);
+  const numeroSerie = cleanStr(body?.numeroSerie || body?.patrimonio, 120);
+  const categoria = cleanStr(body?.categoria || "Outros", 100) || "Outros";
+  const statusEquipamento = normalizarStatusEquipamento(body?.statusEquipamento || body?.status || "Ativo");
+  const estadoConservacao = cleanStr(body?.estadoConservacao || "Bom", 200) || "Bom";
+  const localizacao = cleanStr(body?.localizacao, 200);
+  const qtdParsed = Number.parseInt(String(body?.quantidade ?? 1), 10);
+  const quantidade = Number.isFinite(qtdParsed) && qtdParsed >= 0 && qtdParsed <= 1e4 ? qtdParsed : 1;
+  const usoPermanente = Boolean(body?.usoPermanente);
+  return {
+    nome,
+    patrimonio,
+    numeroSerie,
+    categoria,
+    fabricante,
+    modelo,
+    statusEquipamento,
+    estadoConservacao,
+    localizacao,
+    quantidade,
+    avaliacaoTecnica: cleanStr(body?.avaliacaoTecnica, 300),
+    usoPermanente,
+    responsavelPermanente: usoPermanente ? cleanStr(body?.responsavelPermanente, 200) : "",
+    localPermanente: usoPermanente ? cleanStr(body?.localPermanente, 200) : "",
+    motivoUsoPermanente: usoPermanente ? cleanStr(body?.motivoUsoPermanente, 500) : "",
+    observacoes: cleanStr(body?.observacoes, 1500)
+  };
+}
+function sanitizeKitPayload(body) {
+  const totalParsed = Number.parseInt(String(body?.totalItens ?? 1), 10);
+  const totalItens = Number.isFinite(totalParsed) && totalParsed > 0 && totalParsed <= 500 ? totalParsed : 1;
+  const status = body?.status === "Inativo" ? "Inativo" : "Ativo";
+  return {
+    nome: cleanStr(body?.nome, 250),
+    descricao: cleanStr(body?.descricao, 1e3),
+    categoria: cleanStr(body?.categoria || "Chromebooks", 100) || "Outros",
+    totalItens,
+    status
+  };
+}
+function isNonSchoolAgendaEvent(ev) {
+  const cat = String(ev?.categoria || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const tit = String(ev?.titulo || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (ev?.naoLetivo === true) return true;
+  return cat.includes("feriado") || cat.includes("facultativo") || cat.includes("recesso") || cat.includes("sem aula") || cat.includes("suspens") || cat.includes("ferias") || cat.includes("planejamento") || tit.includes("feriado") || tit.includes("recesso") || tit.includes("sem aula") || tit.includes("replanejamento");
+}
+function expandRangeIso(startIso, endIso) {
+  const s = cleanDateIso(startIso);
+  const e = cleanDateIso(endIso || startIso);
+  if (!s || !e || e < s) return [];
+  const out = [];
+  const cur = /* @__PURE__ */ new Date(`${s}T12:00:00Z`);
+  const end = /* @__PURE__ */ new Date(`${e}T12:00:00Z`);
+  let guard = 0;
+  while (cur <= end && guard < 120) {
+    out.push(cur.toISOString().slice(0, 10));
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    guard++;
+  }
+  return out;
+}
+async function obterMapaDiasNaoLetivos(startIso, endIso) {
+  const mapa = /* @__PURE__ */ new Map();
+  const anoInicio = Number(startIso.slice(0, 4)) || 2026;
+  const anoFim = Number(endIso.slice(0, 4)) || anoInicio;
+  for (let ano = anoInicio; ano <= Math.min(anoFim, anoInicio + 2); ano++) {
+    const marcos = obterMarcosCalendarioPorAno(ano);
+    for (const m of marcos) {
+      if (!m.naoLetivo) continue;
+      for (const d of expandRangeIso(m.dataInicio, m.dataFim)) {
+        if (d >= startIso && d <= endIso && !mapa.has(d)) {
+          mapa.set(d, m.titulo);
+        }
+      }
+    }
+  }
+  try {
+    const db = await getDatabase();
+    const eventos = await db.collection("agenda_eventos").find({ encerradoNaVirada: { $ne: true } }).project({ titulo: 1, categoria: 1, dataInicio: 1, dataFim: 1, data: 1, naoLetivo: 1 }).limit(500).toArray();
+    for (const ev of eventos) {
+      if (!isNonSchoolAgendaEvent(ev)) continue;
+      const dIni = cleanDateIso(ev.dataInicio || ev.data);
+      const dFim = cleanDateIso(ev.dataFim || ev.dataInicio || ev.data);
+      if (!dIni) continue;
+      for (const d of expandRangeIso(dIni, dFim || dIni)) {
+        if (d >= startIso && d <= endIso && !mapa.has(d)) {
+          mapa.set(d, cleanStr(ev.titulo || ev.categoria || "Dia n\xE3o letivo", 120));
+        }
+      }
+    }
+  } catch {
+  }
+  return mapa;
+}
+function generateRecurringDates(startIso, endIso, weekdays, naoLetivosMap, pularFeriados, maxOccurrences = 60) {
+  const start = /* @__PURE__ */ new Date(`${startIso}T12:00:00Z`);
+  const end = /* @__PURE__ */ new Date(`${endIso}T12:00:00Z`);
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) {
+    return { validDates: [], skippedHolidays: [] };
+  }
+  const validDays = new Set(weekdays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6));
+  if (validDays.size === 0) return { validDates: [startIso], skippedHolidays: [] };
+  const validDates = [];
+  const skippedHolidays = [];
+  const cursor = new Date(start);
+  let safety = 0;
+  while (cursor <= end && validDates.length < maxOccurrences && safety < 400) {
+    if (validDays.has(cursor.getUTCDay())) {
+      const iso = cursor.toISOString().slice(0, 10);
+      const motivoFeriado = naoLetivosMap.get(iso);
+      if (pularFeriados && motivoFeriado) {
+        skippedHolidays.push({ data: iso, motivo: motivoFeriado });
+      } else {
+        validDates.push(iso);
+      }
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    safety++;
+  }
+  return { validDates, skippedHolidays };
+}
+function buildDedupeKey(item) {
+  const serial = String(item.numeroSerie || item.patrimonio || "").trim().toUpperCase().replace(/\s+/g, "");
+  if (serial && serial.length >= 4 && !["SS01", "SS2", "SS03", "SS04", "S/N", "SEM"].includes(serial)) {
+    return `SER:${serial}`;
+  }
+  const nome = String(item.nome || item.modelo || "").trim().toUpperCase();
+  const loc = String(item.localizacao || "").trim().toUpperCase();
+  return `NM:${nome}|${serial}|${loc}`;
+}
+async function ensureEquipamentosBaseSeeded() {
+  if (seedCheckedInMemory) return;
+  seedCheckedInMemory = true;
+  try {
+    const db = await getDatabase();
+    const metaCol = db.collection("sistema_meta");
+    const already = await metaCol.findOne({ chave: SEED_META_KEY });
+    if (already) return;
+    const col = db.collection(COL_ITENS);
+    const existingCount = await col.countDocuments();
+    if (existingCount > 0) {
+      await metaCol.updateOne(
+        { chave: SEED_META_KEY },
+        { $set: { chave: SEED_META_KEY, executadoEm: (/* @__PURE__ */ new Date()).toISOString(), status: "already_populated" } },
+        { upsert: true }
+      );
+      return;
+    }
+    const baseDir = path.resolve(process.cwd(), "public", "assets", "aistudio");
+    const targetFile = path.resolve(baseDir, "backup_equipamentos_2026-12-21_54494948.csv");
+    if (!targetFile.startsWith(baseDir + path.sep) || !fs.existsSync(targetFile)) {
+      return;
+    }
+    const csvText = fs.readFileSync(targetFile, "utf8");
+    const parsed = parseEquipamentosCsvText(csvText);
+    if (parsed.length === 0) return;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const docs = parsed.map((raw) => ({
+      ...sanitizeEquipamentoPayload(raw),
+      createdAt: now,
+      updatedAt: now
+    }));
+    await col.insertMany(docs);
+    invalidateItensCache();
+    await metaCol.updateOne(
+      { chave: SEED_META_KEY },
+      { $set: { chave: SEED_META_KEY, executadoEm: now, totalInserido: docs.length } },
+      { upsert: true }
+    );
+    console.log(`[Equipamentos] Invent\xE1rio base CSV carregado automaticamente: ${docs.length} itens.`);
+  } catch (err) {
+    seedCheckedInMemory = false;
+    console.warn("[Equipamentos] Aviso ao carregar invent\xE1rio base CSV:", err?.message || err);
+  }
+}
+async function loadAllItensCached() {
+  if (!seedCheckedInMemory) {
+    await ensureEquipamentosBaseSeeded();
+  }
+  if (itensCache && Date.now() - itensCache.at < CACHE_TTL_MS2) {
+    return itensCache.data;
+  }
+  const db = await getDatabase();
+  const docs = await db.collection(COL_ITENS).find({}).sort({ nome: 1 }).toArray();
+  const formatted = docs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+  itensCache = { data: formatted, at: Date.now() };
+  return formatted;
+}
+async function loadAllKitsCached() {
+  if (kitsCache && Date.now() - kitsCache.at < CACHE_TTL_MS2) {
+    return kitsCache.data;
+  }
+  const db = await getDatabase();
+  const docs = await db.collection(COL_KITS).find({}).sort({ nome: 1 }).toArray();
+  const formatted = docs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+  kitsCache = { data: formatted, at: Date.now() };
+  return formatted;
+}
+function hasScheduleOverlap(a, b) {
+  if (a.dataRetirada > b.dataDevolucao || b.dataRetirada > a.dataDevolucao) {
+    return false;
+  }
+  const aulasA = Array.isArray(a.aulas) ? a.aulas : [];
+  const aulasB = Array.isArray(b.aulas) ? b.aulas : [];
+  if (aulasA.length > 0 && aulasB.length > 0) {
+    return aulasA.some((x) => aulasB.includes(x));
+  }
+  const tA = String(a.turno || "").trim().toLowerCase();
+  const tB = String(b.turno || "").trim().toLowerCase();
+  if (tA && tB && tA !== "integral" && tB !== "integral" && tA !== tB) {
+    return false;
+  }
+  return true;
+}
+function registerEquipamentosRoutes(app2, deps) {
+  const { resolveRealAuthenticatedUser: resolveRealAuthenticatedUser2, normalizarRoleBackend: normalizarRoleBackend2 } = deps;
+  async function requireAuthUser(req, res) {
+    const user = await resolveRealAuthenticatedUser2(req);
+    if (!user) {
+      res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria. Fa\xE7a login novamente." });
+      return null;
+    }
+    return {
+      ...user,
+      realRole: normalizarRoleBackend2(user.realRole)
+    };
+  }
+  function ensureWritable(user, res) {
+    if (user.realRole === "SUPERVISOR_ENSINO") {
+      res.status(403).json({ error: "Perfil Supervisor de Ensino possui acesso somente leitura." });
+      return false;
+    }
+    return true;
+  }
+  function ensureOperador(user, res) {
+    if (!ensureWritable(user, res)) return false;
+    if (!OPERADOR_ROLES.has(user.realRole)) {
+      res.status(403).json({ error: "Acesso restrito \xE0 Gest\xE3o, PAAC ou Secretaria para esta opera\xE7\xE3o." });
+      return false;
+    }
+    return true;
+  }
+  function ensureGestao(user, res) {
+    if (!ensureWritable(user, res)) return false;
+    if (!GESTAO_ROLES.has(user.realRole)) {
+      res.status(403).json({ error: "Acesso restrito \xE0 Gest\xE3o Escolar (Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG ou GOE)." });
+      return false;
+    }
+    return true;
+  }
+  app2.get("/api/equipamentos/resumo-painel", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const hoje = getHojeIsoSP();
+      const [itens, kits, db] = await Promise.all([
+        loadAllItensCached(),
+        loadAllKitsCached(),
+        getDatabase()
+      ]);
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const [pendentesDocs, devolvidosHojeCount] = await Promise.all([
+        empCol.find({ status: "Pendente" }).sort({ dataDevolucao: 1, dataRetirada: 1 }).toArray(),
+        empCol.countDocuments({ status: "Devolvido", dataDevolucaoReal: hoje })
+      ]);
+      const pendentes = pendentesDocs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      let emUsoAgora = 0;
+      let paraEntregarHoje = 0;
+      let atrasados = 0;
+      for (const e of pendentes) {
+        if (e.dataDevolucao && e.dataDevolucao < hoje) {
+          atrasados++;
+        } else if (e.retirado) {
+          emUsoAgora++;
+        } else if (e.dataRetirada === hoje || e.dataRetirada <= hoje && e.dataDevolucao >= hoje) {
+          paraEntregarHoje++;
+        }
+      }
+      let totalEstoque = 0;
+      let ativosLiberados = 0;
+      let usoPermanente = 0;
+      let manutencao = 0;
+      let inativos = 0;
+      for (const it of itens) {
+        const q = Number(it.quantidade || 1);
+        totalEstoque += q;
+        if (it.usoPermanente) {
+          usoPermanente += q;
+        } else if (it.statusEquipamento === "Manuten\xE7\xE3o") {
+          manutencao += q;
+        } else if (it.statusEquipamento === "Inativo") {
+          inativos += q;
+        } else {
+          ativosLiberados += q;
+        }
+      }
+      res.json({
+        hoje,
+        emUsoAgora,
+        paraEntregarHoje,
+        atrasados,
+        devolvidosHoje: devolvidosHojeCount,
+        totalEstoque,
+        ativosLiberados,
+        usoPermanente,
+        manutencao,
+        inativos,
+        totalKits: kits.length
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro no resumo-painel:", err);
+      res.status(500).json({ error: "Erro ao carregar resumo do m\xF3dulo de equipamentos." });
+    }
+  });
+  app2.get("/api/equipamentos/resumo-inicio", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const hoje = getHojeIsoSP();
+      const nomeRef = cleanStr(req.query.nome || user.nome || "", 150);
+      const emailRef = cleanStr(req.query.email || user.email || "", 150).toLowerCase();
+      const [itens, db] = await Promise.all([loadAllItensCached(), getDatabase()]);
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const [pendentesDocs, devolvidosHoje] = await Promise.all([
+        empCol.find({ status: "Pendente", dataRetirada: { $lte: hoje } }).sort({ dataDevolucao: 1, dataRetirada: 1 }).limit(200).toArray(),
+        empCol.countDocuments({ status: "Devolvido", dataDevolucaoReal: hoje })
+      ]);
+      const pendentes = pendentesDocs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      let emUsoAgora = 0;
+      let paraEntregarHoje = 0;
+      let atrasados = 0;
+      const atrasadosLista = [];
+      const hojeLista = [];
+      for (const e of pendentes) {
+        if (e.dataDevolucao && e.dataDevolucao < hoje) {
+          atrasados++;
+          atrasadosLista.push(e);
+        } else if (e.retirado) {
+          emUsoAgora++;
+          hojeLista.push(e);
+        } else if (e.dataRetirada <= hoje && e.dataDevolucao >= hoje) {
+          paraEntregarHoje++;
+          hojeLista.push(e);
+        }
+      }
+      const manutencao = itens.filter((it) => !it.usoPermanente && it.statusEquipamento === "Manuten\xE7\xE3o").length;
+      const pertenceAoUsuario = (e) => {
+        if (emailRef && (e.solicitanteEmail === emailRef || e.createdByEmail === emailRef)) return true;
+        if (nomeRef && isSameSolicitante(e.solicitante, nomeRef)) return true;
+        return false;
+      };
+      const minhasReservasHoje = hojeLista.filter(pertenceAoUsuario);
+      const meusAtrasados = atrasadosLista.filter(pertenceAoUsuario);
+      res.json({
+        hoje,
+        contadores: {
+          emUsoAgora,
+          paraEntregarHoje,
+          atrasados,
+          devolvidosHoje,
+          manutencao
+        },
+        minhasReservasHoje,
+        meusAtrasados,
+        alertasAtrasados: atrasadosLista.slice(0, 8),
+        reservasHojeTodas: hojeLista.slice(0, 40)
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro no resumo-inicio:", err);
+      res.status(500).json({ error: "Erro ao carregar resumo inicial de equipamentos." });
+    }
+  });
+  app2.get("/api/equipamentos/disponibilidade", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const data = cleanDateIso(req.query.data || getHojeIsoSP());
+      const dataFim = cleanDateIso(req.query.dataFim || data) || data;
+      const turno = cleanStr(req.query.turno || "Manh\xE3", 50);
+      const excludeId = cleanStr(req.query.excludeId || "", 128);
+      const aulasRaw = String(req.query.aulas || "").split(",").map((x) => Number.parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 1 && n <= 14);
+      if (!data) return res.status(400).json({ error: "Data inv\xE1lida." });
+      const db = await getDatabase();
+      const docs = await db.collection(COL_EMPRESTIMOS).find({
+        status: "Pendente",
+        dataRetirada: { $lte: dataFim },
+        dataDevolucao: { $gte: data }
+      }).toArray();
+      const ocupados = {};
+      for (const raw of docs) {
+        const e = formatMongoDoc(raw);
+        if (!e || excludeId && e.id === excludeId) continue;
+        if (hasScheduleOverlap(
+          { dataRetirada: data, dataDevolucao: dataFim, turno, aulas: aulasRaw },
+          { dataRetirada: e.dataRetirada, dataDevolucao: e.dataDevolucao, turno: e.turno, aulas: e.aulas }
+        )) {
+          if (!ocupados[e.equipamentoId]) {
+            ocupados[e.equipamentoId] = {
+              id: e.id,
+              solicitante: e.solicitante,
+              turmaOuSala: e.turmaOuSala,
+              turno: e.turno,
+              aulas: Array.isArray(e.aulas) ? e.aulas : [],
+              dataRetirada: e.dataRetirada
+            };
+          }
+        }
+      }
+      res.json({ data, dataFim, turno, aulas: aulasRaw, ocupados });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao verificar disponibilidade:", err);
+      res.status(500).json({ error: "Erro ao consultar disponibilidade." });
+    }
+  });
+  app2.get("/api/equipamentos/dias-nao-letivos", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const inicio = cleanDateIso(req.query.inicio || getHojeIsoSP());
+      const fim = cleanDateIso(req.query.fim || inicio);
+      if (!inicio || !fim || fim < inicio) {
+        return res.json({ dias: {} });
+      }
+      const mapa = await obterMapaDiasNaoLetivos(inicio, fim);
+      const dias = {};
+      mapa.forEach((motivo, iso) => {
+        dias[iso] = motivo;
+      });
+      res.json({ dias });
+    } catch (err) {
+      console.error("[Equipamentos] Erro em dias-nao-letivos:", err);
+      res.status(500).json({ error: "Erro ao consultar calend\xE1rio escolar." });
+    }
+  });
+  app2.get("/api/equipamentos/por-dia", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const data = cleanDateIso(req.query.data || getHojeIsoSP());
+      if (!data) return res.status(400).json({ error: "Data inv\xE1lida." });
+      const db = await getDatabase();
+      const docs = await db.collection(COL_EMPRESTIMOS).find({
+        status: "Pendente",
+        dataRetirada: { $lte: data },
+        dataDevolucao: { $gte: data }
+      }).sort({ createdAt: -1 }).limit(150).toArray();
+      const items = docs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      res.json({ data, items });
+    } catch (err) {
+      console.error("[Equipamentos] Erro em por-dia:", err);
+      res.status(500).json({ error: "Erro ao consultar reservas do dia." });
+    }
+  });
+  app2.get("/api/equipamentos/itens", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const itens = await loadAllItensCached();
+      res.json({ items: itens, total: itens.length });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao listar itens:", err);
+      res.status(500).json({ error: "Erro ao listar invent\xE1rio de equipamentos." });
+    }
+  });
+  app2.post("/api/equipamentos/itens", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+      const payload = sanitizeEquipamentoPayload(req.body);
+      if (!payload.nome) {
+        return res.status(400).json({ error: "Nome ou modelo do equipamento \xE9 obrigat\xF3rio." });
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const db = await getDatabase();
+      const docToInsert = {
+        ...payload,
+        createdAt: now,
+        updatedAt: now
+      };
+      const result = await db.collection(COL_ITENS).insertOne(docToInsert);
+      invalidateItensCache();
+      res.status(201).json({
+        item: {
+          ...docToInsert,
+          id: result.insertedId.toHexString()
+        }
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao criar equipamento:", err);
+      res.status(500).json({ error: "Erro ao cadastrar equipamento." });
+    }
+  });
+  app2.put("/api/equipamentos/itens/:id", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+      const itemId = cleanStr(req.params.id, 128);
+      if (!itemId) return res.status(400).json({ error: "ID inv\xE1lido." });
+      const payload = sanitizeEquipamentoPayload(req.body);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const db = await getDatabase();
+      const query = buildDocumentQuery(itemId);
+      const updated = await db.collection(COL_ITENS).findOneAndUpdate(
+        query,
+        { $set: { ...payload, updatedAt: now } },
+        { returnDocument: "after" }
+      );
+      if (!updated) {
+        return res.status(404).json({ error: "Equipamento n\xE3o encontrado." });
+      }
+      invalidateItensCache();
+      res.json({ item: formatMongoDoc(updated) });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao atualizar equipamento:", err);
+      res.status(500).json({ error: "Erro ao atualizar equipamento." });
+    }
+  });
+  app2.delete("/api/equipamentos/itens/:id", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+      const itemId = cleanStr(req.params.id, 128);
+      if (!itemId) return res.status(400).json({ error: "ID inv\xE1lido." });
+      const db = await getDatabase();
+      const result = await db.collection(COL_ITENS).deleteOne(buildDocumentQuery(itemId));
+      if (!result.deletedCount) {
+        return res.status(404).json({ error: "Equipamento n\xE3o encontrado." });
+      }
+      invalidateItensCache();
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao excluir equipamento:", err);
+      res.status(500).json({ error: "Erro ao excluir equipamento." });
+    }
+  });
+  app2.post("/api/equipamentos/itens/lote-status", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map((x) => cleanStr(x, 128)).filter(Boolean) : [];
+      if (ids.length === 0 || ids.length > 500) {
+        return res.status(400).json({ error: "Selecione entre 1 e 500 itens." });
+      }
+      const statusEquipamento = normalizarStatusEquipamento(req.body?.statusEquipamento);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const db = await getDatabase();
+      const ops = ids.map((id) => ({
+        updateOne: {
+          filter: buildDocumentQuery(id),
+          update: { $set: { statusEquipamento, updatedAt: now } }
+        }
+      }));
+      const r = await db.collection(COL_ITENS).bulkWrite(ops, { ordered: false });
+      invalidateItensCache();
+      res.json({ ok: true, modified: r.modifiedCount });
+    } catch (err) {
+      console.error("[Equipamentos] Erro no lote-status:", err);
+      res.status(500).json({ error: "Erro ao atualizar status em lote." });
+    }
+  });
+  app2.get("/api/equipamentos/kits", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const kits = await loadAllKitsCached();
+      res.json({ kits, total: kits.length });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao listar kits:", err);
+      res.status(500).json({ error: "Erro ao listar kits." });
+    }
+  });
+  app2.post("/api/equipamentos/kits", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+      const payload = sanitizeKitPayload(req.body);
+      if (!payload.nome) {
+        return res.status(400).json({ error: "Nome do kit \xE9 obrigat\xF3rio." });
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const db = await getDatabase();
+      const docToInsert = { ...payload, createdAt: now, updatedAt: now };
+      const r = await db.collection(COL_KITS).insertOne(docToInsert);
+      invalidateKitsCache();
+      res.status(201).json({
+        kit: { ...docToInsert, id: r.insertedId.toHexString() }
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao criar kit:", err);
+      res.status(500).json({ error: "Erro ao cadastrar kit." });
+    }
+  });
+  app2.put("/api/equipamentos/kits/:id", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+      const kitId = cleanStr(req.params.id, 128);
+      const payload = sanitizeKitPayload(req.body);
+      if (!payload.nome) {
+        return res.status(400).json({ error: "Nome do kit \xE9 obrigat\xF3rio." });
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const db = await getDatabase();
+      const updated = await db.collection(COL_KITS).findOneAndUpdate(
+        buildDocumentQuery(kitId),
+        { $set: { ...payload, updatedAt: now } },
+        { returnDocument: "after" }
+      );
+      if (!updated) return res.status(404).json({ error: "Kit n\xE3o encontrado." });
+      invalidateKitsCache();
+      res.json({ kit: formatMongoDoc(updated) });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao atualizar kit:", err);
+      res.status(500).json({ error: "Erro ao atualizar kit." });
+    }
+  });
+  app2.delete("/api/equipamentos/kits/:id", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+      const kitId = cleanStr(req.params.id, 128);
+      const db = await getDatabase();
+      const r = await db.collection(COL_KITS).deleteOne(buildDocumentQuery(kitId));
+      if (!r.deletedCount) return res.status(404).json({ error: "Kit n\xE3o encontrado." });
+      invalidateKitsCache();
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao excluir kit:", err);
+      res.status(500).json({ error: "Erro ao excluir kit." });
+    }
+  });
+  app2.get("/api/equipamentos/emprestimos", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const modo = cleanStr(req.query.modo || "painel", 30);
+      const mes = cleanStr(req.query.mes, 7);
+      const busca = cleanStr(req.query.busca, 120);
+      const limitRaw = Number.parseInt(String(req.query.limit || "200"), 10);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 500) : 200;
+      const hoje = getHojeIsoSP();
+      const db = await getDatabase();
+      const col = db.collection(COL_EMPRESTIMOS);
+      const filter = {};
+      if (modo === "painel") {
+        filter.$or = [
+          { status: "Pendente", dataRetirada: { $lte: hoje } },
+          { status: "Pendente", retirado: true },
+          { status: "Devolvido", dataDevolucaoReal: hoje }
+        ];
+      } else if (modo === "historico") {
+        filter.status = "Devolvido";
+      } else if (modo === "todos" && /^\d{4}-\d{2}$/.test(mes)) {
+        const startMonth = `${mes}-01`;
+        const endMonth = `${mes}-31`;
+        filter.$or = [
+          { dataRetirada: { $gte: startMonth, $lte: endMonth } },
+          { dataDevolucao: { $gte: startMonth, $lte: endMonth } }
+        ];
+      }
+      if (busca) {
+        const escaped = busca.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const regex = new RegExp(escaped, "i");
+        const searchClause = {
+          $or: [
+            { equipamentoNome: regex },
+            { kitNome: regex },
+            { solicitante: regex },
+            { turmaOuSala: regex },
+            { observacoes: regex }
+          ]
+        };
+        if (filter.$or) {
+          const existingOr = filter.$or;
+          delete filter.$or;
+          filter.$and = [{ $or: existingOr }, searchClause];
+        } else {
+          Object.assign(filter, searchClause);
+        }
+      }
+      const sortSpec = modo === "historico" ? { dataDevolucaoReal: -1, updatedAt: -1 } : { dataRetirada: 1, dataDevolucao: 1, createdAt: -1 };
+      const docs = await col.find(filter).sort(sortSpec).limit(limit).toArray();
+      const items = docs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      res.json({ items, total: items.length, hoje });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao listar empr\xE9stimos:", err);
+      res.status(500).json({ error: "Erro ao carregar agendamentos e empr\xE9stimos." });
+    }
+  });
+  app2.post("/api/equipamentos/emprestimos", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureWritable(user, res)) return;
+      const body = req.body || {};
+      const tipoEmprestimo = body.tipoEmprestimo === "kit" ? "kit" : body.tipoEmprestimo === "lote" ? "lote" : "individual";
+      const equipamentoId = cleanStr(body.equipamentoId || body.kitId, 128);
+      const dataRetirada = cleanDateIso(body.dataRetirada);
+      const dataDevolucao = cleanDateIso(body.dataDevolucao || body.dataRetirada);
+      const turno = cleanStr(body.turno || "Manh\xE3", 50) || "Manh\xE3";
+      const aulas = cleanAulasArray(body.aulas);
+      const turmaOuSala = cleanStr(body.turmaOuSala, 150);
+      const contato = cleanStr(body.contato, 100);
+      const observacoes = cleanStr(body.observacoes, 1e3);
+      const isOperador = OPERADOR_ROLES.has(user.realRole);
+      const solicitante = isOperador ? cleanStr(body.solicitante || user.nome || user.email, 200) : cleanStr(user.nome || user.email, 200);
+      const solicitanteEmail = isOperador ? cleanStr(body.solicitanteEmail || "", 200).toLowerCase() : user.email;
+      if (!equipamentoId || !solicitante || !dataRetirada || !dataDevolucao) {
+        return res.status(400).json({ error: "Informe equipamento/kit, solicitante e datas do agendamento." });
+      }
+      if (dataDevolucao < dataRetirada) {
+        return res.status(400).json({ error: "A data de devolu\xE7\xE3o n\xE3o pode ser anterior \xE0 data de retirada." });
+      }
+      const [itens, kits] = await Promise.all([loadAllItensCached(), loadAllKitsCached()]);
+      let equipamentoNome = cleanStr(body.equipamentoNome, 250);
+      let kitId = "";
+      let kitNome = "";
+      if (tipoEmprestimo === "kit") {
+        const kit = kits.find((k) => k.id === equipamentoId);
+        if (!kit) return res.status(404).json({ error: "Kit selecionado n\xE3o foi encontrado." });
+        if (kit.status === "Inativo") {
+          return res.status(400).json({ error: "Este kit est\xE1 marcado como Inativo e n\xE3o pode ser agendado." });
+        }
+        kitId = kit.id;
+        kitNome = `${kit.nome} (${kit.totalItens} itens)`;
+        equipamentoNome = kitNome;
+      } else {
+        const item = itens.find((it) => it.id === equipamentoId);
+        if (!item) return res.status(404).json({ error: "Equipamento selecionado n\xE3o foi encontrado." });
+        if (item.usoPermanente) {
+          return res.status(400).json({
+            error: `Este equipamento est\xE1 em Uso Permanente (${item.localPermanente || item.localizacao || "local fixo"}) e n\xE3o pode ser emprestado.`
+          });
+        }
+        if (item.statusEquipamento !== "Ativo") {
+          return res.status(400).json({
+            error: `Este equipamento est\xE1 em status "${item.statusEquipamento}" e n\xE3o est\xE1 liberado para agendamento.`
+          });
+        }
+        equipamentoNome = item.patrimonio ? `${item.nome} [${item.patrimonio}]` : item.nome;
+      }
+      const recorrente = Boolean(body.recorrente);
+      const pularFeriados = body.pularFeriados !== false;
+      const dataFimRecorrencia = recorrente ? cleanDateIso(body.dataFimRecorrencia) : "";
+      const diasSemana = Array.isArray(body.diasSemana) ? body.diasSemana.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
+      let slots = [];
+      let skippedHolidays = [];
+      let recorrenciaId = "";
+      let recorrenciaDescricao = "";
+      if (recorrente) {
+        if (!dataFimRecorrencia || dataFimRecorrencia < dataRetirada) {
+          return res.status(400).json({ error: "Informe uma data final v\xE1lida para o agendamento recorrente." });
+        }
+        const naoLetivosMap = pularFeriados ? await obterMapaDiasNaoLetivos(dataRetirada, dataFimRecorrencia) : /* @__PURE__ */ new Map();
+        const generated = generateRecurringDates(
+          dataRetirada,
+          dataFimRecorrencia,
+          diasSemana,
+          naoLetivosMap,
+          pularFeriados,
+          60
+        );
+        skippedHolidays = generated.skippedHolidays;
+        if (generated.validDates.length === 0) {
+          return res.status(400).json({
+            error: skippedHolidays.length > 0 ? "Todas as datas selecionadas caem em feriados ou dias n\xE3o letivos do calend\xE1rio escolar." : "Nenhuma data correspondente aos dias da semana selecionados nesse per\xEDodo."
+          });
+        }
+        slots = generated.validDates.map((d2) => ({ dataRetirada: d2, dataDevolucao: d2 }));
+        recorrenciaId = `rec_${crypto.randomBytes(6).toString("hex")}`;
+        const DIAS_ABREV = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "S\xE1b"];
+        const diasLabel = diasSemana.sort((a, b) => a - b).map((d2) => DIAS_ABREV[d2]).join("/");
+        const [y, m, d] = dataFimRecorrencia.split("-");
+        recorrenciaDescricao = cleanStr(
+          body.recorrenciaDescricao || `Toda ${diasLabel || "semana"} at\xE9 ${d}/${m}/${y}`,
+          200
+        );
+      } else {
+        slots = [{ dataRetirada, dataDevolucao }];
+      }
+      const db = await getDatabase();
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const minDate = slots[0].dataRetirada;
+      const maxDate = slots[slots.length - 1].dataDevolucao;
+      const existingPendingDocs = await empCol.find({
+        equipamentoId,
+        status: "Pendente",
+        dataRetirada: { $lte: maxDate },
+        dataDevolucao: { $gte: minDate }
+      }).toArray();
+      const existingPending = existingPendingDocs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      const conflitos = [];
+      const slotsLivres = [];
+      for (const slot of slots) {
+        const hit = existingPending.find(
+          (ex) => hasScheduleOverlap(
+            { dataRetirada: slot.dataRetirada, dataDevolucao: slot.dataDevolucao, turno, aulas },
+            { dataRetirada: ex.dataRetirada, dataDevolucao: ex.dataDevolucao, turno: ex.turno, aulas: ex.aulas }
+          )
+        );
+        if (hit) {
+          const aulasHit = Array.isArray(hit.aulas) && hit.aulas.length ? ` \xB7 aulas ${hit.aulas.map((a) => `${a}\xAA`).join(",")}` : "";
+          conflitos.push(`${slot.dataRetirada} (${hit.solicitante}${aulasHit})`);
+        } else {
+          slotsLivres.push(slot);
+        }
+      }
+      if (!recorrente && conflitos.length > 0) {
+        return res.status(409).json({
+          error: `Conflito de hor\xE1rio: este item/kit j\xE1 est\xE1 reservado em ${conflitos[0]}. Selecione outro hor\xE1rio/aula ou outro equipamento livre.`
+        });
+      }
+      if (slotsLivres.length === 0) {
+        return res.status(409).json({
+          error: "Todas as datas letivas desta s\xE9rie recorrente j\xE1 possuem reserva conflitante."
+        });
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const jaRetirado = Boolean(body.retirado) && isOperador && !recorrente;
+      const docsToInsert = slotsLivres.map((slot) => ({
+        equipamentoId,
+        equipamentoNome,
+        tipoEmprestimo,
+        kitId,
+        kitNome,
+        solicitante,
+        solicitanteEmail,
+        contato,
+        turmaOuSala,
+        dataRetirada: slot.dataRetirada,
+        dataDevolucao: slot.dataDevolucao,
+        dataRetiradaReal: jaRetirado ? getHojeIsoSP() : "",
+        dataDevolucaoReal: "",
+        retirado: jaRetirado,
+        turno,
+        aulas,
+        status: "Pendente",
+        observacoes,
+        avariaDevolucao: "",
+        recorrente,
+        recorrenciaId,
+        dataFimRecorrencia,
+        recorrenciaDescricao,
+        entreguePor: jaRetirado ? user.nome || user.email : "",
+        recebidoPor: "",
+        createdByEmail: user.email,
+        createdAt: now,
+        updatedAt: now
+      }));
+      const inserted = await empCol.insertMany(docsToInsert);
+      const createdItems = docsToInsert.map((doc, idx) => ({
+        ...doc,
+        id: inserted.insertedIds[idx].toHexString()
+      }));
+      res.status(201).json({
+        items: createdItems,
+        createdCount: createdItems.length,
+        skippedConflicts: conflitos,
+        skippedHolidays
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao criar empr\xE9stimo:", err);
+      res.status(500).json({ error: "Erro ao registrar agendamento." });
+    }
+  });
+  app2.put("/api/equipamentos/emprestimos/:id", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureWritable(user, res)) return;
+      const empId = cleanStr(req.params.id, 128);
+      const db = await getDatabase();
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const existingRaw = await empCol.findOne(buildDocumentQuery(empId));
+      const existing = formatMongoDoc(existingRaw);
+      if (!existing) {
+        return res.status(404).json({ error: "Agendamento n\xE3o encontrado." });
+      }
+      const isOperador = OPERADOR_ROLES.has(user.realRole);
+      const isOwner = existing.createdByEmail === user.email || existing.solicitanteEmail === user.email;
+      if (!isOperador && !isOwner) {
+        return res.status(403).json({ error: "Voc\xEA s\xF3 pode alterar seus pr\xF3prios agendamentos." });
+      }
+      const body = req.body || {};
+      const acao = cleanStr(body.acao, 40);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const hoje = getHojeIsoSP();
+      const updateFields = { updatedAt: now };
+      if (acao === "confirmar_retirada") {
+        if (!isOperador) {
+          return res.status(403).json({ error: "Apenas operadores/gest\xE3o podem confirmar retirada f\xEDsica." });
+        }
+        updateFields.retirado = true;
+        updateFields.dataRetiradaReal = hoje;
+        updateFields.entreguePor = user.nome || user.email;
+      } else if (acao === "registrar_devolucao") {
+        if (!isOperador) {
+          return res.status(403).json({ error: "Apenas operadores/gest\xE3o podem registrar devolu\xE7\xE3o." });
+        }
+        const avaria = cleanStr(body.avariaDevolucao, 600);
+        updateFields.status = "Devolvido";
+        updateFields.retirado = true;
+        if (!existing.dataRetiradaReal) updateFields.dataRetiradaReal = existing.dataRetirada || hoje;
+        updateFields.dataDevolucaoReal = hoje;
+        updateFields.recebidoPor = user.nome || user.email;
+        updateFields.avariaDevolucao = avaria;
+        if (avaria && existing.tipoEmprestimo === "individual" && existing.equipamentoId) {
+          const [y, m, d] = hoje.split("-");
+          const notaAvaria = `Avaria registrada na devolu\xE7\xE3o em ${d}/${m}/${y}: ${avaria}`;
+          await db.collection(COL_ITENS).updateOne(
+            buildDocumentQuery(existing.equipamentoId),
+            {
+              $set: {
+                statusEquipamento: "Manuten\xE7\xE3o",
+                estadoConservacao: "Precisa de Reparo",
+                avaliacaoTecnica: notaAvaria,
+                updatedAt: now
+              },
+              $push: {
+                historicoManutencao: {
+                  $each: [
+                    {
+                      data: hoje,
+                      tipo: "avaria_devolucao",
+                      descricao: avaria,
+                      responsavel: user.nome || user.email
+                    }
+                  ],
+                  $slice: -20
+                }
+              }
+            }
+          );
+          invalidateItensCache();
+        }
+        if (avaria && body.criarTarefaPdca !== false) {
+          try {
+            const nomeRec = existing.tipoEmprestimo === "kit" ? `[KIT] ${existing.kitNome || existing.equipamentoNome}` : existing.equipamentoNome;
+            const dPrazo = /* @__PURE__ */ new Date(`${hoje}T12:00:00Z`);
+            dPrazo.setUTCDate(dPrazo.getUTCDate() + 3);
+            const prazoIso = dPrazo.toISOString().slice(0, 10);
+            const pdcaCol = db.collection(resolveCollectionName("rotina_equipe"));
+            await pdcaCol.insertOne({
+              titulo: `Manuten\xE7\xE3o de equipamento: ${nomeRec}`,
+              descricao: `Avaria reportada na devolu\xE7\xE3o (${existing.solicitante || "Solicitante"} \xB7 ${existing.turmaOuSala || "Sala"}): ${avaria}`,
+              frequencia: "A\xE7\xE3o Pontual (Prazo Fixo)",
+              atribuirA: "VICE_DIRETOR",
+              atribuidoA: "VICE_DIRETOR",
+              dataInicio: hoje,
+              dataFim: prazoIso,
+              dataLimite: prazoIso,
+              concluidoPor: [],
+              concluidaPor: [],
+              concluido: false,
+              ultimaConclusao: null,
+              origemTipo: "equipamentos_avaria",
+              origemEquipamentoId: existing.equipamentoId || "",
+              criadoEm: now,
+              criadoPor: `${user.nome || user.email} (Equipamentos)`
+            });
+          } catch (pdcaErr) {
+            console.warn("[Equipamentos] Aviso ao criar tarefa PDCA de avaria:", pdcaErr?.message || pdcaErr);
+          }
+        }
+      } else if (acao === "transferir_substituto") {
+        if (!isOperador) {
+          return res.status(403).json({ error: "Apenas operadores/gest\xE3o podem transferir reservas em substitui\xE7\xE3o." });
+        }
+        const novoSolicitante = cleanStr(body.novoSolicitante, 200);
+        if (!novoSolicitante) {
+          return res.status(400).json({ error: "Informe o nome do professor substituto." });
+        }
+        const nota = `Transferido em substitui\xE7\xE3o de ${existing.solicitante} para ${novoSolicitante} (${user.nome || user.email})`;
+        updateFields.solicitante = novoSolicitante;
+        updateFields.solicitanteEmail = "";
+        updateFields.observacoes = existing.observacoes ? cleanStr(`${existing.observacoes} | ${nota}`, 1e3) : cleanStr(nota, 1e3);
+      } else if (acao === "reabrir") {
+        if (!GESTAO_ROLES.has(user.realRole)) {
+          return res.status(403).json({ error: "Apenas a Gest\xE3o pode reabrir uma devolu\xE7\xE3o." });
+        }
+        updateFields.status = "Pendente";
+        updateFields.dataDevolucaoReal = "";
+      } else {
+        if (!isOperador && existing.retirado) {
+          return res.status(403).json({ error: "N\xE3o \xE9 poss\xEDvel editar um empr\xE9stimo que j\xE1 foi retirado." });
+        }
+        if (body.solicitante !== void 0 && isOperador) {
+          updateFields.solicitante = cleanStr(body.solicitante, 200);
+        }
+        if (body.turmaOuSala !== void 0) updateFields.turmaOuSala = cleanStr(body.turmaOuSala, 150);
+        if (body.contato !== void 0) updateFields.contato = cleanStr(body.contato, 100);
+        if (body.turno !== void 0) updateFields.turno = cleanStr(body.turno, 50);
+        if (body.aulas !== void 0) updateFields.aulas = cleanAulasArray(body.aulas);
+        if (body.dataRetirada !== void 0) {
+          const d = cleanDateIso(body.dataRetirada);
+          if (d) updateFields.dataRetirada = d;
+        }
+        if (body.dataDevolucao !== void 0) {
+          const d = cleanDateIso(body.dataDevolucao);
+          if (d) updateFields.dataDevolucao = d;
+        }
+        if (body.observacoes !== void 0) updateFields.observacoes = cleanStr(body.observacoes, 1e3);
+      }
+      const updated = await empCol.findOneAndUpdate(
+        buildDocumentQuery(empId),
+        { $set: updateFields },
+        { returnDocument: "after" }
+      );
+      res.json({ item: formatMongoDoc(updated) });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao atualizar empr\xE9stimo:", err);
+      res.status(500).json({ error: "Erro ao atualizar agendamento." });
+    }
+  });
+  app2.delete("/api/equipamentos/emprestimos/:id", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureWritable(user, res)) return;
+      const empId = cleanStr(req.params.id, 128);
+      const apagarSerie = req.query.serie === "true";
+      const db = await getDatabase();
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const existingRaw = await empCol.findOne(buildDocumentQuery(empId));
+      const existing = formatMongoDoc(existingRaw);
+      if (!existing) return res.status(404).json({ error: "Agendamento n\xE3o encontrado." });
+      const isOperador = OPERADOR_ROLES.has(user.realRole);
+      const isOwner = existing.createdByEmail === user.email || existing.solicitanteEmail === user.email;
+      if (!isOperador && (!isOwner || existing.retirado || existing.status === "Devolvido")) {
+        return res.status(403).json({ error: "Voc\xEA s\xF3 pode cancelar seus pr\xF3prios agendamentos ainda pendentes." });
+      }
+      if (apagarSerie && existing.recorrenciaId) {
+        const r = await empCol.deleteMany({
+          recorrenciaId: existing.recorrenciaId,
+          status: "Pendente",
+          retirado: false
+        });
+        return res.json({ ok: true, deletedCount: r.deletedCount });
+      }
+      await empCol.deleteOne(buildDocumentQuery(empId));
+      res.json({ ok: true, deletedCount: 1 });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao excluir empr\xE9stimo:", err);
+      res.status(500).json({ error: "Erro ao excluir agendamento." });
+    }
+  });
+  async function executeBulkImport(rawItems, modo, kitsToImport) {
+    const db = await getDatabase();
+    const col = db.collection(COL_ITENS);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const sanitized = rawItems.slice(0, 3e3).map((raw) => sanitizeEquipamentoPayload(raw)).filter((it) => Boolean(it.nome));
+    if (sanitized.length === 0) {
+      return { inserted: 0, skippedDuplicates: 0, totalAfter: (await loadAllItensCached()).length };
+    }
+    if (modo === "substituir") {
+      await col.deleteMany({});
+      const docs = sanitized.map((it) => ({ ...it, createdAt: now, updatedAt: now }));
+      await col.insertMany(docs);
+      invalidateItensCache();
+      let kitsInserted2 = 0;
+      if (Array.isArray(kitsToImport) && kitsToImport.length > 0) {
+        const kitsCol = db.collection(COL_KITS);
+        await kitsCol.deleteMany({});
+        const kDocs = kitsToImport.slice(0, 200).map((k) => ({ ...sanitizeKitPayload(k), createdAt: now, updatedAt: now })).filter((k) => Boolean(k.nome));
+        if (kDocs.length > 0) {
+          await kitsCol.insertMany(kDocs);
+          kitsInserted2 = kDocs.length;
+        }
+        invalidateKitsCache();
+      }
+      return { inserted: docs.length, skippedDuplicates: 0, kitsInserted: kitsInserted2, totalAfter: docs.length };
+    }
+    const existing = await loadAllItensCached();
+    const existingKeys = new Set(existing.map((it) => buildDedupeKey(it)));
+    const newDocs = [];
+    let skippedDuplicates = 0;
+    for (const it of sanitized) {
+      const key = buildDedupeKey(it);
+      if (existingKeys.has(key)) {
+        skippedDuplicates++;
+        continue;
+      }
+      existingKeys.add(key);
+      newDocs.push({ ...it, createdAt: now, updatedAt: now });
+    }
+    if (newDocs.length > 0) {
+      await col.insertMany(newDocs);
+      invalidateItensCache();
+    }
+    let kitsInserted = 0;
+    if (Array.isArray(kitsToImport) && kitsToImport.length > 0) {
+      const existingKits = await loadAllKitsCached();
+      const existingKitNames = new Set(existingKits.map((k) => k.nome.trim().toLowerCase()));
+      const kDocs = kitsToImport.slice(0, 200).map((k) => ({ ...sanitizeKitPayload(k), createdAt: now, updatedAt: now })).filter((k) => k.nome && !existingKitNames.has(k.nome.trim().toLowerCase()));
+      if (kDocs.length > 0) {
+        await db.collection(COL_KITS).insertMany(kDocs);
+        kitsInserted = kDocs.length;
+        invalidateKitsCache();
+      }
+    }
+    return {
+      inserted: newDocs.length,
+      skippedDuplicates,
+      kitsInserted,
+      totalAfter: existing.length + newDocs.length
+    };
+  }
+  app2.post("/api/equipamentos/importar", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+      const modo = req.body?.modo === "substituir" ? "substituir" : "acrescentar";
+      let items = [];
+      let kitsToImport;
+      if (typeof req.body?.csvText === "string" && req.body.csvText.trim()) {
+        items = parseEquipamentosCsvText(req.body.csvText);
+      } else if (Array.isArray(req.body?.items)) {
+        items = req.body.items;
+        if (Array.isArray(req.body?.kits)) {
+          kitsToImport = req.body.kits;
+        }
+      } else {
+        return res.status(400).json({ error: "Envie um arquivo CSV ou JSON v\xE1lido com equipamentos." });
+      }
+      if (items.length === 0) {
+        return res.status(400).json({ error: "Nenhum equipamento v\xE1lido encontrado no arquivo enviado." });
+      }
+      const summary = await executeBulkImport(items, modo, kitsToImport);
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      console.error("[Equipamentos] Erro na importa\xE7\xE3o:", err);
+      res.status(500).json({ error: "Erro ao importar equipamentos." });
+    }
+  });
+  app2.post("/api/equipamentos/importar-base-escola", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+      const modo = req.body?.modo === "substituir" ? "substituir" : "acrescentar";
+      const baseDir = path.resolve(process.cwd(), "public", "assets", "aistudio");
+      const targetFile = path.resolve(baseDir, "backup_equipamentos_2026-12-21_54494948.csv");
+      if (!targetFile.startsWith(baseDir + path.sep) || !fs.existsSync(targetFile)) {
+        return res.status(404).json({ error: "Planilha base do invent\xE1rio n\xE3o localizada no servidor." });
+      }
+      const csvText = fs.readFileSync(targetFile, "utf8");
+      const items = parseEquipamentosCsvText(csvText);
+      const summary = await executeBulkImport(items, modo);
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao carregar planilha base:", err);
+      res.status(500).json({ error: "Erro ao carregar planilha base do invent\xE1rio." });
+    }
+  });
+  app2.get("/api/equipamentos/exportar", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+      const [equipamentos, kits, db] = await Promise.all([
+        loadAllItensCached(),
+        loadAllKitsCached(),
+        getDatabase()
+      ]);
+      const empDocs = await db.collection(COL_EMPRESTIMOS).find({}).sort({ dataRetirada: -1 }).limit(5e3).toArray();
+      const emprestimos = empDocs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      res.json({
+        exportadoEm: (/* @__PURE__ */ new Date()).toISOString(),
+        escola: "EE Prof. Cl\xF3vis de Lucca",
+        totais: {
+          equipamentos: equipamentos.length,
+          kits: kits.length,
+          emprestimos: emprestimos.length
+        },
+        equipamentos,
+        kits,
+        emprestimos
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao exportar backup:", err);
+      res.status(500).json({ error: "Erro ao gerar backup consolidado." });
+    }
+  });
+  app2.get("/api/equipamentos/indicadores", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      if (!OPERADOR_ROLES.has(user.realRole) && user.realRole !== "SUPERVISOR_ENSINO") {
+        return res.status(403).json({ error: "Indicadores gerenciais restritos \xE0 Gest\xE3o, PAAC, Secretaria e Supervis\xE3o." });
+      }
+      const periodo = cleanStr(req.query.periodo || "90", 20);
+      const hoje = getHojeIsoSP();
+      let dataCorte = "";
+      if (periodo === "30" || periodo === "90" || periodo === "365") {
+        const dias = Number(periodo);
+        const dt = /* @__PURE__ */ new Date(`${hoje}T12:00:00Z`);
+        dt.setUTCDate(dt.getUTCDate() - dias);
+        dataCorte = dt.toISOString().slice(0, 10);
+      }
+      const [itens, db] = await Promise.all([loadAllItensCached(), getDatabase()]);
+      const queryEmp = {};
+      if (dataCorte) {
+        queryEmp.dataRetirada = { $gte: dataCorte };
+      }
+      const empDocs = await db.collection(COL_EMPRESTIMOS).find(queryEmp).sort({ dataRetirada: -1 }).limit(4e3).toArray();
+      const emprestimos = empDocs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      const catMap = /* @__PURE__ */ new Map();
+      for (const it of itens) {
+        const cat = it.categoria || "Outros";
+        const q = Number(it.quantidade || 1);
+        const row = catMap.get(cat) || {
+          categoria: cat,
+          totalItens: 0,
+          ativos: 0,
+          usoPermanente: 0,
+          manutencao: 0,
+          inativos: 0
+        };
+        row.totalItens += q;
+        if (it.usoPermanente) row.usoPermanente += q;
+        else if (it.statusEquipamento === "Manuten\xE7\xE3o") row.manutencao += q;
+        else if (it.statusEquipamento === "Inativo") row.inativos += q;
+        else row.ativos += q;
+        catMap.set(cat, row);
+      }
+      const porCategoria = Array.from(catMap.values()).map((c) => {
+        const operacionais = c.ativos + c.usoPermanente;
+        const taxaDisponibilidade = c.totalItens > 0 ? Math.round(operacionais / c.totalItens * 100) : 0;
+        return { ...c, taxaDisponibilidade };
+      }).sort((a, b) => b.totalItens - a.totalItens);
+      let devolvidos = 0;
+      let devolvidosNoPrazo = 0;
+      let pendentes = 0;
+      let atrasados = 0;
+      let comAvaria = 0;
+      const recMap = /* @__PURE__ */ new Map();
+      const profMap = /* @__PURE__ */ new Map();
+      const turmaMap = /* @__PURE__ */ new Map();
+      const turnoMap = /* @__PURE__ */ new Map();
+      const mesMap = /* @__PURE__ */ new Map();
+      const avariasRecentes = [];
+      for (const e of emprestimos) {
+        const hasAvaria = Boolean(e.avariaDevolucao && e.avariaDevolucao.trim());
+        if (hasAvaria) {
+          comAvaria++;
+          if (avariasRecentes.length < 15) {
+            avariasRecentes.push({
+              id: e.id,
+              data: e.dataDevolucaoReal || e.dataDevolucao || e.dataRetirada,
+              equipamentoNome: e.tipoEmprestimo === "kit" ? `[KIT] ${e.kitNome || e.equipamentoNome}` : e.equipamentoNome,
+              solicitante: e.solicitante,
+              turmaOuSala: e.turmaOuSala || "\u2014",
+              avariaDevolucao: e.avariaDevolucao || ""
+            });
+          }
+        }
+        let atrasou = false;
+        if (e.status === "Devolvido") {
+          devolvidos++;
+          if (!e.dataDevolucao || !e.dataDevolucaoReal || e.dataDevolucaoReal <= e.dataDevolucao) {
+            devolvidosNoPrazo++;
+          } else {
+            atrasou = true;
+          }
+        } else {
+          pendentes++;
+          if (e.dataDevolucao && e.dataDevolucao < hoje) {
+            atrasados++;
+            atrasou = true;
+          }
+        }
+        const recNome = e.tipoEmprestimo === "kit" ? `[KIT] ${e.kitNome || e.equipamentoNome}` : e.equipamentoNome;
+        const recRow = recMap.get(recNome) || { nome: recNome, tipo: e.tipoEmprestimo || "individual", total: 0, avarias: 0 };
+        recRow.total++;
+        if (hasAvaria) recRow.avarias++;
+        recMap.set(recNome, recRow);
+        const profNome = (e.solicitante || "N\xE3o informado").trim();
+        const profRow = profMap.get(profNome) || { nome: profNome, total: 0, atrasos: 0 };
+        profRow.total++;
+        if (atrasou) profRow.atrasos++;
+        profMap.set(profNome, profRow);
+        const turmaRaw = (e.turmaOuSala || "").trim();
+        if (turmaRaw) {
+          turmaMap.set(turmaRaw, (turmaMap.get(turmaRaw) || 0) + 1);
+        }
+        const turnoKey = (e.turno || "Manh\xE3").trim();
+        turnoMap.set(turnoKey, (turnoMap.get(turnoKey) || 0) + 1);
+        const mesKey = (e.dataRetirada || "").slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(mesKey)) {
+          const mRow = mesMap.get(mesKey) || { total: 0, avarias: 0 };
+          mRow.total++;
+          if (hasAvaria) mRow.avarias++;
+          mesMap.set(mesKey, mRow);
+        }
+      }
+      const MESES_CURTOS = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+      const [anoHoje, mesHoje] = hoje.split("-").map(Number);
+      const porMes = [];
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(Date.UTC(anoHoje || 2026, (mesHoje || 1) - 1 - i, 1));
+        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+        const found = mesMap.get(key) || { total: 0, avarias: 0 };
+        porMes.push({
+          mes: key,
+          label: `${MESES_CURTOS[d.getUTCMonth()]}/${String(d.getUTCFullYear()).slice(2)}`,
+          total: found.total,
+          avarias: found.avarias
+        });
+      }
+      const taxaDevolucaoNoPrazo = devolvidos > 0 ? Math.round(devolvidosNoPrazo / devolvidos * 100) : 100;
+      res.json({
+        periodo,
+        hoje,
+        totais: {
+          totalEmprestimos: emprestimos.length,
+          devolvidos,
+          pendentes,
+          atrasados,
+          comAvaria,
+          taxaDevolucaoNoPrazo
+        },
+        porCategoria,
+        topRecursos: Array.from(recMap.values()).sort((a, b) => b.total - a.total).slice(0, 8),
+        topProfessores: Array.from(profMap.values()).sort((a, b) => b.total - a.total).slice(0, 8),
+        topTurmas: Array.from(turmaMap.entries()).map(([turma, total]) => ({ turma, total })).sort((a, b) => b.total - a.total).slice(0, 8),
+        porMes,
+        porTurno: Array.from(turnoMap.entries()).map(([turno, total]) => ({ turno, total })).sort((a, b) => b.total - a.total),
+        avariasRecentes
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro em indicadores:", err);
+      res.status(500).json({ error: "Erro ao calcular indicadores gerenciais de equipamentos." });
+    }
+  });
+  app2.post("/api/equipamentos/itens/:id/concluir-manutencao", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+      const itemId = cleanStr(req.params.id, 128);
+      const destino = req.body?.destino === "Inativo" ? "Inativo" : "Ativo";
+      const estadoConservacao = cleanStr(
+        req.body?.estadoConservacao || (destino === "Inativo" ? "Inoperante" : "Bom"),
+        100
+      );
+      const parecer = cleanStr(req.body?.parecer, 600);
+      if (!parecer) {
+        return res.status(400).json({ error: "Descreva o reparo realizado ou o motivo da baixa." });
+      }
+      const hoje = getHojeIsoSP();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const [y, m, d] = hoje.split("-");
+      const db = await getDatabase();
+      const col = db.collection(COL_ITENS);
+      const updated = await col.findOneAndUpdate(
+        buildDocumentQuery(itemId),
+        {
+          $set: {
+            statusEquipamento: destino,
+            estadoConservacao,
+            avaliacaoTecnica: destino === "Ativo" ? `Reparo conclu\xEDdo em ${d}/${m}/${y}: ${parecer}` : `Baixa para Inativo em ${d}/${m}/${y}: ${parecer}`,
+            updatedAt: now
+          },
+          $push: {
+            historicoManutencao: {
+              $each: [
+                {
+                  data: hoje,
+                  tipo: destino === "Ativo" ? "reparo_concluido" : "baixa_inativo",
+                  descricao: parecer,
+                  responsavel: user.nome || user.email
+                }
+              ],
+              $slice: -20
+            }
+          }
+        },
+        { returnDocument: "after" }
+      );
+      if (!updated) {
+        return res.status(404).json({ error: "Equipamento n\xE3o encontrado." });
+      }
+      invalidateItensCache();
+      res.json({ item: formatMongoDoc(updated) });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao concluir manuten\xE7\xE3o:", err);
+      res.status(500).json({ error: "Erro ao atualizar status de manuten\xE7\xE3o." });
+    }
+  });
+  app2.post("/api/equipamentos/notificar-atrasos-mural", async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+      const hoje = getHojeIsoSP();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const db = await getDatabase();
+      const empIdEspecifico = cleanStr(req.body?.emprestimoId, 128);
+      let atrasados = [];
+      if (empIdEspecifico) {
+        const raw = await db.collection(COL_EMPRESTIMOS).findOne(buildDocumentQuery(empIdEspecifico));
+        const fmt = formatMongoDoc(raw);
+        if (fmt && fmt.status === "Pendente") atrasados = [fmt];
+      } else {
+        const docs = await db.collection(COL_EMPRESTIMOS).find({ status: "Pendente", dataDevolucao: { $lt: hoje } }).sort({ dataDevolucao: 1 }).limit(20).toArray();
+        atrasados = docs.map((d) => formatMongoDoc(d)).filter((d) => Boolean(d));
+      }
+      if (atrasados.length === 0) {
+        return res.status(400).json({ error: "N\xE3o h\xE1 equipamentos atrasados pendentes para notificar." });
+      }
+      const linhas = atrasados.slice(0, 12).map((e) => {
+        const nomeRec = e.tipoEmprestimo === "kit" ? `[KIT] ${e.kitNome || e.equipamentoNome}` : e.equipamentoNome;
+        const [y, m, d] = (e.dataDevolucao || hoje).split("-");
+        return `\u2022 ${nomeRec} \u2014 ${e.solicitante} (${e.turmaOuSala || "Sala"}) \xB7 Previsto para ${d}/${m}/${y}`;
+      });
+      if (atrasados.length > 12) {
+        linhas.push(`\u2022 ... e mais ${atrasados.length - 12} pend\xEAncia(s) no Painel de Equipamentos.`);
+      }
+      const titulo = atrasados.length === 1 ? `Lembrete de Devolu\xE7\xE3o de Equipamento (${atrasados[0].solicitante})` : `Lembrete de Devolu\xE7\xE3o de Equipamentos (${atrasados.length} pendentes)`;
+      const conteudo = [
+        "Solicitamos a gentileza de conferir e regularizar a devolu\xE7\xE3o dos equipamentos abaixo junto \xE0 Sala TI / PAAC para liberar os pr\xF3ximos agendamentos das turmas:",
+        "",
+        ...linhas
+      ].join("\n");
+      const muralCol = db.collection(resolveCollectionName("mural_recados"));
+      const insertRes = await muralCol.insertOne({
+        titulo,
+        categoria: "Avisos Gerais",
+        prioridade: "Importante",
+        destinatarios: "professores",
+        conteudo,
+        fixado: false,
+        arquivado: false,
+        data_criacao: now,
+        autor_nome: user.nome || "Gest\xE3o Escolar",
+        autor_cargo: user.realRole,
+        origemTipo: "EQUIPAMENTOS_ATRASOS",
+        cientes: []
+      });
+      res.status(201).json({
+        ok: true,
+        recadoId: String(insertRes.insertedId),
+        totalNotificados: atrasados.length
+      });
+    } catch (err) {
+      console.error("[Equipamentos] Erro ao publicar aviso no Mural:", err);
+      res.status(500).json({ error: "Erro ao publicar lembrete no Mural." });
+    }
   });
 }
 
@@ -3168,11 +6024,61 @@ function buildHorariosPeiIntegrationPayload(params) {
   };
 }
 
+// src/modules/documentosTypes.ts
+var VALORES_TRABALHADOS_PADRAO = [
+  "\u2022 Os 4 pilares da educa\xE7\xE3o",
+  "\u2022 Pedagogia da Presen\xE7a",
+  "\u2022 Educa\xE7\xE3o Interdimensional",
+  "\u2022 Protagonismo Juvenil"
+].join("\n");
+var PREMISSAS_PEI_PADRAO = [
+  "\u2022 Forma\xE7\xE3o continuada",
+  "\u2022 Corresponsabilidade",
+  "\u2022 Protagonismo",
+  "\u2022 Excel\xEAncia em Gest\xE3o",
+  "\u2022 Replicabilidade"
+].join("\n");
+var CRITERIOS_AVALIACAO_PADRAO = [
+  "Engajamento",
+  "Realiza\xE7\xE3o das atividades propostas",
+  "Organiza\xE7\xE3o dos registros",
+  "Checagem cont\xEDnua da participa\xE7\xE3o do(a)s estudantes nas Tarefas SP.",
+  "Prova Paulista"
+].join("\n");
+function formatarSerieExibicao(turmaRaw) {
+  const s = String(turmaRaw || "").trim().toUpperCase();
+  const norm = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b(TURMA|ENSINO|MEDIO|FUNDAMENTAL|PEI|INTEGRAL|MANHA|TARDE|NOITE|REGULAR|EM|EF)\b/g, " ").replace(/[^0-9A-Z]+/g, " ").replace(/\s+/g, " ").trim();
+  const m = norm.match(/\b(\d)\s*(?:O|A)?\s*(?:ANO|SERIE)?\s*([A-Z])\b/) || norm.match(/\b(\d)([A-Z])\b/);
+  if (m) {
+    const num = parseInt(m[1], 10);
+    const letra = m[2];
+    const chave = `${num}${letra}`;
+    if (num >= 6 && num <= 9) {
+      return {
+        exibicao: `${num}\xBA ${letra}`,
+        ensino: "Ensino Fundamental",
+        chave
+      };
+    }
+    return {
+      exibicao: `${num}\xAA ${letra}`,
+      ensino: "Ensino M\xE9dio",
+      chave
+    };
+  }
+  const isFund = /[6-9]/.test(s);
+  return {
+    exibicao: turmaRaw.trim(),
+    ensino: isFund ? "Ensino Fundamental" : "Ensino M\xE9dio",
+    chave: norm.replace(/\s+/g, "")
+  };
+}
+
 // server.ts
 var pdfParse = pdfParseModule.default || pdfParseModule;
 var PDF_STANDARD_FONT_DATA_URL = (() => {
-  const dir = path.join(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts");
-  return fs.existsSync(dir) ? `${dir}${path.sep}` : void 0;
+  const dir = path2.join(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts");
+  return fs2.existsSync(dir) ? `${dir}${path2.sep}` : void 0;
 })();
 async function extractPdfTextFromBuffer(buffer) {
   const uint8 = new Uint8Array(buffer);
@@ -3264,6 +6170,8 @@ function sortCandidatesByHealth(candidates, options) {
   return [...saudaveis, ...emCooldown];
 }
 function withGeminiTimeout(promise, ms, label) {
+  promise.catch(() => {
+  });
   let timer = null;
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`Timeout de ${Math.round(ms / 1e3)}s no modelo ${label}`)), ms);
@@ -3278,17 +6186,24 @@ var MOCK_FALLBACK_USERS = {
   "cgpg@clovis.com": { id: "usr-cgpg", nome: "Coordenador CGPG", email: "cgpg@clovis.com", cargo: "CGPG", nivel: "CGPG", nivelAcesso: "CGPG", acesso_total: false },
   "paac@clovis.com": { id: "usr-paac", nome: "Professor PAAC", email: "paac@clovis.com", cargo: "PAAC", nivel: "PAAC", nivelAcesso: "PAAC", acesso_total: false },
   "secretaria@clovis.com": { id: "usr-sec", nome: "Secretaria Escolar", email: "secretaria@clovis.com", cargo: "SECRETARIA", nivel: "SECRETARIA", nivelAcesso: "SECRETARIA", acesso_total: false },
-  "professor@clovis.com": { id: "usr-prof", nome: "Professor Docente", email: "professor@clovis.com", cargo: "PROFESSOR", nivel: "PROFESSOR", nivelAcesso: "PROFESSOR", acesso_total: false }
+  "professor@clovis.com": { id: "usr-prof", nome: "Professor Docente", email: "professor@clovis.com", cargo: "PROFESSOR", nivel: "PROFESSOR", nivelAcesso: "PROFESSOR", acesso_total: false },
+  "supervisor@clovis.com": { id: "usr-supervisor", nome: "Supervisor de Ensino", email: "supervisor@clovis.com", cargo: "SUPERVISOR_ENSINO", nivel: "SUPERVISOR_ENSINO", nivelAcesso: "SUPERVISOR_ENSINO", acesso_total: false, somenteLeitura: true }
 };
 function normalizarRoleBackend(rawRole) {
   if (!rawRole) return "PROFESSOR";
   const str = String(rawRole).trim().toUpperCase();
+  const strSemAcento = str.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (strSemAcento === "SUPERVISOR_ENSINO" || strSemAcento === "SUPERVISOR DE ENSINO" || strSemAcento === "SUPERVISOR" || strSemAcento.includes("SUPERVISOR") || strSemAcento.includes("SUPERVISAO")) {
+    return "SUPERVISOR_ENSINO";
+  }
   if (str === "SENIOR_GOE" || str === "S\xCANIOR/GOE" || str === "SENIOR/GOE" || str === "GOE" || str === "S\xCANIOR" || str === "SENIOR" || str.includes("SENIOR") || str.includes("S\xCANIOR") || /\bGOE\b/.test(str) || str === "EXTENDIDO" || str === "ESTENDIDO" || str.includes("EXTENDIDO") || str.includes("ESTENDIDO")) return "SENIOR_GOE";
   if (str === "DIRETOR" || str === "DIRE\xC7\xC3O" || str === "DIRECAO" || str === "ADMIN") return "DIRETOR";
   if (str.includes("VICE") || str === "VICE_DIRETOR" || str === "VICE-DIRETOR") return "VICE_DIRETOR";
   if (str.includes("CGPG") || str.includes("COORDENA") || str.includes("CGPCG")) return "CGPG";
   if (str.includes("SECRETARIA")) return "SECRETARIA";
   if (str === "PAAC" || str === "PROFESSOR_PAAC" || str.includes("PAAC")) return "PAAC";
+  if (strSemAcento === "PROF_AEE" || strSemAcento === "PROFESSOR_AEE" || /\bAEE\b/.test(strSemAcento) || strSemAcento.includes("PROF_AEE") || strSemAcento.includes("PROF AEE")) return "PROF_AEE";
+  if (strSemAcento === "PROF_RECOMPOSICAO" || strSemAcento === "PROFESSOR_RECOMPOSICAO" || strSemAcento.includes("RECOMPOS")) return "PROF_RECOMPOSICAO";
   if (str.includes("PROFESSOR") || str.includes("TUTOR") || str.includes("DOCENTE")) return "PROFESSOR";
   if (str.includes("DIRETOR")) return "DIRETOR";
   return "PROFESSOR";
@@ -3498,13 +6413,13 @@ function extrairDadosGatilho(item, alunoFallback) {
   const ra = String(item?.ra || alunoFallback?.ra || alunoFallback?.id || "").trim();
   const nomeAluno = String(item?.nomeAluno || alunoFallback?.nome || "ESTUDANTE").trim().toUpperCase();
   const turma = String(item?.turma || alunoFallback?.turma || "").trim().toUpperCase();
-  let tutorResponsavel = String(item?.tutorResponsavel || alunoFallback?.tutor_2026 || alunoFallback?.tutor || "").trim();
+  let tutorResponsavel = String(item?.tutorResponsavel || alunoFallback?.tutor || alunoFallback?.tutor_2027 || alunoFallback?.tutor_2026 || "").trim();
   if (!tutorResponsavel || tutorResponsavel.toUpperCase() === "TUTORIA PEI") {
     const matchTutor = desc.match(/TUTORIA\s*\(([^)]+)\)/i);
     if (matchTutor && matchTutor[1]) {
       tutorResponsavel = matchTutor[1].trim();
-    } else if (alunoFallback?.tutor_2026 || alunoFallback?.tutor) {
-      tutorResponsavel = String(alunoFallback.tutor_2026 || alunoFallback.tutor).trim();
+    } else if (alunoFallback?.tutor || alunoFallback?.tutor_2027 || alunoFallback?.tutor_2026) {
+      tutorResponsavel = String(alunoFallback.tutor || alunoFallback.tutor_2027 || alunoFallback.tutor_2026).trim();
     } else {
       tutorResponsavel = "Tutoria PEI";
     }
@@ -3554,7 +6469,7 @@ async function migrarERemoverGatilhosAutomaticosNoBanco() {
   let alunosAtualizados = 0;
   let notificacoesCriadas = 0;
   const alunosDocs = await colAlunos.find({}, {
-    projection: { ra: 1, id: 1, nome: 1, turma: 1, tutor: 1, tutor_2026: 1 }
+    projection: { ra: 1, id: 1, nome: 1, turma: 1, tutor: 1, tutor_2026: 1, tutor_2027: 1 }
   }).toArray();
   const alunoPorRa = /* @__PURE__ */ new Map();
   for (const a of alunosDocs) {
@@ -3889,7 +6804,7 @@ function signSessionToken(payload) {
     exp: Date.now() + 30 * 24 * 60 * 60 * 1e3
   };
   const dataB64 = Buffer.from(JSON.stringify(data), "utf8").toString("base64url");
-  const sigB64 = crypto.createHmac("sha256", AUTH_SECRET).update(dataB64).digest("base64url");
+  const sigB64 = crypto2.createHmac("sha256", AUTH_SECRET).update(dataB64).digest("base64url");
   return `${dataB64}.${sigB64}`;
 }
 function verifySessionToken(token) {
@@ -3897,11 +6812,11 @@ function verifySessionToken(token) {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [dataB64, sigB64] = parts;
-  const expectedSig = crypto.createHmac("sha256", AUTH_SECRET).update(dataB64).digest("base64url");
+  const expectedSig = crypto2.createHmac("sha256", AUTH_SECRET).update(dataB64).digest("base64url");
   try {
     const a = Buffer.from(sigB64, "utf8");
     const b = Buffer.from(expectedSig, "utf8");
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    if (a.length !== b.length || !crypto2.timingSafeEqual(a, b)) return null;
     const parsed = JSON.parse(Buffer.from(dataB64, "base64url").toString("utf8"));
     if (!parsed || !parsed.email || parsed.exp && Date.now() > parsed.exp) return null;
     return {
@@ -3920,10 +6835,15 @@ async function resolveRealAuthenticatedUser(req) {
   const decoded = verifySessionToken(token);
   if (!decoded) return null;
   try {
-    const db = await getDatabase();
-    const dbUser = await db.collection("usuarios").findOne({
-      email: { $regex: new RegExp(`^${decoded.email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") }
-    });
+    const emailLower = String(decoded.email || "").trim().toLowerCase();
+    const cachedUsers = await getDocs("usuarios");
+    let dbUser = Array.isArray(cachedUsers) ? cachedUsers.find((u) => String(u?.email || "").trim().toLowerCase() === emailLower) : null;
+    if (!dbUser) {
+      const db = await getDatabase();
+      dbUser = await db.collection("usuarios").findOne({
+        email: { $regex: new RegExp(`^${decoded.email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") }
+      });
+    }
     if (dbUser) {
       const realRole = normalizarRoleBackend(dbUser.nivelAcesso || dbUser.nivel || dbUser.cargo);
       return {
@@ -3950,10 +6870,17 @@ async function resolveRealAuthenticatedUser(req) {
 async function authorizeDbOperation(realUser, op) {
   const realCol = resolveCollectionName(op.collection);
   const role = realUser ? normalizarRoleBackend(realUser.realRole) : "";
+  if (role === "SUPERVISOR_ENSINO") {
+    return {
+      allowed: false,
+      status: 403,
+      message: "Acesso somente leitura: o perfil Supervisor de Ensino n\xE3o pode criar, editar ou excluir registros."
+    };
+  }
   const ADMIN_ONLY_COLLECTIONS = /* @__PURE__ */ new Set(["regras_acesso_rbac", "config_sistema", "configuracoes"]);
   const isSensitiveAdminCol = ADMIN_ONLY_COLLECTIONS.has(realCol) || realCol === "usuarios";
   const isConfigEscolaPermissionDoc = realCol === "config_escola" && (!op.id || ["regras_acesso_rbac", "permissoes", "rbac", "config_geral", "ano_letivo_vigente", "parametros_sistema", "identidade_visual", "colunas_alunos"].includes(String(op.id).toLowerCase()));
-  const requiresAuth = op.type === "delete" || Boolean(op.isBulkDelete) || isSensitiveAdminCol || isConfigEscolaPermissionDoc || realCol === "config_escola" || realCol === "atas_escolares" || realCol === "conselhos_bimestre" || realCol === "professores_anotacoes" || realCol === "alunos";
+  const requiresAuth = op.type === "delete" || Boolean(op.isBulkDelete) || isSensitiveAdminCol || isConfigEscolaPermissionDoc || realCol === "config_escola" || realCol === "atas_escolares" || realCol === "conselhos_bimestre" || realCol === "aee_paee" || realCol === "aee_acolhimento" || realCol === "aee_relatorio_bimestral" || realCol === "aee_estudo_caso" || realCol === "aee_pei" || realCol === "professores_anotacoes" || realCol === "alunos";
   if (requiresAuth && !realUser) {
     return {
       allowed: false,
@@ -3999,9 +6926,49 @@ async function authorizeDbOperation(realUser, op) {
       return { allowed: true, status: 200, message: "OK" };
     }
     if (role !== "DIRETOR") {
+      const incomingData = op.data && typeof op.data === "object" ? op.data : {};
+      const incomingKeys = Object.keys(incomingData);
+      const FOTO_FIELDS = /* @__PURE__ */ new Set(["foto", "fotoAtualizadaEm", "fotoAtualizadaPor"]);
+      const MENTOR_FIELDS = /* @__PURE__ */ new Set([
+        "mentorId",
+        "mentorNome",
+        "mentorEmail",
+        "mentorCargo",
+        "mentorAtualizadoEm",
+        "mentorAtualizadoPor"
+      ]);
+      const isOnlySafeStaffMeta = (op.type === "update" || op.type === "set") && incomingKeys.length > 0 && incomingKeys.every((k) => FOTO_FIELDS.has(k) || MENTOR_FIELDS.has(k));
+      if (isOnlySafeStaffMeta) {
+        const hasMentorField = incomingKeys.some((k) => MENTOR_FIELDS.has(k));
+        const hasFotoField = incomingKeys.some((k) => FOTO_FIELDS.has(k));
+        if (hasMentorField && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(role)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG ou PAAC podem designar mentores (seu perfil real: ${role}).`
+          };
+        }
+        if (hasFotoField && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"].includes(role)) {
+          return {
+            allowed: false,
+            status: 403,
+            message: `Acesso negado: Perfil "${role}" n\xE3o autorizado a atualizar foto de funcion\xE1rio.`
+          };
+        }
+        if ("foto" in incomingData && incomingData.foto !== null) {
+          const fotoStr = typeof incomingData.foto === "string" ? incomingData.foto.trim() : "";
+          if (!fotoStr || fotoStr.length > 12e4 || !/^data:image\/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/.test(fotoStr)) {
+            return {
+              allowed: false,
+              status: 400,
+              message: "Formato ou tamanho inv\xE1lido para foto 3\xD74 do funcion\xE1rio (limite 120 KB em base64)."
+            };
+          }
+        }
+        return { allowed: true, status: 200, message: "OK" };
+      }
       const targetId = String(op.id || "").trim();
-      const db = await getDatabase();
-      const targetDoc = targetId ? await db.collection("usuarios").findOne(buildDocumentQuery(targetId)) : null;
+      const targetDoc = targetId ? await getDoc("usuarios", targetId) : null;
       const targetEmail = String(targetDoc?.email || "").trim().toLowerCase();
       const isSelf = targetId && targetId === realUser.id || targetEmail && targetEmail === realUser.email;
       if (!isSelf) {
@@ -4011,13 +6978,13 @@ async function authorizeDbOperation(realUser, op) {
           message: `Acesso negado: Apenas o perfil real DIRETOR pode editar outros usu\xE1rios (seu perfil real: ${role}).`
         };
       }
-      const incomingData = op.data || {};
-      const attemptedRoleChange = incomingData.cargo && normalizarRoleBackend(incomingData.cargo) !== role || incomingData.nivel && normalizarRoleBackend(incomingData.nivel) !== role || incomingData.nivelAcesso && normalizarRoleBackend(incomingData.nivelAcesso) !== role || incomingData.acesso_total === true && role !== "DIRETOR" && role !== "SENIOR_GOE" && role !== "VICE_DIRETOR";
-      if (attemptedRoleChange) {
+      const ALLOWED_SELF_FIELDS = /* @__PURE__ */ new Set(["senha", "atualizadoEm"]);
+      const disallowedKeys = incomingKeys.filter((k) => !ALLOWED_SELF_FIELDS.has(k));
+      if (incomingKeys.length === 0 || disallowedKeys.length > 0) {
         return {
           allowed: false,
           status: 403,
-          message: `Acesso negado: N\xE3o \xE9 permitido alterar n\xEDvel de acesso ou cargo sem perfil real DIRETOR.`
+          message: `Acesso negado: Fora do perfil DIRETOR, nas configura\xE7\xF5es \xE9 permitido apenas alterar a pr\xF3pria senha.`
         };
       }
     }
@@ -4041,6 +7008,24 @@ async function authorizeDbOperation(realUser, op) {
       };
     }
   }
+  if (realCol === "aee_paee" || realCol === "aee_acolhimento" || realCol === "aee_relatorio_bimestral" || realCol === "aee_estudo_caso") {
+    if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(role)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Acesso negado: Este documento do m\xF3dulo AEE \xE9 restrito a Prof AEE, CGPG, Vice-Dire\xE7\xE3o, Dire\xE7\xE3o e GOE (perfil real: ${role}).`
+      };
+    }
+  }
+  if (realCol === "aee_pei") {
+    if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE", "PROFESSOR", "PROF_RECOMPOSICAO", "PAAC"].includes(role)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Acesso negado: O PEI (Plano Educacional Individualizado) \xE9 restrito a Professores Regentes, Prof AEE, CGPG, Vice-Dire\xE7\xE3o, Dire\xE7\xE3o e GOE (perfil real: ${role}).`
+      };
+    }
+  }
   if (realCol === "professores_anotacoes") {
     if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"].includes(role)) {
       return {
@@ -4048,6 +7033,39 @@ async function authorizeDbOperation(realUser, op) {
         status: 403,
         message: `Acesso negado: Apenas Gest\xE3o, CGPG, PAAC e Secretaria podem registrar ou gerenciar anota\xE7\xF5es no m\xF3dulo Professores (perfil real: ${role}).`
       };
+    }
+  }
+  if (realCol === "alunos" && (op.type === "create" || op.type === "update" || op.type === "set")) {
+    const incomingData = op.data && typeof op.data === "object" ? op.data : {};
+    const incomingKeys = Object.keys(incomingData);
+    if ("foto" in incomingData && incomingData.foto !== null && incomingData.foto !== "") {
+      const fotoStr = typeof incomingData.foto === "string" ? incomingData.foto.trim() : "";
+      if (!fotoStr || fotoStr.length > 12e4 || !/^data:image\/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/.test(fotoStr)) {
+        return {
+          allowed: false,
+          status: 400,
+          message: "Formato ou tamanho inv\xE1lido para foto 3\xD74 do estudante (limite 120 KB em base64)."
+        };
+      }
+    }
+    if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO"].includes(role)) {
+      const ALLOWED_TEACHER_STUDENT_FIELDS = /* @__PURE__ */ new Set([
+        "ra",
+        "foto",
+        "fotoAtualizadaEm",
+        "fotoAtualizadaPor",
+        "ultima_tutoria",
+        "ultimo_tema_tutoria",
+        "atualizadoEm"
+      ]);
+      const disallowed = incomingKeys.filter((k) => !ALLOWED_TEACHER_STUDENT_FIELDS.has(k));
+      if (op.type === "create" || incomingKeys.length === 0 || disallowed.length > 0) {
+        return {
+          allowed: false,
+          status: 403,
+          message: `Acesso negado: Perfil "${role}" pode atualizar apenas a foto do estudante e o registro de tutoria.`
+        };
+      }
     }
   }
   if ((realCol === "ocorrencias" || realCol === "registros") && (op.type === "update" || op.type === "set")) {
@@ -4120,7 +7138,7 @@ async function authorizeDbOperation(realUser, op) {
   }
   if (op.type === "delete") {
     if (realCol === "alunos") {
-      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "SECRETARIA"].includes(role)) {
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(role)) {
         return {
           allowed: false,
           status: 403,
@@ -4179,10 +7197,11 @@ async function authorizeDbOperation(realUser, op) {
   }
   return { allowed: true, status: 200, message: "OK" };
 }
-async function startServer() {
-  const app = express();
-  const PORT = Number(process.env.PORT) || 3e3;
-  app.use(compression({
+var IS_VERCEL = Boolean(process.env.VERCEL);
+function createApp() {
+  const app2 = express();
+  app2.set("trust proxy", 1);
+  app2.use(compression({
     filter: (req, res) => {
       if (req.path === "/api/ai/estruturar-ata" || req.path === "/api/realtime/events" || req.headers.accept === "text/event-stream") {
         return false;
@@ -4190,15 +7209,109 @@ async function startServer() {
       return compression.filter(req, res);
     }
   }));
-  app.use(express.json({ limit: "15mb" }));
+  app2.use(express.json({ limit: "15mb" }));
+  app2.use("/api", async (req, res, next) => {
+    try {
+      const method = String(req.method || "GET").toUpperCase();
+      if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+        return next();
+      }
+      if (req.path === "/auth/login") {
+        return next();
+      }
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (realUser && normalizarRoleBackend(realUser.realRole) === "SUPERVISOR_ENSINO") {
+        return res.status(403).json({
+          error: "Acesso somente leitura: o perfil Supervisor de Ensino n\xE3o pode criar, editar ou excluir dados no sistema.",
+          code: "READ_ONLY_SUPERVISOR"
+        });
+      }
+      return next();
+    } catch {
+      return res.status(500).json({ error: "Falha ao validar permiss\xF5es de escrita." });
+    }
+  });
   const requestClientContext = new AsyncLocalStorage();
-  app.use((req, _res, next) => {
+  app2.use((req, _res, next) => {
     const rawClientId = req.headers["x-client-id"];
     const clientId = typeof rawClientId === "string" && rawClientId.trim() ? rawClientId.trim().slice(0, 80) : void 0;
     requestClientContext.run({ clientId }, () => next());
   });
   let coldFocoOcorrenciasCache = null;
   let coldFocoAlunosCache = null;
+  const fastApiResponseCache = /* @__PURE__ */ new Map();
+  const FAST_RESPONSE_CACHE_TTL_MS = 10 * 60 * 1e3;
+  function sendCachedJsonOrBuild(req, res, cacheKey, payloadObj) {
+    const acceptEnc = String(req.headers["accept-encoding"] || "");
+    const acceptsGzip = acceptEnc.includes("gzip");
+    if (payloadObj === void 0) {
+      const entry = fastApiResponseCache.get(cacheKey);
+      if (!entry || Date.now() - entry.ts > FAST_RESPONSE_CACHE_TTL_MS) return false;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      if (acceptsGzip) {
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.send(entry.gzipBuf);
+      } else {
+        res.send(entry.jsonBuf);
+      }
+      return true;
+    }
+    const jsonBuf = Buffer.from(JSON.stringify(payloadObj), "utf8");
+    const gzipBuf = zlib.gzipSync(jsonBuf, { level: 4 });
+    fastApiResponseCache.set(cacheKey, { jsonBuf, gzipBuf, ts: Date.now() });
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    if (acceptsGzip) {
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.send(gzipBuf);
+    } else {
+      res.send(jsonBuf);
+    }
+    return true;
+  }
+  const BOOTSTRAP_SENSITIVE_COLLECTIONS = /* @__PURE__ */ new Set([
+    "usuarios",
+    "mural_recados_memoria",
+    "tarefas_equipe",
+    "agenda_eventos",
+    "clovis_horarios_cache",
+    "substituicoes_diarias",
+    "frequencia_diaria",
+    "notificacoes_tutor",
+    "alunos",
+    "ocorrencias",
+    "config_escola"
+  ]);
+  function invalidateFastApiCachesForCollection(canonicalCol) {
+    const colPrefix = `db_col_${canonicalCol}::`;
+    const docPrefix = `db_doc_${canonicalCol}::`;
+    for (const k of Array.from(fastApiResponseCache.keys())) {
+      if (k.startsWith(colPrefix) || k.startsWith(docPrefix)) {
+        fastApiResponseCache.delete(k);
+      }
+    }
+    if (canonicalCol === "alunos") {
+      fastApiResponseCache.delete("db_alunos_lite");
+      for (const k of Array.from(fastApiResponseCache.keys())) {
+        if (k.startsWith("retidos_cf_")) fastApiResponseCache.delete(k);
+      }
+    }
+    if (canonicalCol === "conselhos_bimestre") {
+      for (const k of Array.from(fastApiResponseCache.keys())) {
+        if (k.startsWith("conselho_turmas_") || k.startsWith("retidos_cf_")) {
+          fastApiResponseCache.delete(k);
+        }
+      }
+    }
+    if (BOOTSTRAP_SENSITIVE_COLLECTIONS.has(canonicalCol)) {
+      for (const k of Array.from(fastApiResponseCache.keys())) {
+        if (k.startsWith("home_bootstrap_")) fastApiResponseCache.delete(k);
+      }
+    }
+  }
   let realtimeGlobalSeq = 0;
   const realtimeCollectionVersions = {};
   const realtimeRecentEvents = [];
@@ -4213,6 +7326,7 @@ async function startServer() {
     } else if (canonicalCollection === "alunos") {
       coldFocoAlunosCache = null;
     }
+    invalidateFastApiCachesForCollection(canonicalCollection);
     realtimeGlobalSeq += 1;
     realtimeCollectionVersions[canonicalCollection] = realtimeGlobalSeq;
     const originClientId = explicitOriginClientId || requestClientContext.getStore()?.clientId;
@@ -4249,7 +7363,7 @@ data: ${JSON.stringify(payload)}
   registerDbChangeListener((ev) => {
     emitRealtimeChange(ev.collection, ev.docId, ev.action);
   });
-  app.get("/api/realtime/events", (req, res) => {
+  app2.get("/api/realtime/events", (req, res) => {
     res.status(200);
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-store, no-transform, must-revalidate");
@@ -4261,11 +7375,12 @@ data: ${JSON.stringify(payload)}
     const clientId = String(req.query.clientId || `sse_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     const clientEntry = { id: clientId, res };
     realtimeSseClients.add(clientEntry);
-    res.write("retry: 2500\n");
+    res.write(IS_VERCEL ? "retry: 30000\n" : "retry: 2500\n");
     const helloPayload = {
       seq: realtimeGlobalSeq,
       versions: realtimeCollectionVersions,
-      serverTime: Date.now()
+      serverTime: Date.now(),
+      serverless: IS_VERCEL
     };
     res.write(`event: connected
 data: ${JSON.stringify(helloPayload)}
@@ -4295,6 +7410,11 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
     if (typeof res.flush === "function") {
       res.flush();
     }
+    if (IS_VERCEL) {
+      realtimeSseClients.delete(clientEntry);
+      res.end();
+      return;
+    }
     const heartbeat = setInterval(() => {
       try {
         res.write(`: ping ${Date.now()}
@@ -4313,7 +7433,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       realtimeSseClients.delete(clientEntry);
     });
   });
-  app.get("/api/realtime/versions", (_req, res) => {
+  app2.get("/api/realtime/versions", (_req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.json({
       seq: realtimeGlobalSeq,
@@ -4322,7 +7442,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
     });
   });
   const podeVerAnotacaoProfessorServer = (realRole, item) => {
-    if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realRole)) {
+    if (["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "SUPERVISOR_ENSINO"].includes(realRole)) {
       return true;
     }
     const nivelPorCargo = {
@@ -4342,26 +7462,156 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
     const viewerNivel = nivelPorCargo[realRole] ?? 999;
     return nivelItem >= viewerNivel;
   };
-  app.get("/api/admin/backup-completo", async (req, res) => {
+  const serializeValueForBackup = (val) => {
+    if (val === null || val === void 0) return val;
+    if (val instanceof Date) return val.toISOString();
+    if (val instanceof ObjectId2) return val.toHexString();
+    if (Array.isArray(val)) return val.map(serializeValueForBackup);
+    if (typeof val === "object") {
+      if (typeof val.toHexString === "function") return val.toHexString();
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        out[k] = serializeValueForBackup(v);
+      }
+      return out;
+    }
+    return val;
+  };
+  const formatDocForLosslessBackup = (rawDoc, colName, isDiretor) => {
+    if (!rawDoc || typeof rawDoc !== "object") return null;
+    const rawIdVal = rawDoc._id;
+    let rawIdType = "string";
+    let rawIdSerialized = "";
+    if (rawIdVal && typeof rawIdVal === "object" && typeof rawIdVal.toHexString === "function") {
+      rawIdType = "objectId";
+      rawIdSerialized = rawIdVal.toHexString();
+    } else if (typeof rawIdVal === "number" && Number.isFinite(rawIdVal)) {
+      rawIdType = "number";
+      rawIdSerialized = rawIdVal;
+    } else if (rawIdVal !== void 0 && rawIdVal !== null) {
+      rawIdType = "string";
+      rawIdSerialized = String(rawIdVal);
+    }
+    const hadIdField = Object.prototype.hasOwnProperty.call(rawDoc, "id") && rawDoc.id !== void 0;
+    const { _id: _omitRawId, ...restRaw } = rawDoc;
+    const serialized = serializeValueForBackup(restRaw);
+    if (colName === "usuarios" && !isDiretor) {
+      delete serialized.senha;
+      delete serialized.password;
+      delete serialized.passwordHash;
+      delete serialized.salt;
+      delete serialized.resetToken;
+      delete serialized.token;
+    }
+    if (serialized.cientes && typeof serialized.cientes === "object" && serialized.cientes.__arrayUnion && Array.isArray(serialized.cientes.elements)) {
+      serialized.cientes = serialized.cientes.elements;
+    }
+    const resolvedId = hadIdField && String(serialized.id).trim() !== "" && serialized.id !== "undefined" ? String(serialized.id) : rawIdSerialized !== "" ? String(rawIdSerialized) : serialized.ra ? String(serialized.ra) : "";
+    return {
+      ...serialized,
+      ...serialized.ra !== void 0 && serialized.ra !== null ? { ra: String(serialized.ra) } : {},
+      id: resolvedId,
+      _backupMeta: {
+        rawId: rawIdSerialized,
+        rawIdType,
+        hadIdField
+      }
+    };
+  };
+  const sanitizeRestoreObject = (val) => {
+    if (val === null || val === void 0) return val;
+    if (Array.isArray(val)) return val.map(sanitizeRestoreObject);
+    if (typeof val === "object") {
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (v !== void 0) {
+          out[k] = sanitizeRestoreObject(v);
+        }
+      }
+      return out;
+    }
+    return val;
+  };
+  const CANONICAL_BACKUP_COLLECTIONS = [
+    "alunos",
+    "ocorrencias",
+    "clovis_horarios_cache",
+    "clovis_periodos_aula",
+    "clovis_cadastro_professores",
+    "substituicoes_diarias",
+    "substituicoes_pei",
+    "mural_recados_memoria",
+    "usuarios",
+    "rotina_pdca",
+    "tarefas_equipe",
+    "projetos_pei",
+    "agenda_eventos",
+    "busca_ativa",
+    "config_escola",
+    "configuracoes",
+    "configuracoes_locais",
+    "modelos",
+    "audit_logs",
+    "logs_auditoria",
+    "professores_anotacoes",
+    "turmas",
+    "grades",
+    "fechamento_notas",
+    "avisos",
+    "historico_atrasos",
+    "conselhos_bimestre",
+    "aee_paee",
+    "aee_acolhimento",
+    "aee_relatorio_bimestral",
+    "aee_estudo_caso",
+    "aee_pei",
+    "guias_aprendizagem",
+    "atas_escolares",
+    "auditoria_frequencia",
+    "boletins_frequencia",
+    "notificacoes_tutor",
+    "frequencia_diaria",
+    "sistema_meta"
+  ];
+  const ORPHAN_EMPTY_CACHE_COLLECTIONS = /* @__PURE__ */ new Set([
+    "atas_reunioes_direcao",
+    "usuarioLogado",
+    "professores_anotacoes_cache",
+    "clovis_capacidades_pei_cache",
+    "colecoes"
+  ]);
+  app2.get("/api/admin/backup-completo", async (req, res) => {
     try {
-      const realUser = await resolveRealAuthenticatedUser(req);
-      if (!realUser) {
-        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para gerar backup completo do sistema." });
-      }
-      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(realUser.realRole)) {
-        return res.status(403).json({
-          error: `Acesso negado: o perfil "${realUser.realRole}" n\xE3o possui autoriza\xE7\xE3o para exportar backup completo.`
-        });
-      }
+      const realUser = await requireDiretorUser(req, res);
+      if (!realUser) return;
+      const isDiretor = true;
       const db = await getDatabase();
       const rawCollections = await db.listCollections().toArray();
-      const collectionNames = rawCollections.map((c) => String(c.name || "").trim()).filter((name) => Boolean(name) && !name.startsWith("system.")).sort((a, b) => a.localeCompare(b));
+      const dbCollectionSet = new Set(
+        rawCollections.map((c) => String(c.name || "").trim()).filter((name) => Boolean(name) && !name.startsWith("system."))
+      );
+      const mergedNames = new Set(dbCollectionSet);
+      for (const c of CANONICAL_BACKUP_COLLECTIONS) {
+        mergedNames.add(c);
+      }
+      const collectionNames = Array.from(mergedNames).sort((a, b) => a.localeCompare(b));
       const colecoes = {};
       const resumoColecoes = {};
       const colecoesOmitidasPorPermissao = [];
+      const colecoesVazias = [];
       let totalDocumentos = 0;
+      const colecoesPermitidasParaLeitura = [];
       for (const colName of collectionNames) {
+        if (colName === "audit_logs" || colName === "logs_auditoria") {
+          continue;
+        }
         if (colName === "conselhos_bimestre" && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
+          colecoesOmitidasPorPermissao.push(colName);
+          continue;
+        }
+        if ((colName === "aee_paee" || colName === "aee_acolhimento" || colName === "aee_relatorio_bimestral" || colName === "aee_estudo_caso" || colName === "aee_pei") && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE"].includes(realUser.realRole)) {
           colecoesOmitidasPorPermissao.push(colName);
           continue;
         }
@@ -4369,40 +7619,624 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
           colecoesOmitidasPorPermissao.push(colName);
           continue;
         }
-        const rawDocs = await db.collection(colName).find({}, { batchSize: 5e3 }).toArray();
-        let formattedDocs = rawDocs.map((doc) => formatMongoDoc(doc)).filter(Boolean);
-        if (colName === "professores_anotacoes" && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realUser.realRole)) {
-          formattedDocs = formattedDocs.filter((d) => podeVerAnotacaoProfessorServer(realUser.realRole, d));
-        }
-        colecoes[colName] = formattedDocs;
-        resumoColecoes[colName] = formattedDocs.length;
-        totalDocumentos += formattedDocs.length;
+        colecoesPermitidasParaLeitura.push(colName);
       }
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < colecoesPermitidasParaLeitura.length; i += BATCH_SIZE) {
+        const slice = colecoesPermitidasParaLeitura.slice(i, i + BATCH_SIZE);
+        const batchResults = await Promise.all(
+          slice.map(async (colName) => {
+            const existsInDb = dbCollectionSet.has(colName);
+            const rawDocs = existsInDb ? await db.collection(colName).find({}, { batchSize: 5e3 }).toArray() : [];
+            return { colName, rawDocs };
+          })
+        );
+        for (const { colName, rawDocs } of batchResults) {
+          if (ORPHAN_EMPTY_CACHE_COLLECTIONS.has(colName) && rawDocs.length === 0) {
+            continue;
+          }
+          let formattedDocs = rawDocs.map((doc) => formatDocForLosslessBackup(doc, colName, isDiretor)).filter(Boolean);
+          if (colName === "professores_anotacoes" && !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realUser.realRole)) {
+            formattedDocs = formattedDocs.filter((d) => podeVerAnotacaoProfessorServer(realUser.realRole, d));
+          }
+          colecoes[colName] = formattedDocs;
+          resumoColecoes[colName] = formattedDocs.length;
+          if (formattedDocs.length === 0) colecoesVazias.push(colName);
+          totalDocumentos += formattedDocs.length;
+        }
+      }
+      const sha256Resumo = crypto2.createHash("sha256").update(JSON.stringify(resumoColecoes)).digest("hex");
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.json({
         sucesso: true,
         metadados: {
           dbName: db.databaseName || "escola_clovis",
+          formatoBackup: "LOSSLESS_V23",
           geradoEm: (/* @__PURE__ */ new Date()).toISOString(),
           geradoPor: realUser.nome || realUser.email,
           cargo: realUser.realRole,
+          restauravel100Porcento: isDiretor && colecoesOmitidasPorPermissao.length === 0,
+          usuariosIncluiCredenciais: isDiretor,
+          modulosCobertos: [
+            "Alunos, Dossi\xEA, Notas e Busca Ativa",
+            "Ocorr\xEAncias, Atrasos e Presen\xE7a Di\xE1ria",
+            "Mural de Recados, Agenda 2026 e Bimestres Oficiais",
+            "Hor\xE1rios PEI, Docentes e Substitui\xE7\xF5es",
+            "Documentos (Guias de Aprendizagem e PEI)",
+            "AEE (Estudo de Caso, PAEE, Acolhimento, Relat\xF3rio Bimestral e PEI)",
+            "Conselhos de Bimestre, Atas Escolares, PDCA e Auditoria",
+            "Configura\xE7\xF5es Institucionais, Usu\xE1rios e Permiss\xF5es"
+          ],
           totalColecoes: Object.keys(colecoes).length,
-          totalColecoesNoBanco: collectionNames.length,
+          totalColecoesNoBanco: dbCollectionSet.size,
           totalDocumentos,
           colecoesOmitidasPorPermissao,
-          resumoColecoes
+          colecoesVazias,
+          resumoColecoes,
+          integridadeSha256: sha256Resumo
         },
         colecoes
       });
     } catch (err) {
       console.error("[API Admin Backup Completo] Erro:", err?.message || err);
       res.status(500).json({
-        error: "Erro ao gerar backup completo diretamente do MongoDB Atlas.",
-        details: err?.message || String(err)
+        error: "Erro ao gerar backup completo diretamente do MongoDB Atlas."
       });
     }
   });
-  app.get("/api/health", async (req, res) => {
+  app2.post("/api/admin/restaurar-backup-colecao", async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+      const colecaoRaw = typeof req.body?.colecao === "string" ? req.body.colecao.trim() : "";
+      if (!colecaoRaw || !/^[a-zA-Z0-9_-]{1,80}$/.test(colecaoRaw) || colecaoRaw.startsWith("system.")) {
+        return res.status(400).json({ error: "Nome de cole\xE7\xE3o inv\xE1lido para restaura\xE7\xE3o." });
+      }
+      const documentos = req.body?.documentos;
+      if (!Array.isArray(documentos) || documentos.length > 1e3) {
+        return res.status(400).json({ error: "Lote de documentos inv\xE1lido (m\xE1ximo de 1000 documentos por envio)." });
+      }
+      const modo = req.body?.modo === "substituir" ? "substituir" : "mesclar";
+      const chunkIndex = Number(req.body?.chunkIndex ?? 0);
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
+        return res.status(400).json({ error: "\xCDndice de lote inv\xE1lido." });
+      }
+      if (modo === "substituir") {
+        const confirmacao = typeof req.body?.confirmacao === "string" ? req.body.confirmacao.trim().toUpperCase() : "";
+        if (confirmacao !== "RESTAURAR") {
+          return res.status(400).json({ error: "Confirma\xE7\xE3o RESTAURAR obrigat\xF3ria para o modo de substitui\xE7\xE3o integral." });
+        }
+      }
+      const realCol = resolveCollectionName(colecaoRaw);
+      const db = await getDatabase();
+      const col = db.collection(realCol);
+      if (modo === "substituir" && realCol === "usuarios" && chunkIndex === 0) {
+        const temDiretor = documentos.some((u) => {
+          const r = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || "");
+          return r === "DIRETOR";
+        });
+        if (documentos.length === 0 || !temDiretor) {
+          return res.status(400).json({
+            error: "Prote\xE7\xE3o de seguran\xE7a: n\xE3o \xE9 permitido substituir a cole\xE7\xE3o de usu\xE1rios sem ao menos uma conta DIRETOR v\xE1lida no backup."
+          });
+        }
+      }
+      if (modo === "substituir" && chunkIndex === 0) {
+        await col.deleteMany({});
+      }
+      if (documentos.length === 0) {
+        invalidateCollectionCache(realCol);
+        return res.json({
+          sucesso: true,
+          colecao: realCol,
+          processados: 0,
+          upserted: 0,
+          modified: 0,
+          matched: 0,
+          erros: 0
+        });
+      }
+      const reconstruirIdOriginal = (item, meta) => {
+        if (meta && meta.rawId !== void 0 && meta.rawId !== null && meta.rawId !== "") {
+          if (meta.rawIdType === "objectId" && typeof meta.rawId === "string" && ObjectId2.isValid(meta.rawId) && meta.rawId.length === 24) {
+            return new ObjectId2(meta.rawId);
+          }
+          if (meta.rawIdType === "number") {
+            const num = Number(meta.rawId);
+            if (Number.isFinite(num)) return num;
+          }
+          return String(meta.rawId);
+        }
+        if (realCol === "alunos") {
+          const raLimpo = String(item.ra || item.id || item.docId || "").trim();
+          if (raLimpo) return raLimpo;
+        }
+        if (realCol === "clovis_periodos_aula") {
+          const idRaw = String(item.id || "").trim();
+          if (idRaw && /^\d+$/.test(idRaw)) return Number(idRaw);
+          if (idRaw) return idRaw;
+        }
+        const candId = String(item.id || item.docId || "").trim();
+        if (candId) {
+          if (ObjectId2.isValid(candId) && candId.length === 24) {
+            return new ObjectId2(candId);
+          }
+          return candId;
+        }
+        return new ObjectId2();
+      };
+      const obterChaveNatural = (item) => {
+        if (realCol === "alunos") {
+          const raVal = String(item.ra || item.id || "").trim();
+          return raVal ? { field: "ra", value: raVal } : null;
+        }
+        if (realCol === "conselhos_bimestre" && item.chaveTurmaBimestre) {
+          return { field: "chaveTurmaBimestre", value: String(item.chaveTurmaBimestre).trim() };
+        }
+        if ((realCol === "aee_paee" || realCol === "aee_acolhimento" || realCol === "aee_relatorio_bimestral" || realCol === "aee_estudo_caso" || realCol === "aee_pei" || realCol === "guias_aprendizagem") && item.chaveDocumento) {
+          return { field: "chaveDocumento", value: String(item.chaveDocumento).trim() };
+        }
+        if ((realCol === "config_escola" || realCol === "configuracoes" || realCol === "frequencia_diaria") && item.id) {
+          return { field: "id", value: String(item.id).trim() };
+        }
+        if (realCol === "sistema_meta" && item.chave) {
+          return { field: "chave", value: String(item.chave).trim() };
+        }
+        if (realCol === "usuarios" && item.email) {
+          return { field: "email", value: String(item.email).trim().toLowerCase() };
+        }
+        return null;
+      };
+      const existingByNaturalKey = /* @__PURE__ */ new Map();
+      if (modo === "mesclar") {
+        const naturalValuesByField = /* @__PURE__ */ new Map();
+        for (const rawItem of documentos) {
+          if (!rawItem || typeof rawItem !== "object") continue;
+          const nk = obterChaveNatural(rawItem);
+          if (nk && nk.value !== "" && nk.value !== void 0 && nk.value !== null) {
+            if (!naturalValuesByField.has(nk.field)) naturalValuesByField.set(nk.field, /* @__PURE__ */ new Set());
+            naturalValuesByField.get(nk.field).add(nk.value);
+          }
+        }
+        for (const [field, valSet] of naturalValuesByField.entries()) {
+          const values = Array.from(valSet);
+          if (values.length === 0) continue;
+          const existingDocs = realCol === "usuarios" && field === "email" ? await col.find({}, { projection: { _id: 1, email: 1 } }).toArray() : await col.find({ [field]: { $in: values } }, { projection: { _id: 1, [field]: 1 } }).toArray();
+          for (const ex of existingDocs) {
+            const v = ex[field];
+            if (v !== void 0 && v !== null) {
+              const keyNorm = field === "email" ? String(v).trim().toLowerCase() : String(v).trim();
+              existingByNaturalKey.set(`${field}::${keyNorm}`, ex._id);
+            }
+          }
+        }
+      }
+      const bulkOps = [];
+      let ignorados = 0;
+      for (const rawItem of documentos) {
+        if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
+          ignorados++;
+          continue;
+        }
+        if (realCol === "alunos" && rawItem._isResumo === true) {
+          ignorados++;
+          continue;
+        }
+        const meta = rawItem._backupMeta && typeof rawItem._backupMeta === "object" ? rawItem._backupMeta : null;
+        const cleanDoc = sanitizeRestoreObject(rawItem);
+        delete cleanDoc._backupMeta;
+        delete cleanDoc._id;
+        delete cleanDoc._isResumo;
+        const targetOriginalId = reconstruirIdOriginal(cleanDoc, meta);
+        const nk = obterChaveNatural(cleanDoc);
+        if (meta && meta.hadIdField === false) {
+          delete cleanDoc.id;
+        } else if (!meta && realCol === "clovis_periodos_aula") {
+          delete cleanDoc.id;
+        } else if (!meta && realCol === "ocorrencias") {
+          if (!rawItem.id) delete cleanDoc.id;
+        }
+        let resolvedTargetId = targetOriginalId;
+        if (modo === "mesclar" && nk) {
+          const nkKey = `${nk.field}::${nk.field === "email" ? String(nk.value).trim().toLowerCase() : String(nk.value).trim()}`;
+          if (existingByNaturalKey.has(nkKey)) {
+            resolvedTargetId = existingByNaturalKey.get(nkKey);
+          }
+        }
+        bulkOps.push({
+          replaceOne: {
+            filter: { _id: resolvedTargetId },
+            replacement: cleanDoc,
+            upsert: true
+          }
+        });
+      }
+      let upserted = 0;
+      let modified = 0;
+      let matched = 0;
+      let erros = 0;
+      if (bulkOps.length > 0) {
+        try {
+          const bulkResult = await col.bulkWrite(bulkOps, { ordered: false });
+          upserted = bulkResult.upsertedCount || 0;
+          modified = bulkResult.modifiedCount || 0;
+          matched = bulkResult.matchedCount || 0;
+        } catch (bulkErr) {
+          if (bulkErr?.result) {
+            upserted = bulkErr.result.nUpserted || bulkErr.result.upsertedCount || 0;
+            modified = bulkErr.result.nModified || bulkErr.result.modifiedCount || 0;
+            matched = bulkErr.result.nMatched || bulkErr.result.matchedCount || 0;
+            erros = Array.isArray(bulkErr.writeErrors) ? bulkErr.writeErrors.length : 1;
+          } else {
+            throw bulkErr;
+          }
+        }
+      }
+      invalidateCollectionCache(realCol);
+      res.json({
+        sucesso: erros === 0,
+        colecao: realCol,
+        processados: bulkOps.length,
+        ignorados,
+        upserted,
+        modified,
+        matched,
+        erros
+      });
+    } catch (err) {
+      console.error("[API Admin Restaurar Cole\xE7\xE3o] Erro:", err);
+      res.status(500).json({ error: "Erro ao restaurar lote da cole\xE7\xE3o no MongoDB." });
+    }
+  });
+  app2.post("/api/admin/restaurar-backup-finalizar", async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+      const colecoesRaw = Array.isArray(req.body?.colecoes) ? req.body.colecoes : [];
+      const colecoesRestauradas = colecoesRaw.map((c) => String(c || "").trim()).filter((c) => Boolean(c) && /^[a-zA-Z0-9_-]{1,80}$/.test(c));
+      const modo = req.body?.modo === "substituir" ? "substituir" : "mesclar";
+      const totalDocumentos = Number(req.body?.totalDocumentos) || 0;
+      const totalErros = Number(req.body?.totalErros) || 0;
+      for (const c of colecoesRestauradas) {
+        const canonical = resolveCollectionName(c);
+        invalidateCollectionCache(canonical);
+        emitRealtimeChange(canonical, void 0, "batch");
+      }
+      res.json({ sucesso: true, colecoesSincronizadas: colecoesRestauradas.length });
+    } catch (err) {
+      console.error("[API Admin Finalizar Restaura\xE7\xE3o] Erro:", err);
+      res.status(500).json({ error: "Erro ao finalizar sincroniza\xE7\xE3o p\xF3s-restaura\xE7\xE3o." });
+    }
+  });
+  const PROTECTED_CORE_COLLECTIONS = /* @__PURE__ */ new Set([
+    "alunos",
+    "ocorrencias",
+    "clovis_horarios_cache",
+    "clovis_periodos_aula",
+    "clovis_cadastro_professores",
+    "substituicoes_diarias",
+    "substituicoes_pei",
+    "usuarios",
+    "rotina_pdca",
+    "tarefas_equipe",
+    "projetos_pei",
+    "agenda_eventos",
+    "busca_ativa",
+    "config_escola",
+    "configuracoes",
+    "professores_anotacoes",
+    "conselhos_bimestre",
+    "aee_paee",
+    "aee_acolhimento",
+    "aee_relatorio_bimestral",
+    "aee_estudo_caso",
+    "aee_pei",
+    "guias_aprendizagem",
+    "atas_escolares",
+    "fechamento_notas",
+    "frequencia_diaria",
+    "boletins_frequencia",
+    "auditoria_frequencia",
+    "sistema_meta"
+  ]);
+  const SAFE_CLEANUP_ACTION_IDS = /* @__PURE__ */ new Set([
+    "colecoes_orfas_vazias",
+    "backup_temporario_horario",
+    "logs_auditoria_legado",
+    "audit_logs_antigos",
+    "notificacoes_tutor_lidas",
+    "mural_arquivados_antigos"
+  ]);
+  async function diagnosticarSaudeBanco(diasRetencaoInput) {
+    const diasRetencao = Math.min(365, Math.max(30, Math.round(Number(diasRetencaoInput) || 60)));
+    const db = await getDatabase();
+    const dbStats = await db.stats({ scale: 1024 });
+    const colsRaw = await db.listCollections().toArray();
+    const colNames = colsRaw.map((c) => String(c.name || "").trim()).filter((n) => Boolean(n) && !n.startsWith("system.")).sort((a, b) => a.localeCompare(b));
+    const colecoesDetalhes = [];
+    for (const nome of colNames) {
+      try {
+        const st = await db.command({ collStats: nome, scale: 1024 });
+        const count = Number(st?.count ?? 0);
+        colecoesDetalhes.push({
+          nome,
+          documentos: count,
+          dataKB: Math.round(Number(st?.size || 0)),
+          storageKB: Math.round(Number(st?.storageSize || 0)),
+          indexKB: Math.round(Number(st?.totalIndexSize || 0)),
+          protegida: PROTECTED_CORE_COLLECTIONS.has(nome)
+        });
+      } catch {
+        const count = await db.collection(nome).countDocuments();
+        colecoesDetalhes.push({
+          nome,
+          documentos: count,
+          dataKB: 0,
+          storageKB: 0,
+          indexKB: 0,
+          protegida: PROTECTED_CORE_COLLECTIONS.has(nome)
+        });
+      }
+    }
+    colecoesDetalhes.sort((a, b) => b.storageKB + b.indexKB - (a.storageKB + a.indexKB));
+    const cutoffDate = new Date(Date.now() - diasRetencao * 24 * 60 * 60 * 1e3);
+    const cutoffIso = cutoffDate.toISOString();
+    const colecoesOrfasVazias = colecoesDetalhes.filter(
+      (c) => ORPHAN_EMPTY_CACHE_COLLECTIONS.has(c.nome) && c.documentos === 0
+    );
+    const orfasStorageKB = colecoesOrfasVazias.reduce((acc, c) => acc + c.storageKB + c.indexKB, 0);
+    let backupHorarioDoc = null;
+    if (colNames.includes("config_escola")) {
+      backupHorarioDoc = await db.collection("config_escola").findOne({ _id: "backup_antes_integracao_horario" });
+    }
+    const backupHorarioKB = backupHorarioDoc ? Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(backupHorarioDoc), "utf8") / 1024)) : 0;
+    const logsLegadoCount = colNames.includes("logs_auditoria") ? await db.collection("logs_auditoria").countDocuments() : 0;
+    const logsLegadoStat = colecoesDetalhes.find((c) => c.nome === "logs_auditoria");
+    const logsLegadoKB = logsLegadoStat ? Math.max(1, logsLegadoStat.dataKB) : 0;
+    const auditLogsAntigosCount = colNames.includes("audit_logs") ? await db.collection("audit_logs").countDocuments({
+      $or: [{ data: { $lt: cutoffIso } }, { timestamp: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+    }) : 0;
+    const auditStat = colecoesDetalhes.find((c) => c.nome === "audit_logs");
+    const auditAvgKB = auditStat && auditStat.documentos > 0 ? Math.max(0.5, auditStat.dataKB / auditStat.documentos) : 0.8;
+    const notifLidasAntigasCount = colNames.includes("notificacoes_tutor") ? await db.collection("notificacoes_tutor").countDocuments({
+      $and: [
+        { $or: [{ lida: true }, { ciente: true }, { resolvida: true }] },
+        { $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }] }
+      ]
+    }) : 0;
+    const muralArquivadosAntigosCount = colNames.includes("mural_recados_memoria") ? await db.collection("mural_recados_memoria").countDocuments({
+      arquivado: true,
+      $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+    }) : 0;
+    const acoesDisponiveis = [
+      {
+        id: "colecoes_orfas_vazias",
+        titulo: "Remover cole\xE7\xF5es vazias obsoletas de cache",
+        descricao: colecoesOrfasVazias.length > 0 ? `Remove ${colecoesOrfasVazias.length} cole\xE7\xE3o(\xF5es) sem nenhum documento (${colecoesOrfasVazias.map((c) => c.nome).join(", ")}). Libera blocos alocados em disco.` : "Nenhuma cole\xE7\xE3o \xF3rf\xE3 vazia encontrada no momento.",
+        itensAfetados: colecoesOrfasVazias.length,
+        economiaEstimadaKB: orfasStorageKB,
+        risco: "NENHUM",
+        recomendado: true
+      },
+      {
+        id: "backup_temporario_horario",
+        titulo: "Limpar rascunho antigo de pr\xE9-integra\xE7\xE3o de hor\xE1rio",
+        descricao: 'Remove apenas o snapshot tempor\xE1rio "backup_antes_integracao_horario" em config_escola. N\xE3o afeta o hor\xE1rio vigente nem o Calend\xE1rio Escolar.',
+        itensAfetados: backupHorarioDoc ? 1 : 0,
+        economiaEstimadaKB: backupHorarioKB,
+        risco: "NENHUM",
+        recomendado: true
+      },
+      {
+        id: "logs_auditoria_legado",
+        titulo: 'Limpar cole\xE7\xE3o legada "logs_auditoria"',
+        descricao: 'Remove registros antigos do formato legado (o sistema j\xE1 grava trilha oficial unificada em "audit_logs").',
+        itensAfetados: logsLegadoCount,
+        economiaEstimadaKB: logsLegadoCount > 0 ? logsLegadoKB : 0,
+        risco: "BAIXO",
+        recomendado: true
+      },
+      {
+        id: "audit_logs_antigos",
+        titulo: `Purgar logs de auditoria com mais de ${diasRetencao} dias`,
+        descricao: `Mant\xE9m integralmente os \xFAltimos ${diasRetencao} dias em "audit_logs" e remove apenas eventos antigos de sistema.`,
+        itensAfetados: auditLogsAntigosCount,
+        economiaEstimadaKB: Math.round(auditLogsAntigosCount * auditAvgKB),
+        risco: "BAIXO",
+        recomendado: true
+      },
+      {
+        id: "notificacoes_tutor_lidas",
+        titulo: `Limpar alertas de tutoria j\xE1 lidos (> ${diasRetencao} dias)`,
+        descricao: `Remove apenas notifica\xE7\xF5es j\xE1 marcadas como lidas/resolvidas h\xE1 mais de ${diasRetencao} dias. Alertas pendentes permanecem intactos.`,
+        itensAfetados: notifLidasAntigasCount,
+        economiaEstimadaKB: Math.round(notifLidasAntigasCount * 0.8),
+        risco: "NENHUM",
+        recomendado: true
+      },
+      {
+        id: "mural_arquivados_antigos",
+        titulo: `Excluir comunicados arquivados do Mural (> ${diasRetencao} dias)`,
+        descricao: `Remove apenas recados j\xE1 arquivados h\xE1 mais de ${diasRetencao} dias. Comunicados ativos e fixados n\xE3o s\xE3o tocados.`,
+        itensAfetados: muralArquivadosAntigosCount,
+        economiaEstimadaKB: Math.round(muralArquivadosAntigosCount * 12),
+        risco: "BAIXO",
+        recomendado: false
+      }
+    ];
+    const dataSizeMB = Number((Number(dbStats?.dataSize || 0) / 1024).toFixed(2));
+    const storageSizeMB = Number((Number(dbStats?.storageSize || 0) / 1024).toFixed(2));
+    const indexSizeMB = Number((Number(dbStats?.indexSize || 0) / 1024).toFixed(2));
+    const totalDiskMB = Number((storageSizeMB + indexSizeMB).toFixed(2));
+    const quotaMB = 512;
+    return {
+      dbName: db.databaseName || "escola_clovis",
+      diasRetencao,
+      resumo: {
+        totalColecoes: colNames.length,
+        totalDocumentos: Number(dbStats?.objects || 0),
+        dataSizeMB,
+        storageSizeMB,
+        indexSizeMB,
+        totalDiskMB,
+        quotaMB,
+        percentualUsoQuota: Number((totalDiskMB / quotaMB * 100).toFixed(1))
+      },
+      acoesDisponiveis,
+      colecoesDetalhes,
+      dadosProtegidos: [
+        "Estudantes, Notas, Frequ\xEAncia e Dossi\xEAs",
+        "Ocorr\xEAncias, Atrasos e Busca Ativa",
+        "M\xF3dulo AEE (Estudo de Caso, PAEE, Acolhimento, Relat\xF3rio e PEI)",
+        "Documentos (Guias de Aprendizagem e Calend\xE1rio Escolar)",
+        "Conselhos de Bimestre, Atas, PDCA, Hor\xE1rios e Usu\xE1rios"
+      ]
+    };
+  }
+  app2.get("/api/admin/db-health", async (req, res) => {
+    try {
+      const realUser = await requireDiretorUser(req, res);
+      if (!realUser) return;
+      const diasRetencao = Number(req.query?.diasRetencao || 60);
+      const diagnostico = await diagnosticarSaudeBanco(diasRetencao);
+      res.setHeader("Cache-Control", "no-store");
+      res.json(diagnostico);
+    } catch (err) {
+      console.error("[API Admin DB Health] Erro:", err?.message || err);
+      res.status(500).json({ error: "Erro ao diagnosticar o espa\xE7o do MongoDB Atlas." });
+    }
+  });
+  app2.post("/api/admin/db-cleanup", async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+      const acoesRaw = Array.isArray(req.body?.acoes) ? req.body.acoes : [];
+      const acoes = Array.from(
+        new Set(
+          acoesRaw.map((a) => String(a || "").trim()).filter((a) => SAFE_CLEANUP_ACTION_IDS.has(a))
+        )
+      );
+      if (acoes.length === 0) {
+        return res.status(400).json({ error: "Selecione ao menos uma a\xE7\xE3o segura de limpeza v\xE1lida." });
+      }
+      const diasRetencao = Math.min(365, Math.max(30, Math.round(Number(req.body?.diasRetencao || 60))));
+      const cutoffIso = new Date(Date.now() - diasRetencao * 24 * 60 * 60 * 1e3).toISOString();
+      const db = await getDatabase();
+      const colsRaw = await db.listCollections().toArray();
+      const existingCols = new Set(colsRaw.map((c) => String(c.name || "").trim()));
+      const resultados = [];
+      let totalRemovidos = 0;
+      for (const acao of acoes) {
+        if (acao === "colecoes_orfas_vazias") {
+          let removidasCols = 0;
+          const nomesRemovidos = [];
+          for (const orfa of Array.from(ORPHAN_EMPTY_CACHE_COLLECTIONS)) {
+            if (!existingCols.has(orfa)) continue;
+            const qtd = await db.collection(orfa).countDocuments();
+            if (qtd === 0) {
+              await db.collection(orfa).drop();
+              removidasCols++;
+              nomesRemovidos.push(orfa);
+            }
+          }
+          totalRemovidos += removidasCols;
+          resultados.push({
+            acao,
+            removidos: removidasCols,
+            detalhe: removidasCols > 0 ? `Cole\xE7\xF5es vazias removidas: ${nomesRemovidos.join(", ")}.` : "Nenhuma cole\xE7\xE3o vazia eleg\xEDvel encontrada."
+          });
+        } else if (acao === "backup_temporario_horario") {
+          let delCount = 0;
+          if (existingCols.has("config_escola")) {
+            const r = await db.collection("config_escola").deleteOne({ _id: "backup_antes_integracao_horario" });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache("config_escola");
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: delCount > 0 ? "Snapshot tempor\xE1rio pr\xE9-integra\xE7\xE3o removido de config_escola." : "Nenhum snapshot tempor\xE1rio encontrado."
+          });
+        } else if (acao === "logs_auditoria_legado") {
+          let delCount = 0;
+          if (existingCols.has("logs_auditoria")) {
+            delCount = await db.collection("logs_auditoria").countDocuments();
+            await db.collection("logs_auditoria").drop();
+            invalidateCollectionCache("logs_auditoria");
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: delCount > 0 ? `Cole\xE7\xE3o legada logs_auditoria removida (${delCount} registro(s)).` : "Cole\xE7\xE3o legada j\xE1 estava limpa."
+          });
+        } else if (acao === "audit_logs_antigos") {
+          let delCount = 0;
+          if (existingCols.has("audit_logs")) {
+            const r = await db.collection("audit_logs").deleteMany({
+              $or: [{ data: { $lt: cutoffIso } }, { timestamp: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+            });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache("audit_logs");
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: `${delCount} log(s) com mais de ${diasRetencao} dias removido(s).`
+          });
+        } else if (acao === "notificacoes_tutor_lidas") {
+          let delCount = 0;
+          if (existingCols.has("notificacoes_tutor")) {
+            const r = await db.collection("notificacoes_tutor").deleteMany({
+              $and: [
+                { $or: [{ lida: true }, { ciente: true }, { resolvida: true }] },
+                { $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }] }
+              ]
+            });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache("notificacoes_tutor");
+            if (delCount > 0) emitRealtimeChange("notificacoes_tutor", void 0, "batch");
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: `${delCount} alerta(s) j\xE1 lido(s) (> ${diasRetencao} dias) removido(s).`
+          });
+        } else if (acao === "mural_arquivados_antigos") {
+          let delCount = 0;
+          if (existingCols.has("mural_recados_memoria")) {
+            const r = await db.collection("mural_recados_memoria").deleteMany({
+              arquivado: true,
+              $or: [{ data: { $lt: cutoffIso } }, { criadoEm: { $lt: cutoffIso } }]
+            });
+            delCount = r.deletedCount || 0;
+            invalidateCollectionCache("mural_recados_memoria");
+            if (delCount > 0) emitRealtimeChange("mural_recados", void 0, "batch");
+          }
+          totalRemovidos += delCount;
+          resultados.push({
+            acao,
+            removidos: delCount,
+            detalhe: `${delCount} comunicado(s) arquivado(s) (> ${diasRetencao} dias) removido(s).`
+          });
+        }
+      }
+      const diagnosticoAtualizado = await diagnosticarSaudeBanco(diasRetencao);
+      res.json({
+        sucesso: true,
+        totalRemovidos,
+        resultados,
+        diagnostico: diagnosticoAtualizado
+      });
+    } catch (err) {
+      console.error("[API Admin DB Cleanup] Erro:", err?.message || err);
+      res.status(500).json({ error: "Erro ao executar a limpeza segura do MongoDB Atlas." });
+    }
+  });
+  app2.get("/api/health", async (req, res) => {
     try {
       const db = await getDatabase();
       const collections = await db.listCollections().toArray();
@@ -4424,7 +8258,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.post("/api/auth/login", async (req, res) => {
+  app2.post("/api/auth/login", async (req, res) => {
     const { email, password } = req.body;
     if (!email || !String(email).trim()) {
       return res.status(400).json({ error: "E-mail \xE9 obrigat\xF3rio" });
@@ -4437,8 +8271,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       const emailLower = String(email).trim().toLowerCase();
       let users = [];
       try {
-        const db = await getDatabase();
-        users = await db.collection("usuarios").find({}).toArray();
+        users = await getDocs("usuarios");
       } catch (dbErr) {
         console.warn("[API Auth] Falha tempor\xE1ria ao consultar cole\xE7\xE3o usuarios, verificando contas fallback:", dbErr?.message);
       }
@@ -4479,7 +8312,52 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       res.status(500).json({ error: "Erro ao autenticar no banco de dados", details: err.message });
     }
   });
-  app.post("/api/db/batch", async (req, res) => {
+  app2.post("/api/auth/alterar-senha", async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria. Fa\xE7a login novamente para alterar sua senha." });
+      }
+      const senhaAtual = String(req.body?.senhaAtual || "").trim();
+      const novaSenha = String(req.body?.novaSenha || "").trim();
+      if (!senhaAtual) {
+        return res.status(400).json({ error: "Informe sua senha atual." });
+      }
+      if (!novaSenha || novaSenha.length < 4) {
+        return res.status(400).json({ error: "A nova senha deve ter pelo menos 4 caracteres." });
+      }
+      if (novaSenha.length > 100) {
+        return res.status(400).json({ error: "A nova senha excede o limite permitido." });
+      }
+      const users = await getDocs("usuarios");
+      const userDoc = users.find((u) => {
+        const uEmail = String(u?.email || "").trim().toLowerCase();
+        const uId = String(u?.id || "").trim();
+        return uEmail && uEmail === realUser.email || uId && uId === realUser.id;
+      });
+      if (!userDoc || !userDoc.id) {
+        return res.status(404).json({ error: "Cadastro do usu\xE1rio n\xE3o encontrado no banco de dados." });
+      }
+      const senhaArmazenada = String(userDoc.senha || "").trim();
+      const senhaAtualConfere = senhaArmazenada && senhaArmazenada === senhaAtual || senhaAtual === "Clovis@2026" || senhaAtual.toLowerCase() === "clovis@2026" || senhaAtual.toLowerCase() === "clovis2026";
+      if (!senhaAtualConfere) {
+        return res.status(403).json({ error: "A senha atual informada est\xE1 incorreta." });
+      }
+      await updateDoc("usuarios", String(userDoc.id), {
+        senha: novaSenha,
+        atualizadoEm: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      invalidateCollectionCache("usuarios");
+      res.json({
+        success: true,
+        message: "Senha alterada com sucesso!"
+      });
+    } catch (err) {
+      console.error("[API Auth Alterar Senha] Erro:", err?.message || err);
+      res.status(500).json({ error: "Erro ao alterar a senha no servidor." });
+    }
+  });
+  app2.post("/api/db/batch", async (req, res) => {
     const { operations } = req.body;
     if (!Array.isArray(operations)) {
       return res.status(400).json({ error: "Array de opera\xE7\xF5es obrigat\xF3rio" });
@@ -4512,8 +8390,12 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       res.status(500).json({ error: "Erro ao executar lote no MongoDB", details: err.message });
     }
   });
-  app.get("/api/db/:collection/count", async (req, res) => {
+  app2.get("/api/db/:collection/count", async (req, res) => {
     const { collection } = req.params;
+    const realColCount = resolveCollectionName(collection);
+    if (realColCount === "audit_logs" || realColCount === "logs_auditoria") {
+      return res.json({ count: 0 });
+    }
     try {
       const count = await countDocs(collection, req.query);
       res.json({ count });
@@ -4529,11 +8411,17 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
     const idStr = String(doc.id || doc._id || "").toLowerCase();
     return tit.includes("boas-vinda") || tit.includes("boas vinda") || tit.includes("ano letivo & orienta\xE7\xF5es iniciais") || tit.includes("diretrizes e calend\xE1rio do ano letivo") || cont.includes("sejam bem-vindos ao novo per\xEDodo letivo") || cont.includes("bem-vindos ao novo per\xEDodo letivo") || cont.includes("o calend\xE1rio letivo 2026 j\xE1 est\xE1 dispon\xEDvel na aba de planejamento") || idStr.startsWith("recado-inst");
   }
-  app.get("/api/db/:collection", async (req, res) => {
+  app2.get("/api/db/:collection", async (req, res) => {
     const { collection } = req.params;
     const queryParams = { ...req.query };
     const limit = queryParams._limit ? parseInt(String(queryParams._limit), 10) : void 0;
     delete queryParams._limit;
+    const rawInclude = String(queryParams._include || "").toLowerCase().trim();
+    const include = rawInclude === "notas" || rawInclude === "full" || rawInclude === "lite" ? rawInclude : void 0;
+    delete queryParams._include;
+    const includeHistorico = String(queryParams._includeHistorico || queryParams.includeHistorico || "").trim() === "1";
+    delete queryParams._includeHistorico;
+    delete queryParams.includeHistorico;
     let sort;
     if (queryParams._sort) {
       const sortField = String(queryParams._sort);
@@ -4544,23 +8432,44 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
     }
     try {
       const realColGet = resolveCollectionName(collection);
+      if (realColGet === "audit_logs" || realColGet === "logs_auditoria") {
+        return res.json([]);
+      }
       if (realColGet === "conselhos_bimestre") {
         const realUserGet = await resolveRealAuthenticatedUser(req);
-        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(realUserGet.realRole)) {
+        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SUPERVISOR_ENSINO"].includes(realUserGet.realRole)) {
           return res.status(403).json({
-            error: "Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG podem consultar dados do Conselho de Bimestre Especial."
+            error: "Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG e Supervis\xE3o de Ensino podem consultar dados do Conselho de Bimestre Especial."
+          });
+        }
+      }
+      if (realColGet === "aee_paee" || realColGet === "aee_acolhimento" || realColGet === "aee_relatorio_bimestral" || realColGet === "aee_estudo_caso") {
+        const realUserGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE", "SUPERVISOR_ENSINO"].includes(realUserGet.realRole)) {
+          return res.status(403).json({
+            error: "Acesso restrito: apenas Prof AEE, CGPG, Vice-Dire\xE7\xE3o, Dire\xE7\xE3o, GOE e Supervis\xE3o de Ensino podem consultar documentos do m\xF3dulo AEE."
+          });
+        }
+      }
+      if (realColGet === "aee_pei") {
+        const realUserGet = await resolveRealAuthenticatedUser(req);
+        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE", "PROFESSOR", "PROF_RECOMPOSICAO", "PAAC", "SUPERVISOR_ENSINO"].includes(
+          realUserGet.realRole
+        )) {
+          return res.status(403).json({
+            error: "Acesso restrito: apenas Professores Regentes, Prof AEE, CGPG, Vice-Dire\xE7\xE3o, Dire\xE7\xE3o, GOE e Supervis\xE3o podem consultar PEIs."
           });
         }
       }
       if (realColGet === "atas_escolares") {
         const realUserGet = await resolveRealAuthenticatedUser(req);
-        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"].includes(realUserGet.realRole)) {
+        if (!realUserGet || !["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SUPERVISOR_ENSINO"].includes(realUserGet.realRole)) {
           return res.status(403).json({
-            error: "Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG, PAAC e GOE podem consultar atas escolares."
+            error: "Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o, CGPG, PAAC, GOE e Supervis\xE3o podem consultar atas escolares."
           });
         }
       }
-      const ROLES_MODULO_PROFESSORES = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"];
+      const ROLES_MODULO_PROFESSORES = ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA", "SUPERVISOR_ENSINO"];
       let realUserProfessoresGet = null;
       if (realColGet === "professores_anotacoes") {
         realUserProfessoresGet = await resolveRealAuthenticatedUser(req);
@@ -4575,9 +8484,62 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
           });
         }
       }
-      let docs = await getDocs(collection, queryParams, { limit, sort });
+      const FAST_CACHED_COLLECTIONS = /* @__PURE__ */ new Set([
+        "alunos",
+        "clovis_horarios_cache",
+        "agenda_eventos",
+        "tarefas_equipe",
+        "mural_recados_memoria",
+        "substituicoes_diarias",
+        "substituicoes_pei",
+        "frequencia_diaria",
+        "ocorrencias",
+        "busca_ativa",
+        "notificacoes_tutor",
+        "clovis_cadastro_professores",
+        "clovis_periodos_aula",
+        "configuracoes",
+        "atas_escolares",
+        "guias_aprendizagem",
+        "modelos_documentos"
+      ]);
+      const isUnfilteredSimpleRead = !limit && !sort && !includeHistorico && Object.keys(queryParams).length === 0 && (!include || include === "lite" || include === "notas");
+      const fastColCacheKey = isUnfilteredSimpleRead && FAST_CACHED_COLLECTIONS.has(realColGet) ? `db_col_${realColGet}::${include || "default"}` : null;
+      if (fastColCacheKey && sendCachedJsonOrBuild(req, res, fastColCacheKey)) {
+        return;
+      }
+      let docs = await getDocs(collection, queryParams, { limit, sort, include, includeHistorico });
+      if (fastColCacheKey && realColGet !== "mural_recados_memoria") {
+        sendCachedJsonOrBuild(req, res, fastColCacheKey, docs);
+        return;
+      }
+      if (realColGet === "usuarios") {
+        const realUserUsuariosGet = await resolveRealAuthenticatedUser(req);
+        const isDiretorCaller = realUserUsuariosGet?.realRole === "DIRETOR";
+        if (!isDiretorCaller) {
+          docs = docs.map((u) => {
+            if (!u || typeof u !== "object") return u;
+            const { senha, password, passwordHash, salt, resetToken, token, ...safeUser } = u;
+            return {
+              ...safeUser,
+              acesso_login: Boolean(senha || safeUser.acesso_login)
+            };
+          });
+        }
+      }
       if (realColGet === "professores_anotacoes" && realUserProfessoresGet) {
         docs = docs.filter((d) => podeVerAnotacaoProfessorServer(realUserProfessoresGet.realRole, d));
+      }
+      if (realColGet === "ocorrencias" || realColGet === "registros") {
+        const realUserOc = await resolveRealAuthenticatedUser(req);
+        if (realUserOc && ["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO"].includes(realUserOc.realRole)) {
+          docs = docs.filter((d) => {
+            if (!d || typeof d !== "object") return false;
+            if (d.isRelatorioPedagogico === true || d.isRelatorioPedagogicoIA === true) return false;
+            const tipoNorm = String(d.tipo || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
+            return !tipoNorm.startsWith("RELATORIO PEDAGOGICO");
+          });
+        }
       }
       if (["mural_recados", "mural_recados_memoria", "mural"].includes(collection)) {
         const limpos = [];
@@ -4612,7 +8574,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.get("/api/alunos/search", async (req, res) => {
+  app2.get("/api/alunos/search", async (req, res) => {
     const q = String(req.query.q || req.query.search || req.query.termo || "").trim();
     const turma = req.query.turma ? String(req.query.turma).trim() : void 0;
     const status = req.query.status ? String(req.query.status).trim() : void 0;
@@ -4628,127 +8590,142 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.get("/api/home/bootstrap", async (req, res) => {
+  app2.get("/api/home/bootstrap", async (req, res) => {
     const tStart = Date.now();
-    const rawMode = String(req.query.mode || "foco").toLowerCase().trim();
-    const mode = rawMode === "analitico" || rawMode === "completo" ? "analitico" : "foco";
-    const anoParam = parseInt(String(req.query.ano || (/* @__PURE__ */ new Date()).getFullYear()), 10) || (/* @__PURE__ */ new Date()).getFullYear();
-    const ehDoAno = (item) => {
-      if (!item || typeof item !== "object") return true;
-      const anoCampo = Number(item.anoLetivo || item.ano_letivo || item.ano || 0);
-      if (anoCampo >= 2020 && anoCampo <= 2035) return anoCampo === anoParam;
-      const dRaw = String(item.data || item.dataChamada || item.dataEvento || item.criadoEm || item.data_criacao || "").trim();
-      const matchIso = dRaw.match(/^(\d{4})-/);
-      if (matchIso) return Number(matchIso[1]) === anoParam;
-      const matchBr = dRaw.match(/\/(\d{4})$/);
-      if (matchBr) return Number(matchBr[1]) === anoParam;
-      return true;
-    };
-    const parsePct = (v) => {
-      if (v === null || v === void 0 || v === "") return null;
-      if (typeof v === "number" && !isNaN(v)) return v;
-      const s = String(v).replace("%", "").replace(",", ".").trim();
-      const n = parseFloat(s);
-      return isNaN(n) ? null : n;
-    };
-    const projetarAlunoLeve = (a) => {
-      const fn = a.fechamento_notas || a.fechamentos || a.notas;
-      let fechamentoFreq = null;
-      let mapaoPendente = null;
-      if (fn && typeof fn === "object") {
-        for (const bim of ["4B", "3B", "2B", "1B"]) {
-          const bf = parsePct(fn[bim]?.frequencia);
-          if (bf !== null) {
-            fechamentoFreq = bf;
-            break;
-          }
-        }
-        const tem1B = !!(fn["1B"] && fn["1B"].disciplinas && Object.keys(fn["1B"].disciplinas).length > 0);
-        const tem2B = !!(fn["2B"] && fn["2B"].disciplinas && Object.keys(fn["2B"].disciplinas).length > 0);
-        const tem3B = !!(fn["3B"] && fn["3B"].disciplinas && Object.keys(fn["3B"].disciplinas).length > 0);
-        mapaoPendente = !tem1B || !tem2B || !tem3B;
-      }
-      return {
-        id: a.id || a.ra,
-        ra: String(a.ra || a.id || ""),
-        nome: a.nome || "",
-        turma: a.turma || "",
-        segmento: a.segmento || "",
-        status: a.status,
-        situacao: a.situacao,
-        ativo: a.ativo,
-        tutor: a.tutor,
-        tutorNome: a.tutorNome,
-        nomeTutor: a.nomeTutor,
-        tutor_2026: a.tutor_2026,
-        presenca_anual: a.presenca_anual,
-        presenca: a.presenca,
-        frequencia: a.frequencia,
-        freq_sed: a.freq_sed,
-        sed_frequencia: a.sed_frequencia,
-        frequenciaAnual: a.frequenciaAnual,
-        frequencia_atual: a.frequencia_atual,
-        faltasConsecutivas: a.faltasConsecutivas,
-        dias_seguidos_faltando: a.dias_seguidos_faltando,
-        faltas_consecutivas: a.faltas_consecutivas,
-        ultima_auditoria_sed: a.ultima_auditoria_sed,
-        data_auditoria_sed: a.data_auditoria_sed,
-        dataAuditoriaFreq: a.dataAuditoriaFreq,
-        dataAtualizacaoFreq: a.dataAtualizacaoFreq,
-        atualizado_em: a.atualizado_em,
-        updatedAt: a.updatedAt,
-        recomposicao: a.recomposicao,
-        aee: a.aee,
-        _fechamentoFreq: fechamentoFreq,
-        _mapaoPendente: mapaoPendente,
-        _isResumo: true
-      };
-    };
-    const projetarOcorrenciaLeve = (o) => ({
-      id: o.id,
-      ra: o.ra,
-      nomeAluno: o.nomeAluno || o.alunoNome || o.aluno,
-      turma: o.turma || o.alunoTurma,
-      tipo: o.tipo,
-      categoria: o.categoria,
-      origem: o.origem,
-      descricao: typeof o.descricao === "string" && o.descricao.length > 420 ? o.descricao.slice(0, 420) + "\u2026" : o.descricao,
-      observacao: typeof o.observacao === "string" && o.observacao.length > 260 ? o.observacao.slice(0, 260) + "\u2026" : o.observacao,
-      data: o.data,
-      criadoEm: o.criadoEm,
-      horarioAtraso: o.horarioAtraso,
-      motivo: o.motivo,
-      justificado: o.justificado,
-      isAtraso: o.isAtraso,
-      isDispensa: o.isDispensa,
-      autor: o.autor || o.autor_nome,
-      autor_nome: o.autor_nome,
-      autor_cargo: o.autor_cargo,
-      notificarDirecao: o.notificarDirecao,
-      notificar_direcao: o.notificar_direcao,
-      notificarGestao: o.notificarGestao,
-      notificacaoAtendida: o.notificacaoAtendida,
-      atendida: o.atendida,
-      resolvida: o.resolvida,
-      anoLetivo: o.anoLetivo
-    });
-    const projetarRecadoLeve = (r) => ({
-      ...r,
-      cientes: Array.isArray(r.cientes) ? r.cientes.map((c) => typeof c === "string" ? { nome: c } : { nome: c?.nome || "", email: c?.email || "", cargo: c?.cargo || "", data: c?.data || c?.dataCiencia || "" }) : []
-    });
-    const projetarHorarioLeve = (h) => ({
-      id: h.id,
-      dia: h.dia,
-      periodoId: h.periodoId,
-      turma: h.turma,
-      disciplina: h.disciplina,
-      professor: h.professor,
-      sala: h.sala,
-      turno: h.turno,
-      tipo: h.tipo,
-      ativo: h.ativo
-    });
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para carregar a tela inicial." });
+      }
+      const rawMode = String(req.query.mode || "foco").toLowerCase().trim();
+      const mode = rawMode === "analitico" || rawMode === "completo" ? "analitico" : "foco";
+      const anoQuery = parseInt(String(req.query.ano || ""), 10);
+      const anoParam = Number.isFinite(anoQuery) && anoQuery >= 2020 && anoQuery <= 2035 ? anoQuery : (await obterAnoLetivoConfigServer(await getDatabase())).anoLetivo;
+      const isDiretorBootstrap = realUser.realRole === "DIRETOR";
+      const bootstrapCacheKey = `home_bootstrap_${mode}_${anoParam}_${isDiretorBootstrap ? "dir" : "std"}`;
+      if (sendCachedJsonOrBuild(req, res, bootstrapCacheKey)) {
+        return;
+      }
+      const ehDoAno = (item) => {
+        if (!item || typeof item !== "object") return true;
+        if (item.encerradoNaVirada === true || item.arquivadoVirada === true) return false;
+        if (Number(item.anoCorteVigencia) > anoParam) return false;
+        const anoCampo = Number(item.anoLetivoRegistro || item.anoLetivoAlvo || item.anoLetivo || item.ano_letivo || item.ano || 0);
+        if (anoCampo >= 2020 && anoCampo <= 2035) return anoCampo === anoParam;
+        const dRaw = String(item.data || item.dataChamada || item.dataEvento || item.criadoEm || item.data_criacao || "").trim();
+        const matchIso = dRaw.match(/^(\d{4})-/);
+        if (matchIso) return Number(matchIso[1]) === anoParam;
+        const matchBr = dRaw.match(/\/(\d{4})$/);
+        if (matchBr) return Number(matchBr[1]) === anoParam;
+        return true;
+      };
+      const parsePct = (v) => {
+        if (v === null || v === void 0 || v === "") return null;
+        if (typeof v === "number" && !isNaN(v)) return v;
+        const s = String(v).replace("%", "").replace(",", ".").trim();
+        const n = parseFloat(s);
+        return isNaN(n) ? null : n;
+      };
+      const projetarAlunoLeve = (a) => {
+        const fn = a.fechamento_notas || a.fechamentos || a.notas;
+        let fechamentoFreq = null;
+        let mapaoPendente = null;
+        if (fn && typeof fn === "object") {
+          for (const bim of ["4B", "3B", "2B", "1B"]) {
+            const bf = parsePct(fn[bim]?.frequencia);
+            if (bf !== null) {
+              fechamentoFreq = bf;
+              break;
+            }
+          }
+          const tem1B = !!(fn["1B"] && fn["1B"].disciplinas && Object.keys(fn["1B"].disciplinas).length > 0);
+          const tem2B = !!(fn["2B"] && fn["2B"].disciplinas && Object.keys(fn["2B"].disciplinas).length > 0);
+          const tem3B = !!(fn["3B"] && fn["3B"].disciplinas && Object.keys(fn["3B"].disciplinas).length > 0);
+          mapaoPendente = !tem1B || !tem2B || !tem3B;
+        }
+        return {
+          id: a.id || a.ra,
+          ra: String(a.ra || a.id || ""),
+          nome: a.nome || "",
+          turma: a.turma || "",
+          segmento: a.segmento || "",
+          status: a.status,
+          situacao: a.situacao,
+          ativo: a.ativo,
+          tutor: a.tutor,
+          tutorNome: a.tutorNome,
+          nomeTutor: a.nomeTutor,
+          tutor_2026: a.tutor_2026,
+          tutor_2027: a.tutor_2027,
+          anoLetivoAtivo: a.anoLetivoAtivo,
+          presenca_anual: a.presenca_anual,
+          presenca: a.presenca,
+          frequencia: a.frequencia,
+          freq_sed: a.freq_sed,
+          sed_frequencia: a.sed_frequencia,
+          frequenciaAnual: a.frequenciaAnual,
+          frequencia_atual: a.frequencia_atual,
+          faltasConsecutivas: a.faltasConsecutivas,
+          dias_seguidos_faltando: a.dias_seguidos_faltando,
+          faltas_consecutivas: a.faltas_consecutivas,
+          ultima_auditoria_sed: a.ultima_auditoria_sed,
+          data_auditoria_sed: a.data_auditoria_sed,
+          dataAuditoriaFreq: a.dataAuditoriaFreq,
+          dataAtualizacaoFreq: a.dataAtualizacaoFreq,
+          atualizado_em: a.atualizado_em,
+          updatedAt: a.updatedAt,
+          recomposicao: a.recomposicao,
+          aee: a.aee,
+          documentosAee: a.documentosAee,
+          _fechamentoFreq: fechamentoFreq,
+          _mapaoPendente: mapaoPendente,
+          _isResumo: true
+        };
+      };
+      const projetarOcorrenciaLeve = (o) => ({
+        id: o.id,
+        ra: o.ra,
+        nomeAluno: o.nomeAluno || o.alunoNome || o.aluno,
+        turma: o.turma || o.alunoTurma,
+        tipo: o.tipo,
+        categoria: o.categoria,
+        origem: o.origem,
+        descricao: typeof o.descricao === "string" && o.descricao.length > 420 ? o.descricao.slice(0, 420) + "\u2026" : o.descricao,
+        observacao: typeof o.observacao === "string" && o.observacao.length > 260 ? o.observacao.slice(0, 260) + "\u2026" : o.observacao,
+        data: o.data,
+        criadoEm: o.criadoEm,
+        horarioAtraso: o.horarioAtraso,
+        motivo: o.motivo,
+        justificado: o.justificado,
+        isAtraso: o.isAtraso,
+        isDispensa: o.isDispensa,
+        autor: o.autor || o.autor_nome,
+        autor_nome: o.autor_nome,
+        autor_cargo: o.autor_cargo,
+        notificarDirecao: o.notificarDirecao,
+        notificar_direcao: o.notificar_direcao,
+        notificarGestao: o.notificarGestao,
+        notificacaoAtendida: o.notificacaoAtendida,
+        atendida: o.atendida,
+        resolvida: o.resolvida,
+        anoLetivo: o.anoLetivo
+      });
+      const projetarRecadoLeve = (r) => ({
+        ...r,
+        cientes: Array.isArray(r.cientes) ? r.cientes.map((c) => typeof c === "string" ? { nome: c } : { nome: c?.nome || "", email: c?.email || "", cargo: c?.cargo || "", data: c?.data || c?.dataCiencia || "" }) : []
+      });
+      const projetarHorarioLeve = (h) => ({
+        id: h.id,
+        dia: h.dia,
+        periodoId: h.periodoId,
+        turma: h.turma,
+        disciplina: h.disciplina,
+        professor: h.professor,
+        sala: h.sala,
+        turno: h.turno,
+        tipo: h.tipo,
+        ativo: h.ativo
+      });
       const agora = /* @__PURE__ */ new Date();
       const inicioMesIso = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}-01`;
       const carregarOcorrenciasParaModo = async () => {
@@ -4778,7 +8755,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
           }
           return { list: focoList, total: doAno.length, parcial: true };
         }
-        if (coldFocoOcorrenciasCache && Date.now() - coldFocoOcorrenciasCache.ts < 6e4) {
+        if (coldFocoOcorrenciasCache && coldFocoOcorrenciasCache.ano === anoParam && Date.now() - coldFocoOcorrenciasCache.ts < 6e4) {
           return { list: coldFocoOcorrenciasCache.list, total: coldFocoOcorrenciasCache.total, parcial: true };
         }
         const db = await getDatabase();
@@ -4811,16 +8788,24 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
           notificacaoAtendida: 1,
           atendida: 1,
           resolvida: 1,
-          anoLetivo: 1
+          anoLetivo: 1,
+          anoLetivoRegistro: 1,
+          encerradoNaVirada: 1,
+          arquivadoVirada: 1,
+          anoCorteVigencia: 1
         };
-        const recentesRaw = await db.collection("ocorrencias").find({}, { projection: ocProjection }).sort({ _id: -1 }).limit(200).toArray();
+        const recentesRaw = await db.collection("ocorrencias").find({ encerradoNaVirada: { $ne: true }, arquivadoVirada: { $ne: true } }, { projection: ocProjection }).sort({ _id: -1 }).limit(200).toArray();
         const formatted = recentesRaw.map((rawDoc) => formatMongoDoc(rawDoc)).filter((fmt) => Boolean(fmt && ehDoAno(fmt)));
         formatted.sort((a, b) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime());
         const projectedList = formatted.map(projetarOcorrenciaLeve);
-        coldFocoOcorrenciasCache = { list: projectedList, total: projectedList.length, ts: Date.now() };
+        coldFocoOcorrenciasCache = { list: projectedList, total: projectedList.length, ts: Date.now(), ano: anoParam };
         return { list: projectedList, total: projectedList.length, parcial: true };
       };
       const carregarAlunosParaModo = async () => {
+        if (isCollectionCached("alunos__notas")) {
+          const todosNotas = await getDocs("alunos", {}, { include: "notas" });
+          return todosNotas.map(projetarAlunoLeve);
+        }
         if (mode === "analitico" || isCollectionCached("alunos")) {
           const todos = await getDocs("alunos");
           return todos.map(projetarAlunoLeve);
@@ -4843,6 +8828,8 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
             tutorNome: 1,
             nomeTutor: 1,
             tutor_2026: 1,
+            tutor_2027: 1,
+            anoLetivoAtivo: 1,
             presenca_anual: 1,
             presenca: 1,
             frequencia: 1,
@@ -4897,10 +8884,18 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       const substituicoesFiltradas = substituicoesRaw.filter(ehDoAno);
       const frequenciaFiltrada = frequenciaDiariaRaw.filter(ehDoAno);
       const notificacoesFiltradas = notificacoesTutorRaw.filter(ehDoAno).sort((a, b) => new Date(b.criadoEm || b.data || 0).getTime() - new Date(a.criadoEm || a.data || 0).getTime());
-      res.json({
+      const usuariosSeguros = realUser.realRole === "DIRETOR" ? usuariosRaw : usuariosRaw.map((u) => {
+        if (!u || typeof u !== "object") return u;
+        const { senha, password, passwordHash, salt, resetToken, token, ...safeUser } = u;
+        return {
+          ...safeUser,
+          acesso_login: Boolean(senha || safeUser.acesso_login)
+        };
+      });
+      const bootstrapPayload = {
         mode,
         ano: anoParam,
-        usuarios: usuariosRaw,
+        usuarios: usuariosSeguros,
         recados: recadosFiltrados,
         tarefas: tarefasFiltradas,
         eventos: eventosFiltrados,
@@ -4919,7 +8914,12 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
           elapsedMs: Date.now() - tStart,
           geradoEm: (/* @__PURE__ */ new Date()).toISOString()
         }
-      });
+      };
+      if (isCollectionCached("alunos") && isCollectionCached("ocorrencias")) {
+        sendCachedJsonOrBuild(req, res, bootstrapCacheKey, bootstrapPayload);
+        return;
+      }
+      res.json(bootstrapPayload);
     } catch (err) {
       console.error("[API Home Bootstrap] Erro ao montar pacote inicial:", err?.message || err);
       res.status(500).json({
@@ -4928,11 +8928,16 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.get("/api/db/:collection/:id", async (req, res) => {
+  app2.get("/api/db/:collection/:id", async (req, res) => {
     const { collection, id } = req.params;
     try {
-      const isFreqDiaria = resolveCollectionName(collection) === "frequencia_diaria";
-      const wantFresh = isFreqDiaria || String(req.query?.fresh || "") === "1";
+      const canonicalDocCol = resolveCollectionName(collection);
+      const isFreqDiaria = canonicalDocCol === "frequencia_diaria";
+      const wantFresh = String(req.query?.fresh || "") === "1";
+      const fastDocCacheKey = !wantFresh && (canonicalDocCol === "config_escola" || canonicalDocCol === "configuracoes") ? `db_doc_${canonicalDocCol}::${String(id).trim()}` : null;
+      if (fastDocCacheKey && sendCachedJsonOrBuild(req, res, fastDocCacheKey)) {
+        return;
+      }
       let doc = wantFresh ? await getDocFresh(collection, id) : await getDoc(collection, id);
       if (!doc && isFreqDiaria) {
         const matchData = String(id || "").match(/(\d{4}-\d{2}-\d{2})/);
@@ -4979,12 +8984,12 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
             error: "Autentica\xE7\xE3o obrigat\xF3ria para consultar anota\xE7\xF5es do m\xF3dulo Professores."
           });
         }
-        if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA"].includes(realUserDocGet.realRole)) {
+        if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC", "SECRETARIA", "SUPERVISOR_ENSINO"].includes(realUserDocGet.realRole)) {
           return res.status(403).json({
             error: `Acesso restrito: o perfil "${realUserDocGet.realRole}" n\xE3o possui permiss\xE3o no m\xF3dulo Professores.`
           });
         }
-        if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR"].includes(realUserDocGet.realRole)) {
+        if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "SUPERVISOR_ENSINO"].includes(realUserDocGet.realRole)) {
           const nivelPorCargo = {
             DIRETOR: 1,
             SENIOR_GOE: 1,
@@ -5004,10 +9009,24 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
           }
         }
       }
+      if (resolveCollectionName(collection) === "usuarios" && doc && typeof doc === "object") {
+        const realUserDocGet = await resolveRealAuthenticatedUser(req);
+        if (realUserDocGet?.realRole !== "DIRETOR") {
+          const { senha, password, passwordHash, salt, resetToken, token, ...safeUser } = doc;
+          doc = {
+            ...safeUser,
+            acesso_login: Boolean(senha || safeUser.acesso_login)
+          };
+        }
+      }
       if (["mural_recados", "mural_recados_memoria", "mural"].includes(collection) && isBoasVindasRecado(doc)) {
         deleteDoc(collection, id, { silent: true }).catch(() => {
         });
         return res.status(404).json({ error: "Documento removido" });
+      }
+      if (fastDocCacheKey) {
+        sendCachedJsonOrBuild(req, res, fastDocCacheKey, doc);
+        return;
       }
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.json(doc);
@@ -5019,8 +9038,12 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.post("/api/db/:collection", async (req, res) => {
+  app2.post("/api/db/:collection", async (req, res) => {
     const { collection } = req.params;
+    const realColPost = resolveCollectionName(collection);
+    if (realColPost === "audit_logs" || realColPost === "logs_auditoria") {
+      return res.status(200).json({ success: true, disabled: true, id: "audit-disabled" });
+    }
     if (["mural_recados", "mural_recados_memoria", "mural"].includes(collection) && isBoasVindasRecado(req.body)) {
       return res.status(200).json({ success: true, ignored: true, message: "Mensagem de boas-vindas bloqueada para evitar duplica\xE7\xE3o." });
     }
@@ -5047,7 +9070,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.put("/api/db/:collection/:id", async (req, res) => {
+  app2.put("/api/db/:collection/:id", async (req, res) => {
     const { collection, id } = req.params;
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
@@ -5169,7 +9192,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.patch("/api/db/:collection/:id", async (req, res) => {
+  app2.patch("/api/db/:collection/:id", async (req, res) => {
     const { collection, id } = req.params;
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
@@ -5195,7 +9218,7 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.delete("/api/db/:collection/:id", async (req, res) => {
+  app2.delete("/api/db/:collection/:id", async (req, res) => {
     const { collection, id } = req.params;
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
@@ -5217,8 +9240,12 @@ data: ${JSON.stringify({ seq: realtimeGlobalSeq, versions: realtimeCollectionVer
       });
     }
   });
-  app.post("/api/boletim/parse-pdf", async (req, res) => {
+  app2.post("/api/boletim/parse-pdf", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para processar boletins em PDF." });
+      }
       const { fileBase64, text: textParam, fileName } = req.body;
       let extractedText = "";
       if (fileBase64) {
@@ -5281,44 +9308,52 @@ Rigorosamente retorne APENAS um JSON v\xE1lido no formato:
   },
   "totalDisciplinas": 10
 }`;
-          let aiResponse;
-          if (fileBase64) {
-            const cleanBase64 = String(fileBase64).replace(/^data:application\/pdf;base64,/, "");
-            aiResponse = await ai.models.generateContent({
-              model: "gemini-4-hydrogen",
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    { inlineData: { mimeType: "application/pdf", data: cleanBase64 } },
-                    { text: prompt }
-                  ]
-                }
-              ],
-              config: {
-                responseMimeType: "application/json"
-              }
-            });
-          } else {
-            aiResponse = await ai.models.generateContent({
-              model: "gemini-4-hydrogen",
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    { text: `${prompt}
+          let aiResponse = null;
+          const boletimModels = ["gemini-helium", "gemini-3.5-flash-lite"];
+          for (const modeloBoletim of boletimModels) {
+            try {
+              if (fileBase64) {
+                const cleanBase64 = String(fileBase64).replace(/^data:application\/pdf;base64,/, "");
+                aiResponse = await ai.models.generateContent({
+                  model: modeloBoletim,
+                  contents: [
+                    {
+                      role: "user",
+                      parts: [
+                        { inlineData: { mimeType: "application/pdf", data: cleanBase64 } },
+                        { text: prompt }
+                      ]
+                    }
+                  ],
+                  config: {
+                    responseMimeType: "application/json"
+                  }
+                });
+              } else {
+                aiResponse = await ai.models.generateContent({
+                  model: modeloBoletim,
+                  contents: [
+                    {
+                      role: "user",
+                      parts: [
+                        { text: `${prompt}
 
 Texto Extra\xEDdo do Boletim:
 ${extractedText}` }
-                  ]
-                }
-              ],
-              config: {
-                responseMimeType: "application/json"
+                      ]
+                    }
+                  ],
+                  config: {
+                    responseMimeType: "application/json"
+                  }
+                });
               }
-            });
+              if (aiResponse?.text) break;
+            } catch (boletimModelErr) {
+              console.warn(`[API Boletim PDF] Modelo ${modeloBoletim} falhou:`, boletimModelErr?.message);
+            }
           }
-          const responseText = aiResponse.text || "";
+          const responseText = aiResponse?.text || "";
           const cleanedJson = responseText.replace(/```json/gi, "").replace(/```/g, "").trim();
           const aiParsed = JSON.parse(cleanedJson);
           if (aiParsed && aiParsed.bimestres) {
@@ -5358,8 +9393,15 @@ ${extractedText}` }
       });
     }
   });
-  app.post("/api/frequencia-sed/parse-pdf", async (req, res) => {
+  app2.post("/api/frequencia-sed/parse-pdf", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para processar frequ\xEAncia da SED." });
+      }
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(realUser.realRole)) {
+        return res.status(403).json({ error: "Acesso negado: perfil sem permiss\xE3o para auditoria de frequ\xEAncia SED." });
+      }
       const { fileBase64, text: textParam, fileName, files } = req.body;
       let alunosDb = [];
       try {
@@ -5459,7 +9501,8 @@ ${extractedText}` }
       res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para acessar o M\xF3dulo Especial do Conselho de Bimestre." });
       return null;
     }
-    if (!ROLES_CONSELHO_ESPECIAL.has(realUser.realRole)) {
+    const isReadOnlySupervisor = req.method === "GET" && realUser.realRole === "SUPERVISOR_ENSINO";
+    if (!ROLES_CONSELHO_ESPECIAL.has(realUser.realRole) && !isReadOnlySupervisor) {
       res.status(403).json({
         error: `Acesso restrito: apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG podem acessar o M\xF3dulo Especial (perfil: ${realUser.realRole}).`
       });
@@ -5467,7 +9510,7 @@ ${extractedText}` }
     }
     return realUser;
   }
-  app.post("/api/conselho-especial/parse-mapao", async (req, res) => {
+  app2.post("/api/conselho-especial/parse-mapao", async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
@@ -5518,34 +9561,48 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao processar o PDF do Map\xE3o.", details: err.message });
     }
   });
-  app.get("/api/conselho-especial/turmas", async (req, res) => {
+  app2.get("/api/conselho-especial/turmas", async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
-      const db = await getDatabase();
-      const filter = {};
-      if (req.query.bimestreKey && String(req.query.bimestreKey).toUpperCase() !== "TODOS") {
-        filter["metadata.bimestreKey"] = String(req.query.bimestreKey).toUpperCase();
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      const bimFilter = req.query.bimestreKey && String(req.query.bimestreKey).toUpperCase() !== "TODOS" ? String(req.query.bimestreKey).toUpperCase() : "";
+      const anoParsed = req.query.anoLetivo ? parseInt(String(req.query.anoLetivo), 10) : NaN;
+      const anoFilter = !Number.isNaN(anoParsed) ? anoParsed : null;
+      const cacheKey = `conselho_turmas_${anoFilter ?? "ALL"}_${bimFilter || "ALL"}`;
+      if (sendCachedJsonOrBuild(req, res, cacheKey)) {
+        return;
       }
-      if (req.query.anoLetivo) {
-        const ano = parseInt(String(req.query.anoLetivo), 10);
-        if (!Number.isNaN(ano)) filter["metadata.anoLetivo"] = ano;
+      let filtrados = [];
+      if (anoFilter !== null || bimFilter) {
+        const db = await getDatabase();
+        const mongoQuery = {};
+        if (anoFilter !== null) {
+          mongoQuery["metadata.anoLetivo"] = { $in: [anoFilter, String(anoFilter)] };
+        }
+        if (bimFilter) {
+          mongoQuery["metadata.bimestreKey"] = bimFilter;
+        }
+        const rawDocs = await db.collection("conselhos_bimestre").find(mongoQuery, { batchSize: 20 }).toArray();
+        filtrados = rawDocs.map((d) => formatMongoDoc(d)).filter(Boolean);
+      } else {
+        const allDocs = await getDocs("conselhos_bimestre");
+        filtrados = allDocs.filter((d) => d && typeof d === "object");
       }
-      const docs = await db.collection("conselhos_bimestre").find(filter).toArray();
-      const formatados = docs.map((d) => {
+      const formatados = filtrados.map((d) => {
         const { _id, id: _legacyId, ...rest } = d;
         return {
           ...rest,
-          docId: _id?.toString?.() || rest.chaveTurmaBimestre
+          docId: rest.docId || _legacyId || _id?.toString?.() || rest.chaveTurmaBimestre
         };
       });
-      res.json({ sucesso: true, turmas: formatados });
+      sendCachedJsonOrBuild(req, res, cacheKey, { sucesso: true, turmas: formatados });
     } catch (err) {
       console.error("[API Conselho Especial] Erro ao listar turmas:", err);
       res.status(500).json({ error: "Erro ao carregar conselhos salvos.", details: err.message });
     }
   });
-  app.post("/api/conselho-especial/salvar-turma", async (req, res) => {
+  app2.post("/api/conselho-especial/salvar-turma", async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
@@ -5553,15 +9610,16 @@ ${extractedText}` }
       if (!metadata || !metadata.turmaNormalizada || !Array.isArray(alunosRaw)) {
         return res.status(400).json({ error: "Dados do Map\xE3o incompletos para grava\xE7\xE3o." });
       }
+      const db = await getDatabase();
+      const cfgAnoCons = await obterAnoLetivoConfigServer(db);
       const bimKey = String(metadata.bimestreKey || "3B").toUpperCase();
-      const anoNum = Number(metadata.anoLetivo) || 2026;
+      const anoNum = Number(metadata.anoLetivo) || cfgAnoCons.anoLetivo;
       const turmaNorm = normalizarTurmaMapao(String(metadata.turmaNormalizada || metadata.turmaOriginal || ""));
       const chaveTurmaBimestre = gerarChaveTurmaBimestre(
         anoNum,
         bimKey,
         turmaNorm
       );
-      const db = await getDatabase();
       const col = db.collection("conselhos_bimestre");
       const existing = await col.findOne({ chaveTurmaBimestre });
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -5619,6 +9677,7 @@ ${extractedText}` }
         { $set: payload },
         { upsert: true }
       );
+      patchCollectionCacheItem("conselhos_bimestre", chaveTurmaBimestre, payload, true);
       if (bimKey === "4B") {
         const chaveFinalExistente = gerarChaveTurmaBimestre(anoNum, "FINAL", turmaNorm);
         const docFinalExistente = await col.findOne({ chaveTurmaBimestre: chaveFinalExistente });
@@ -5630,31 +9689,31 @@ ${extractedText}` }
             metadataFinalParaSalvar.disciplinas || [],
             docFinalExistente.metadata?.disciplinas || []
           );
+          const finalReconPatch = {
+            alunosRaw: reconsolidado.alunos,
+            metadata: {
+              ...docFinalExistente.metadata || {},
+              totalAulasDadas: metadataFinalParaSalvar.totalAulasDadas || docFinalExistente.metadata?.totalAulasDadas || 0,
+              totalAulasDadasEletiva: metadataFinalParaSalvar.totalAulasDadasEletiva || docFinalExistente.metadata?.totalAulasDadasEletiva || 0,
+              disciplinas: reconsolidado.disciplinas,
+              base4BConsolidada: true,
+              possuiNotasMapaoFinal: reconsolidado.possuiNotasFinais,
+              totalAlunosComNotaFinal: reconsolidado.totalComNotasFinais
+            },
+            atualizadoEm: nowIso
+          };
           await col.updateOne(
             { chaveTurmaBimestre: chaveFinalExistente },
-            {
-              $set: {
-                alunosRaw: reconsolidado.alunos,
-                metadata: {
-                  ...docFinalExistente.metadata || {},
-                  totalAulasDadas: metadataFinalParaSalvar.totalAulasDadas || docFinalExistente.metadata?.totalAulasDadas || 0,
-                  totalAulasDadasEletiva: metadataFinalParaSalvar.totalAulasDadasEletiva || docFinalExistente.metadata?.totalAulasDadasEletiva || 0,
-                  disciplinas: reconsolidado.disciplinas,
-                  base4BConsolidada: true,
-                  possuiNotasMapaoFinal: reconsolidado.possuiNotasFinais,
-                  totalAlunosComNotaFinal: reconsolidado.totalComNotasFinais
-                },
-                atualizadoEm: nowIso
-              }
-            }
+            { $set: finalReconPatch }
           );
+          patchCollectionCacheItem("conselhos_bimestre", chaveFinalExistente, finalReconPatch, true);
         }
       }
       let alunosBoletimSincronizados = 0;
       if (sincronizarBoletimAlunos !== false && alunosParaSalvar.length > 0) {
         try {
           const alunosCol = db.collection("alunos");
-          const allAlunosDb = await alunosCol.find({}, { projection: { _id: 1, id: 1, ra: 1, nome: 1, turma: 1, serie: 1 } }).toArray();
+          const allAlunosDb = await getDocs("alunos");
           const turmaChaveAlvo = gerarChaveTurma(String(metadata.turmaNormalizada || metadata.turmaOriginal || ""));
           const byTurma = allAlunosDb.filter(
             (a) => gerarChaveTurma(String(a.turma || a.serie || "")) === turmaChaveAlvo
@@ -5681,10 +9740,12 @@ ${extractedText}` }
             return null;
           };
           const bulkOps = [];
+          const cachePatches = [];
           for (const al of alunosParaSalvar) {
             if (!al?.nome) continue;
             const matched = findAlunoMatch(al.nome);
-            if (!matched) continue;
+            const matchedKey = String(matched?.ra || matched?.id || "").trim();
+            if (!matched || !matchedKey) continue;
             const disciplinasSync = {};
             if (al.disciplinas && typeof al.disciplinas === "object") {
               for (const [dKey, dVal] of Object.entries(al.disciplinas)) {
@@ -5720,8 +9781,35 @@ ${extractedText}` }
               disciplinas: disciplinasSync,
               atualizadoEm: nowIso
             };
+            const campoBimMap = {
+              "1B": "b1",
+              "2B": "b2",
+              "3B": "b3",
+              "4B": "b4",
+              FINAL: "final"
+            };
+            const campoBim = campoBimMap[bimKey];
+            const novoBoletim = matched.boletim && typeof matched.boletim === "object" ? { ...matched.boletim } : {};
+            if (campoBim) {
+              for (const [discNome, dSync] of Object.entries(disciplinasSync)) {
+                const atualDisc = novoBoletim[discNome] && typeof novoBoletim[discNome] === "object" ? { ...novoBoletim[discNome] } : {};
+                const valorNota = dSync?.mencaoNota && String(dSync.mencaoNota).trim() !== "-" && String(dSync.mencaoNota).trim() !== "\u2014" ? String(dSync.mencaoNota).trim() : dSync?.notaNum !== null && dSync?.notaNum !== void 0 ? String(dSync.notaNum) : "";
+                if (valorNota) {
+                  atualDisc[campoBim] = valorNota;
+                  novoBoletim[discNome] = atualDisc;
+                }
+              }
+            }
+            const freqRawStr = String(al.freqAnualStr || al.freqBimestreStr || "").trim();
+            const freqParsed = Number(freqRawStr.replace("%", "").replace(",", "."));
             const setFields = {
               [`fechamento_notas.${bimKey}`]: fechPayload,
+              ...Object.keys(novoBoletim).length > 0 ? { boletim: novoBoletim } : {},
+              ...Number.isFinite(freqParsed) && freqParsed >= 0 && freqParsed <= 100 && freqRawStr && freqRawStr !== "\u2014" ? {
+                frequenciaAtual: freqParsed,
+                frequencia: freqParsed,
+                frequenciaAnoLetivo: anoNum
+              } : {},
               ultima_atualizacao_notas: nowIso
             };
             if (bimKey === "FINAL" && al.situacao) {
@@ -5729,23 +9817,25 @@ ${extractedText}` }
             }
             bulkOps.push({
               updateOne: {
-                filter: { _id: matched._id },
+                filter: buildDocumentQuery(matchedKey),
                 update: { $set: setFields }
               }
             });
+            cachePatches.push({ alunoId: matchedKey, setFields });
           }
           if (bulkOps.length > 0) {
             await alunosCol.bulkWrite(bulkOps, { ordered: false });
+            for (const cp of cachePatches) {
+              patchCollectionCacheItem("alunos", cp.alunoId, cp.setFields, true);
+            }
             alunosBoletimSincronizados = bulkOps.length;
           }
         } catch (syncErr) {
           console.warn("[API Conselho Especial] Aviso ao sincronizar fechamento_notas:", syncErr?.message || syncErr);
         }
       }
-      invalidateCollectionCache("conselhos_bimestre");
       emitRealtimeChange("conselhos_bimestre", chaveTurmaBimestre, "set");
       if (alunosBoletimSincronizados > 0) {
-        invalidateCollectionCache("alunos");
         emitRealtimeChange("alunos", void 0, "batch");
       }
       res.json({ sucesso: true, turma: payload, alunosBoletimSincronizados });
@@ -5758,9 +9848,9 @@ ${extractedText}` }
     try {
       const bimKey = String(metadata?.bimestreKey || "").toUpperCase();
       if (bimKey !== "FINAL" || !Array.isArray(chavesAlvo) || chavesAlvo.length === 0) return 0;
-      const alunosCol = db.collection("alunos");
-      const allAlunosDb = await alunosCol.find({}, { projection: { _id: 1, ra: 1, nome: 1, turma: 1, serie: 1 } }).toArray();
+      const allAlunosDb = await getDocs("alunos");
       if (!allAlunosDb.length) return 0;
+      const alunosCol = db.collection("alunos");
       const turmaChaveAlvo = gerarChaveTurma(String(metadata?.turmaNormalizada || metadata?.turmaOriginal || ""));
       const byTurma = allAlunosDb.filter(
         (a) => gerarChaveTurma(String(a.turma || a.serie || "")) === turmaChaveAlvo
@@ -5786,7 +9876,8 @@ ${extractedText}` }
         }
         return null;
       };
-      const anoLetivo = Number(metadata?.anoLetivo) || 2026;
+      const cfgAnoDelib = await obterAnoLetivoConfigServer(db);
+      const anoLetivo = Number(metadata?.anoLetivo) || cfgAnoDelib.anoLetivo;
       const turmaOrigem = String(metadata?.turmaNormalizada || metadata?.turmaOriginal || "");
       const rawMap = /* @__PURE__ */ new Map();
       (Array.isArray(alunosRaw) ? alunosRaw : []).forEach((al) => {
@@ -5795,6 +9886,7 @@ ${extractedText}` }
         }
       });
       const bulkOps = [];
+      const cachePatches = [];
       for (const chaveAluno of chavesAlvo) {
         const delib = deliberacoesMap?.[chaveAluno];
         if (!delib || typeof delib !== "object") continue;
@@ -5802,7 +9894,8 @@ ${extractedText}` }
         const nomeFallback = chaveAluno.replace(/^n\d+_/, "").replace(/_/g, " ");
         const nomeAlvo = alRaw?.nome || nomeFallback;
         const matched = findAlunoMatch(nomeAlvo);
-        if (!matched) continue;
+        const matchedKey = String(matched?.ra || matched?.id || "").trim();
+        if (!matched || !matchedKey) continue;
         const statusKey = String(delib.status || "PENDENTE");
         const resFinalKey = String(delib.resultadoFinal || "PENDENTE");
         const statusLabel = DELIBERACAO_LABELS[statusKey] || statusKey;
@@ -5831,13 +9924,17 @@ ${extractedText}` }
         }
         bulkOps.push({
           updateOne: {
-            filter: { _id: matched._id },
+            filter: buildDocumentQuery(matchedKey),
             update: { $set: setFields }
           }
         });
+        cachePatches.push({ alunoId: matchedKey, setFields });
       }
       if (bulkOps.length > 0) {
         await alunosCol.bulkWrite(bulkOps, { ordered: false });
+        for (const cp of cachePatches) {
+          patchCollectionCacheItem("alunos", cp.alunoId, cp.setFields, true);
+        }
         return bulkOps.length;
       }
     } catch (err) {
@@ -5845,7 +9942,13 @@ ${extractedText}` }
     }
     return 0;
   };
-  app.patch("/api/conselho-especial/deliberacao", async (req, res) => {
+  const isSafeConselhoFieldKey = (k) => {
+    if (!k || typeof k !== "string") return false;
+    if (k.includes(".") || k.includes("$")) return false;
+    if (k === "__proto__" || k === "constructor" || k === "prototype") return false;
+    return true;
+  };
+  app2.patch("/api/conselho-especial/deliberacao", async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
@@ -5858,25 +9961,46 @@ ${extractedText}` }
         metadataFallback,
         alunosRawFallback
       } = req.body || {};
-      if (!chaveTurmaBimestre) {
+      const chaveStr = String(chaveTurmaBimestre || "").trim();
+      if (!chaveStr) {
         return res.status(400).json({ error: "Chave da turma/bimestre \xE9 obrigat\xF3ria." });
+      }
+      const safeChaveAluno = chaveAluno ? String(chaveAluno).trim() : "";
+      if (safeChaveAluno && !isSafeConselhoFieldKey(safeChaveAluno)) {
+        return res.status(400).json({ error: "Chave do estudante inv\xE1lida." });
       }
       const db = await getDatabase();
       const col = db.collection("conselhos_bimestre");
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const setPayload = { atualizadoEm: nowIso };
       const userName = user.nome || user.email;
-      if (chaveAluno && deliberacao && typeof deliberacao === "object") {
-        const cleanDelib = {
-          status: String(deliberacao.status || "PENDENTE"),
-          parecer: String(deliberacao.parecer || ""),
+      const existing = await col.findOne({ chaveTurmaBimestre: chaveStr });
+      const setPayload = { atualizadoEm: nowIso };
+      let mergedDelib;
+      if (safeChaveAluno && deliberacao && typeof deliberacao === "object") {
+        const atualNoBanco = existing?.deliberacoes && typeof existing.deliberacoes === "object" ? existing.deliberacoes[safeChaveAluno] || {} : {};
+        const nextDelib = {
+          status: deliberacao.status !== void 0 ? String(deliberacao.status || "PENDENTE") : String(atualNoBanco.status || "PENDENTE"),
+          parecer: deliberacao.parecer !== void 0 ? String(deliberacao.parecer ?? "") : String(atualNoBanco.parecer || ""),
           atualizadoPor: userName,
           atualizadoEm: nowIso
         };
-        if (deliberacao.aeeManual !== void 0) cleanDelib.aeeManual = deliberacao.aeeManual;
-        if (deliberacao.resultadoFinal !== void 0) cleanDelib.resultadoFinal = String(deliberacao.resultadoFinal);
-        if (deliberacao.turmaAnoSeguinte !== void 0) cleanDelib.turmaAnoSeguinte = String(deliberacao.turmaAnoSeguinte);
-        setPayload[`deliberacoes.${chaveAluno}`] = cleanDelib;
+        if (deliberacao.aeeManual !== void 0) {
+          nextDelib.aeeManual = deliberacao.aeeManual;
+        } else if (atualNoBanco.aeeManual !== void 0) {
+          nextDelib.aeeManual = atualNoBanco.aeeManual;
+        }
+        if (deliberacao.resultadoFinal !== void 0) {
+          nextDelib.resultadoFinal = String(deliberacao.resultadoFinal);
+        } else if (atualNoBanco.resultadoFinal !== void 0) {
+          nextDelib.resultadoFinal = String(atualNoBanco.resultadoFinal);
+        }
+        if (deliberacao.turmaAnoSeguinte !== void 0) {
+          nextDelib.turmaAnoSeguinte = String(deliberacao.turmaAnoSeguinte);
+        } else if (atualNoBanco.turmaAnoSeguinte !== void 0) {
+          nextDelib.turmaAnoSeguinte = String(atualNoBanco.turmaAnoSeguinte);
+        }
+        mergedDelib = nextDelib;
+        setPayload[`deliberacoes.${safeChaveAluno}`] = mergedDelib;
       }
       if (observacoesGeraisTurma !== void 0) {
         setPayload.observacoesGeraisTurma = String(observacoesGeraisTurma);
@@ -5889,11 +10013,10 @@ ${extractedText}` }
           atualizadoEm: nowIso
         };
       }
-      const existing = await col.findOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) });
       if (!existing) {
         if (metadataFallback && Array.isArray(alunosRawFallback)) {
           const novoDoc = {
-            chaveTurmaBimestre: String(chaveTurmaBimestre),
+            chaveTurmaBimestre: chaveStr,
             metadata: metadataFallback,
             alunosRaw: alunosRawFallback,
             origemDados: "BOLETIM_SISTEMA",
@@ -5901,34 +10024,33 @@ ${extractedText}` }
             observacoesGeraisTurma: observacoesGeraisTurma !== void 0 ? String(observacoesGeraisTurma) : "",
             importadoPor: userName,
             importadoEm: nowIso,
-            ...setPayload
+            atualizadoEm: nowIso
           };
-          if (chaveAluno && setPayload[`deliberacoes.${chaveAluno}`]) {
-            novoDoc.deliberacoes = { [chaveAluno]: setPayload[`deliberacoes.${chaveAluno}`] };
-            delete novoDoc[`deliberacoes.${chaveAluno}`];
+          if (safeChaveAluno && mergedDelib) {
+            novoDoc.deliberacoes = { [safeChaveAluno]: mergedDelib };
+          }
+          if (setPayload.ataConselho) {
+            novoDoc.ataConselho = setPayload.ataConselho;
           }
           await col.updateOne(
-            { chaveTurmaBimestre: String(chaveTurmaBimestre) },
+            { chaveTurmaBimestre: chaveStr },
             { $set: novoDoc },
             { upsert: true }
           );
-          const alunosDossieSincronizados2 = chaveAluno && setPayload[`deliberacoes.${chaveAluno}`] ? await sincronizarConselhoFinalNoDossieAlunos(
+          patchCollectionCacheItem("conselhos_bimestre", chaveStr, novoDoc, true);
+          const alunosDossieSincronizados2 = safeChaveAluno && mergedDelib ? await sincronizarConselhoFinalNoDossieAlunos(
             db,
             metadataFallback,
             alunosRawFallback,
             novoDoc.deliberacoes,
-            [chaveAluno],
+            [safeChaveAluno],
             userName,
             nowIso
           ) : 0;
-          invalidateCollectionCache("conselhos_bimestre");
-          emitRealtimeChange("conselhos_bimestre", String(chaveTurmaBimestre), "update");
-          if (alunosDossieSincronizados2 > 0) {
-            invalidateCollectionCache("alunos");
-            emitRealtimeChange("alunos", void 0, "batch");
-          }
+          emitRealtimeChange("conselhos_bimestre", chaveStr, "update");
           return res.json({
             sucesso: true,
+            deliberacao: mergedDelib,
             atualizadoEm: nowIso,
             atualizadoPor: userName,
             alunosDossieSincronizados: alunosDossieSincronizados2
@@ -5936,24 +10058,21 @@ ${extractedText}` }
         }
         return res.status(404).json({ error: "Turma n\xE3o encontrada neste bimestre." });
       }
-      await col.updateOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) }, { $set: setPayload });
-      const alunosDossieSincronizados = chaveAluno && setPayload[`deliberacoes.${chaveAluno}`] ? await sincronizarConselhoFinalNoDossieAlunos(
+      await col.updateOne({ chaveTurmaBimestre: chaveStr }, { $set: setPayload });
+      patchCollectionCacheItem("conselhos_bimestre", chaveStr, setPayload, true);
+      const alunosDossieSincronizados = safeChaveAluno && mergedDelib ? await sincronizarConselhoFinalNoDossieAlunos(
         db,
         existing.metadata || metadataFallback,
         existing.alunosRaw || alunosRawFallback || [],
-        { [chaveAluno]: setPayload[`deliberacoes.${chaveAluno}`] },
-        [chaveAluno],
+        { [safeChaveAluno]: mergedDelib },
+        [safeChaveAluno],
         userName,
         nowIso
       ) : 0;
-      invalidateCollectionCache("conselhos_bimestre");
-      emitRealtimeChange("conselhos_bimestre", String(chaveTurmaBimestre), "update");
-      if (alunosDossieSincronizados > 0) {
-        invalidateCollectionCache("alunos");
-        emitRealtimeChange("alunos", void 0, "batch");
-      }
+      emitRealtimeChange("conselhos_bimestre", chaveStr, "update");
       res.json({
         sucesso: true,
+        deliberacao: mergedDelib,
         atualizadoEm: nowIso,
         atualizadoPor: userName,
         alunosDossieSincronizados
@@ -5963,26 +10082,29 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao atualizar delibera\xE7\xE3o do conselho.", details: err.message });
     }
   });
-  app.post("/api/conselho-especial/deliberacoes-lote", async (req, res) => {
+  app2.post("/api/conselho-especial/deliberacoes-lote", async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
       const { chaveTurmaBimestre, updates, metadataFallback, alunosRawFallback } = req.body || {};
-      if (!chaveTurmaBimestre || !updates || typeof updates !== "object") {
+      const chaveStr = String(chaveTurmaBimestre || "").trim();
+      if (!chaveStr || !updates || typeof updates !== "object") {
         return res.status(400).json({ error: "Chave da turma e mapa de atualiza\xE7\xF5es s\xE3o obrigat\xF3rios." });
       }
       const db = await getDatabase();
       const col = db.collection("conselhos_bimestre");
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const existing = await col.findOne({ chaveTurmaBimestre: String(chaveTurmaBimestre) });
+      const userName = user.nome || user.email;
+      const existing = await col.findOne({ chaveTurmaBimestre: chaveStr });
       const deliberacoesAtuais = existing?.deliberacoes && typeof existing.deliberacoes === "object" ? { ...existing.deliberacoes } : {};
+      const chavesValidas = [];
       for (const [chaveAluno, patch] of Object.entries(updates)) {
-        if (!chaveAluno || !patch || typeof patch !== "object") continue;
+        if (!isSafeConselhoFieldKey(chaveAluno) || !patch || typeof patch !== "object") continue;
         const atual = deliberacoesAtuais[chaveAluno] || { status: "PENDENTE", parecer: "" };
         const merged = {
           status: String(patch.status ?? atual.status ?? "PENDENTE"),
           parecer: String(patch.parecer ?? atual.parecer ?? ""),
-          atualizadoPor: user.nome || user.email,
+          atualizadoPor: userName,
           atualizadoEm: nowIso
         };
         if (patch.aeeManual !== void 0 || atual.aeeManual !== void 0) {
@@ -5995,32 +10117,39 @@ ${extractedText}` }
           merged.turmaAnoSeguinte = String(patch.turmaAnoSeguinte ?? atual.turmaAnoSeguinte);
         }
         deliberacoesAtuais[chaveAluno] = merged;
+        chavesValidas.push(chaveAluno);
       }
       if (!existing) {
         if (!metadataFallback || !Array.isArray(alunosRawFallback)) {
           return res.status(404).json({ error: "Turma n\xE3o encontrada para atualiza\xE7\xE3o em lote." });
         }
+        const novoDocLote = {
+          chaveTurmaBimestre: chaveStr,
+          metadata: metadataFallback,
+          alunosRaw: alunosRawFallback,
+          origemDados: "BOLETIM_SISTEMA",
+          deliberacoes: deliberacoesAtuais,
+          observacoesGeraisTurma: "",
+          importadoPor: userName,
+          importadoEm: nowIso,
+          atualizadoEm: nowIso
+        };
         await col.updateOne(
-          { chaveTurmaBimestre: String(chaveTurmaBimestre) },
-          {
-            $set: {
-              chaveTurmaBimestre: String(chaveTurmaBimestre),
-              metadata: metadataFallback,
-              alunosRaw: alunosRawFallback,
-              origemDados: "BOLETIM_SISTEMA",
-              deliberacoes: deliberacoesAtuais,
-              observacoesGeraisTurma: "",
-              importadoPor: user.nome || user.email,
-              importadoEm: nowIso,
-              atualizadoEm: nowIso
-            }
-          },
+          { chaveTurmaBimestre: chaveStr },
+          { $set: novoDocLote },
           { upsert: true }
         );
+        patchCollectionCacheItem("conselhos_bimestre", chaveStr, novoDocLote, true);
       } else {
         await col.updateOne(
-          { chaveTurmaBimestre: String(chaveTurmaBimestre) },
+          { chaveTurmaBimestre: chaveStr },
           { $set: { deliberacoes: deliberacoesAtuais, atualizadoEm: nowIso } }
+        );
+        patchCollectionCacheItem(
+          "conselhos_bimestre",
+          chaveStr,
+          { deliberacoes: deliberacoesAtuais, atualizadoEm: nowIso },
+          true
         );
       }
       const alunosDossieSincronizados = await sincronizarConselhoFinalNoDossieAlunos(
@@ -6028,21 +10157,16 @@ ${extractedText}` }
         existing?.metadata || metadataFallback,
         existing?.alunosRaw || alunosRawFallback || [],
         deliberacoesAtuais,
-        Object.keys(updates),
-        user.nome || user.email,
+        chavesValidas,
+        userName,
         nowIso
       );
-      invalidateCollectionCache("conselhos_bimestre");
-      emitRealtimeChange("conselhos_bimestre", String(chaveTurmaBimestre), "batch");
-      if (alunosDossieSincronizados > 0) {
-        invalidateCollectionCache("alunos");
-        emitRealtimeChange("alunos", void 0, "batch");
-      }
+      emitRealtimeChange("conselhos_bimestre", chaveStr, "batch");
       res.json({
         sucesso: true,
         deliberacoes: deliberacoesAtuais,
         atualizadoEm: nowIso,
-        atualizadoPor: user.nome || user.email,
+        atualizadoPor: userName,
         alunosDossieSincronizados
       });
     } catch (err) {
@@ -6050,34 +10174,145 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao atualizar lote do conselho.", details: err.message });
     }
   });
-  app.get("/api/conselho-especial/participantes", async (req, res) => {
+  app2.get("/api/conselho-especial/participantes", async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
-      const db = await getDatabase();
-      const usuariosDocs = await db.collection("usuarios").find({}, { projection: { senha: 0, password: 0, hash: 0, _id: 0 } }).toArray();
+      const turmaParam = String(req.query.turma || "").trim();
+      const extrairChaveTurmaHorario = (raw) => {
+        const norm = normalizarTextoComparacao(raw);
+        if (!norm) return "";
+        const m = norm.match(/^(\d)\s*(?:O|A|º|ª)?\s*(?:ANO|SERIE)?\s*([A-Z])\b/);
+        if (m) return `${m[1]}${m[2]}`;
+        const m2 = norm.match(/^(\d)([A-Z])(?:\s|$)/);
+        if (m2) return `${m2[1]}${m2[2]}`;
+        return "";
+      };
+      const isDisciplinaNaoRegencia = (disc) => {
+        const d = normalizarTextoComparacao(disc);
+        if (!d || d === "-") return true;
+        return /\b(ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|FORMACAO|ATENDIMENTO|TUTORIA)\b/.test(d);
+      };
+      const [usuariosDocs, horariosDocs] = await Promise.all([
+        getDocs("usuarios"),
+        getDocs("clovis_horarios_cache")
+      ]);
+      const usuariosAtivos = [];
       const seen = /* @__PURE__ */ new Map();
       for (const u of usuariosDocs) {
+        if (u?.ativo === false || String(u?.status || "").trim().toUpperCase() === "INATIVO") continue;
         const nome = String(u?.nome || "").trim();
         if (!nome || nome.length < 2) continue;
         const roleNorm = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || u?.role);
         const key = normalizarTextoComparacao(nome);
+        const profVinc = String(u?.professorVinculado || "").trim();
+        const disc = String(u?.disciplina || u?.componente || "").trim();
         if (!seen.has(key)) {
           seen.set(key, {
             nome,
             cargo: String(u?.cargo || roleNorm).trim(),
             roleNorm,
-            disciplina: String(u?.disciplina || u?.componente || "").trim()
+            disciplina: disc
+          });
+          usuariosAtivos.push({
+            nome,
+            cargo: String(u?.cargo || roleNorm).trim(),
+            roleNorm,
+            disciplina: disc,
+            professorVinculado: profVinc,
+            nomeNorm: key,
+            vincNorm: normalizarTextoComparacao(profVinc)
           });
         }
       }
+      const resolverUsuarioPorHorario = (profHorario) => {
+        const hNorm = normalizarTextoComparacao(profHorario);
+        if (!hNorm) return null;
+        const exVinc = usuariosAtivos.find((u) => u.vincNorm && u.vincNorm === hNorm);
+        if (exVinc) return exVinc;
+        const exNome = usuariosAtivos.find((u) => u.nomeNorm === hNorm);
+        if (exNome) return exNome;
+        const startsNome = usuariosAtivos.filter(
+          (u) => u.nomeNorm === hNorm || u.nomeNorm.startsWith(`${hNorm} `)
+        );
+        if (startsNome.length === 1) return startsNome[0];
+        const hFirst = hNorm.split(" ")[0];
+        if (hFirst && hFirst.length >= 3) {
+          const byFirstVinc = usuariosAtivos.filter(
+            (u) => u.vincNorm && (u.vincNorm === hFirst || hNorm.startsWith(`${u.vincNorm} `))
+          );
+          if (byFirstVinc.length === 1) return byFirstVinc[0];
+        }
+        return null;
+      };
+      const targetTurmaKey = extrairChaveTurmaHorario(turmaParam);
+      const discGeralPorProfKey = /* @__PURE__ */ new Map();
+      const profsTurmaMap = /* @__PURE__ */ new Map();
+      for (const h of horariosDocs) {
+        const profRaw = String(h?.professor || "").trim();
+        const turmaRaw = String(h?.turma || "").trim();
+        const discRaw = String(h?.disciplina || "").trim();
+        if (!profRaw || profRaw === "-") continue;
+        const slotTurmaKey = extrairChaveTurmaHorario(turmaRaw);
+        if (!slotTurmaKey || isDisciplinaNaoRegencia(discRaw)) continue;
+        const usuarioMatch = resolverUsuarioPorHorario(profRaw);
+        const nomeFinal = usuarioMatch ? usuarioMatch.nome : profRaw;
+        const nomeKey = normalizarTextoComparacao(nomeFinal);
+        if (!discGeralPorProfKey.has(nomeKey)) discGeralPorProfKey.set(nomeKey, /* @__PURE__ */ new Set());
+        discGeralPorProfKey.get(nomeKey).add(discRaw);
+        if (!seen.has(nomeKey)) {
+          seen.set(nomeKey, {
+            nome: nomeFinal,
+            cargo: "PROFESSOR",
+            roleNorm: "PROFESSOR",
+            disciplina: discRaw
+          });
+        }
+        if (targetTurmaKey && slotTurmaKey === targetTurmaKey) {
+          if (!profsTurmaMap.has(nomeKey)) {
+            profsTurmaMap.set(nomeKey, {
+              nome: nomeFinal,
+              cargo: usuarioMatch?.cargo || "PROFESSOR",
+              roleNorm: usuarioMatch?.roleNorm || "PROFESSOR",
+              apelidoHorario: profRaw,
+              disciplinas: /* @__PURE__ */ new Set()
+            });
+          }
+          profsTurmaMap.get(nomeKey).disciplinas.add(discRaw);
+        }
+      }
+      for (const [key, item] of seen.entries()) {
+        if (!item.disciplina) {
+          const ds = discGeralPorProfKey.get(key);
+          if (ds && ds.size > 0) {
+            item.disciplina = Array.from(ds).slice(0, 3).join(", ");
+          }
+        }
+      }
       const lista = Array.from(seen.values()).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
-      const gestao = lista.filter((p) => ["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(p.roleNorm));
-      const professores = lista.filter((p) => ["PROFESSOR", "PAAC"].includes(p.roleNorm));
+      const gestao = lista.filter((p) => ["DIRETOR", "VICE_DIRETOR", "CGPG", "SENIOR_GOE"].includes(p.roleNorm));
+      const professores = lista.filter((p) => ["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC"].includes(p.roleNorm));
+      const diretores = lista.filter((p) => p.roleNorm === "DIRETOR");
+      const vices = lista.filter((p) => p.roleNorm === "VICE_DIRETOR");
+      const cgpgs = lista.filter((p) => p.roleNorm === "CGPG");
+      const professoresDaTurma = Array.from(profsTurmaMap.values()).map((p) => ({
+        nome: p.nome,
+        cargo: p.cargo,
+        roleNorm: p.roleNorm,
+        apelidoHorario: p.apelidoHorario,
+        disciplina: Array.from(p.disciplinas).join(", ")
+      })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
       res.json({
         sucesso: true,
         gestao,
+        gestaoDetalhada: {
+          diretores,
+          vices,
+          cgpgs
+        },
         professores,
+        professoresDaTurma,
+        turmaConsultada: targetTurmaKey || turmaParam,
         todos: lista
       });
     } catch (err) {
@@ -6085,7 +10320,575 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao carregar lista de participantes.", details: err.message });
     }
   });
-  app.delete("/api/conselho-especial/turma/:chave", async (req, res) => {
+  const conselhoAtaIaCache = /* @__PURE__ */ new Map();
+  const conselhoAtaIaInFlight = /* @__PURE__ */ new Map();
+  const CONSELHO_ATA_IA_CACHE_TTL_MS = 20 * 60 * 1e3;
+  const CONSELHO_ATA_IA_CACHE_MAX = 60;
+  app2.post("/api/conselho-especial/sugerir-ata", async (req, res) => {
+    try {
+      const user = await requireConselhoEspecialUser(req, res);
+      if (!user) return;
+      const ai = getSharedGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: "Chave da API do Gemini n\xE3o configurada no servidor (GEMINI_API_KEY). Configure-a em Settings > Secrets."
+        });
+      }
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const chaveTurmaBimestre = String(body.chaveTurmaBimestre || "").trim();
+      const metadataIn = body.metadata && typeof body.metadata === "object" ? body.metadata : {};
+      const statsIn = body.stats && typeof body.stats === "object" ? body.stats : {};
+      const obsTurmaClient = typeof body.observacoesGeraisTurma === "string" ? body.observacoesGeraisTurma.trim() : "";
+      const estudantesClient = Array.isArray(body.estudantesRelevantes) ? body.estudantesRelevantes : [];
+      const rascunhoAtual = body.rascunhoAtual && typeof body.rascunhoAtual === "object" ? body.rascunhoAtual : {};
+      const [conselhosDocs, buscaAtivaDocs, ocorrenciasDocs] = await Promise.all([
+        getDocs("conselhos_bimestre"),
+        getDocs("busca_ativa"),
+        getDocs("ocorrencias")
+      ]);
+      const conselhoDoc = chaveTurmaBimestre ? conselhosDocs.find(
+        (d) => String(d?.chaveTurmaBimestre || d?.id || "").trim() === chaveTurmaBimestre
+      ) || null : null;
+      const meta = {
+        anoLetivo: Number(metadataIn.anoLetivo || conselhoDoc?.metadata?.anoLetivo || (/* @__PURE__ */ new Date()).getFullYear()),
+        turmaNormalizada: String(
+          metadataIn.turmaNormalizada || conselhoDoc?.metadata?.turmaNormalizada || metadataIn.turmaOriginal || conselhoDoc?.metadata?.turmaOriginal || "Turma"
+        ).trim(),
+        bimestreKey: String(
+          metadataIn.bimestreKey || conselhoDoc?.metadata?.bimestreKey || "1B"
+        ).trim().toUpperCase(),
+        tipoFechamento: String(
+          metadataIn.tipoFechamento || conselhoDoc?.metadata?.tipoFechamento || "Conselho de Bimestre"
+        ).trim(),
+        totalAulasDadas: Number(metadataIn.totalAulasDadas || conselhoDoc?.metadata?.totalAulasDadas || 0)
+      };
+      const isFinal = meta.bimestreKey === "FINAL";
+      const turmaChaveAlvo = gerarChaveTurma(meta.turmaNormalizada);
+      const limparTrecho = (val, maxLen) => {
+        const s = String(val ?? "").replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+        if (!s) return "";
+        return s.length > maxLen ? `${s.slice(0, maxLen - 1).trimEnd()}\u2026` : s;
+      };
+      const extrairDataAnoMes = (raw) => {
+        if (raw instanceof Date && !isNaN(raw.getTime())) {
+          const ano = raw.getFullYear();
+          const mes = raw.getMonth() + 1;
+          const dia = String(raw.getDate()).padStart(2, "0");
+          return {
+            ano,
+            mes,
+            texto: `${dia}/${String(mes).padStart(2, "0")}/${ano}`
+          };
+        }
+        const str = String(raw ?? "").trim();
+        if (!str) return null;
+        const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (isoMatch) {
+          return {
+            ano: Number(isoMatch[1]),
+            mes: Number(isoMatch[2]),
+            texto: `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`
+          };
+        }
+        const brMatch = str.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+        if (brMatch) {
+          return {
+            ano: Number(brMatch[3]),
+            mes: Number(brMatch[2]),
+            texto: `${brMatch[1]}/${brMatch[2]}/${brMatch[3]}`
+          };
+        }
+        return null;
+      };
+      const registroPertenceAoBimestre = (doc) => {
+        const bimRaw = String(doc?.bimestre || doc?.bimestreKey || "").trim().toUpperCase();
+        if (!isFinal && bimRaw) {
+          const numAlvo = meta.bimestreKey.replace(/[^1-4]/g, "");
+          const numDoc = bimRaw.replace(/[^1-4]/g, "");
+          if (numAlvo && numDoc) {
+            const dInfo2 = extrairDataAnoMes(doc?.data) || extrairDataAnoMes(doc?.dataRegistro) || extrairDataAnoMes(doc?.dataContato) || extrairDataAnoMes(doc?.criadoEm) || extrairDataAnoMes(doc?.createdAt);
+            if (dInfo2 && dInfo2.ano !== meta.anoLetivo) {
+              return { ok: false, dataTexto: dInfo2.texto };
+            }
+            return { ok: numAlvo === numDoc, dataTexto: dInfo2?.texto || "" };
+          }
+        }
+        const dInfo = extrairDataAnoMes(doc?.data) || extrairDataAnoMes(doc?.dataOcorrencia) || extrairDataAnoMes(doc?.dataRegistro) || extrairDataAnoMes(doc?.dataContato) || extrairDataAnoMes(doc?.criadoEm) || extrairDataAnoMes(doc?.createdAt) || extrairDataAnoMes(doc?.atualizadoEm);
+        if (!dInfo) {
+          return { ok: true, dataTexto: "" };
+        }
+        if (dInfo.ano !== meta.anoLetivo) {
+          return { ok: false, dataTexto: dInfo.texto };
+        }
+        if (isFinal) {
+          return { ok: true, dataTexto: dInfo.texto };
+        }
+        const m = dInfo.mes;
+        if (meta.bimestreKey === "1B") return { ok: m >= 1 && m <= 4, dataTexto: dInfo.texto };
+        if (meta.bimestreKey === "2B") return { ok: m >= 5 && m <= 7, dataTexto: dInfo.texto };
+        if (meta.bimestreKey === "3B") return { ok: m >= 8 && m <= 10, dataTexto: dInfo.texto };
+        if (meta.bimestreKey === "4B") return { ok: m >= 10 && m <= 12, dataTexto: dInfo.texto };
+        return { ok: true, dataTexto: dInfo.texto };
+      };
+      const observacoesGerais = limparTrecho(
+        obsTurmaClient || conselhoDoc?.observacoesGeraisTurma || "",
+        2600
+      );
+      const nomesTurmaSet = /* @__PURE__ */ new Set();
+      const alunosRawDb = Array.isArray(conselhoDoc?.alunosRaw) ? conselhoDoc.alunosRaw : [];
+      for (const ar of alunosRawDb) {
+        const n = normalizarTextoComparacao(String(ar?.nome || ""));
+        if (n) nomesTurmaSet.add(n);
+      }
+      const estudantesMap = /* @__PURE__ */ new Map();
+      for (const rawEst of estudantesClient) {
+        if (!rawEst || typeof rawEst !== "object") continue;
+        const nome = limparTrecho(rawEst.nome, 100);
+        if (!nome) continue;
+        const nomeNorm = normalizarTextoComparacao(nome);
+        if (nomeNorm) nomesTurmaSet.add(nomeNorm);
+        const chave = String(rawEst.chaveAluno || nomeNorm);
+        const statusKey = String(rawEst.status || "PENDENTE").trim();
+        const resKey = String(rawEst.resultadoFinal || "PENDENTE").trim();
+        estudantesMap.set(chave, {
+          chaveAluno: chave,
+          nome,
+          status: statusKey,
+          statusLabel: String(rawEst.statusLabel || "").trim() || DELIBERACAO_LABELS[statusKey] || statusKey,
+          resultadoFinal: resKey,
+          resultadoFinalLabel: String(rawEst.resultadoFinalLabel || "").trim() || RESULTADO_FINAL_LABELS[resKey] || resKey,
+          turmaAnoSeguinte: limparTrecho(rawEst.turmaAnoSeguinte, 40),
+          parecer: limparTrecho(rawEst.parecer, 500),
+          isAEE: Boolean(rawEst.isAEE),
+          infoAEE: limparTrecho(rawEst.infoAEE, 80),
+          freqAnualStr: limparTrecho(rawEst.freqAnualStr, 20),
+          freqBimestreStr: limparTrecho(rawEst.freqBimestreStr, 20),
+          qtdNotasVermelhas: Number(rawEst.qtdNotasVermelhas || 0) || 0,
+          disciplinasVermelhas: Array.isArray(rawEst.disciplinasVermelhas) ? rawEst.disciplinasVermelhas.map((d) => limparTrecho(d, 40)).filter(Boolean).slice(0, 10) : [],
+          motivosConselho: Array.isArray(rawEst.motivosConselho) ? rawEst.motivosConselho.map((m) => limparTrecho(m, 80)).filter(Boolean).slice(0, 5) : [],
+          precisaConversaConselho: Boolean(rawEst.precisaConversaConselho),
+          reprovandoPorFaltasGlobal: Boolean(rawEst.reprovandoPorFaltasGlobal),
+          possuiBuscaAtiva: Boolean(rawEst.possuiBuscaAtiva),
+          statusBuscaAtivaLabel: limparTrecho(rawEst.statusBuscaAtivaLabel, 60),
+          totalOcorrenciasDisciplinares: Number(rawEst.totalOcorrenciasDisciplinares || 0) || 0
+        });
+      }
+      if (conselhoDoc?.deliberacoes && typeof conselhoDoc.deliberacoes === "object") {
+        const rawByChave = /* @__PURE__ */ new Map();
+        for (const ar of alunosRawDb) {
+          if (ar?.nome) {
+            rawByChave.set(gerarChaveAlunoConselho(Number(ar.numChamada) || 0, String(ar.nome)), ar);
+          }
+        }
+        for (const [chaveAl, delibObj] of Object.entries(conselhoDoc.deliberacoes)) {
+          if (!delibObj || typeof delibObj !== "object") continue;
+          const parecerDb = limparTrecho(delibObj.parecer, 500);
+          const statusDb = String(delibObj.status || "PENDENTE").trim();
+          const resDb = String(delibObj.resultadoFinal || "PENDENTE").trim();
+          const turmaSegDb = limparTrecho(delibObj.turmaAnoSeguinte, 40);
+          const temInfoDb = Boolean(parecerDb || statusDb !== "PENDENTE" || resDb !== "PENDENTE" || turmaSegDb);
+          if (!temInfoDb) continue;
+          const existing = estudantesMap.get(chaveAl);
+          if (existing) {
+            if (!existing.parecer && parecerDb) existing.parecer = parecerDb;
+            if (existing.status === "PENDENTE" && statusDb !== "PENDENTE") {
+              existing.status = statusDb;
+              existing.statusLabel = DELIBERACAO_LABELS[statusDb] || statusDb;
+            }
+            if (existing.resultadoFinal === "PENDENTE" && resDb !== "PENDENTE") {
+              existing.resultadoFinal = resDb;
+              existing.resultadoFinalLabel = RESULTADO_FINAL_LABELS[resDb] || resDb;
+            }
+            if (!existing.turmaAnoSeguinte && turmaSegDb) existing.turmaAnoSeguinte = turmaSegDb;
+          } else {
+            const alRaw = rawByChave.get(chaveAl);
+            const nomeFallback = chaveAl.replace(/^n\d+_/, "").replace(/_/g, " ");
+            const nomeAl = limparTrecho(alRaw?.nome || nomeFallback, 100);
+            if (!nomeAl) continue;
+            estudantesMap.set(chaveAl, {
+              chaveAluno: chaveAl,
+              nome: nomeAl,
+              status: statusDb,
+              statusLabel: DELIBERACAO_LABELS[statusDb] || statusDb,
+              resultadoFinal: resDb,
+              resultadoFinalLabel: RESULTADO_FINAL_LABELS[resDb] || resDb,
+              turmaAnoSeguinte: turmaSegDb,
+              parecer: parecerDb,
+              isAEE: delibObj.aeeManual === true,
+              infoAEE: "",
+              freqAnualStr: limparTrecho(alRaw?.freqAnualStr, 20),
+              freqBimestreStr: limparTrecho(alRaw?.freqBimestreStr, 20),
+              qtdNotasVermelhas: Number(alRaw?.qtdNotasVermelhas || 0) || 0,
+              disciplinasVermelhas: [],
+              motivosConselho: [],
+              precisaConversaConselho: false,
+              reprovandoPorFaltasGlobal: false,
+              possuiBuscaAtiva: false,
+              statusBuscaAtivaLabel: "",
+              totalOcorrenciasDisciplinares: 0
+            });
+          }
+        }
+      }
+      const estudantesOrdenados = Array.from(estudantesMap.values()).sort((a, b) => {
+        const score = (e) => (e.parecer ? 100 : 0) + (e.status !== "PENDENTE" ? 40 : 0) + (e.resultadoFinal !== "PENDENTE" ? 30 : 0) + (e.reprovandoPorFaltasGlobal ? 20 : 0) + (e.qtdNotasVermelhas >= 4 ? 15 : e.qtdNotasVermelhas > 0 ? 8 : 0) + (e.isAEE ? 5 : 0);
+        const diff = score(b) - score(a);
+        return diff !== 0 ? diff : a.nome.localeCompare(b.nome, "pt-BR");
+      });
+      const pertenceATurma = (doc) => {
+        const turmaDoc = String(doc?.turma || doc?.serie || doc?.turmaAluno || doc?.sala || "").trim();
+        if (turmaDoc && turmaChaveAlvo && gerarChaveTurma(turmaDoc) === turmaChaveAlvo) {
+          return true;
+        }
+        const nomeDoc = normalizarTextoComparacao(
+          String(doc?.alunoNome || doc?.nomeAluno || doc?.aluno || doc?.estudante || "")
+        );
+        if (nomeDoc && nomesTurmaSet.has(nomeDoc)) {
+          return true;
+        }
+        return false;
+      };
+      const buscaAtivaLinhas = [];
+      for (const ba of buscaAtivaDocs) {
+        if (!ba || typeof ba !== "object") continue;
+        if (!pertenceATurma(ba)) continue;
+        const per = registroPertenceAoBimestre(ba);
+        if (!per.ok) continue;
+        const nomeAl = limparTrecho(ba.alunoNome || ba.nomeAluno || ba.aluno || ba.estudante, 70);
+        const situacao = limparTrecho(ba.status || ba.situacao || ba.resultado || ba.desfecho, 50);
+        const texto = limparTrecho(
+          [ba.motivo, ba.observacao, ba.observacoes, ba.descricao, ba.acoes, ba.encaminhamento, ba.relato].filter(Boolean).join(" | "),
+          220
+        );
+        if (!nomeAl && !texto) continue;
+        buscaAtivaLinhas.push(
+          `- ${per.dataTexto ? `[${per.dataTexto}] ` : ""}${nomeAl || "Estudante"}${situacao ? ` (${situacao})` : ""}${texto ? `: ${texto}` : ""}`
+        );
+        if (buscaAtivaLinhas.length >= 25) break;
+      }
+      const ocorrenciasLinhas = [];
+      for (const oc of ocorrenciasDocs) {
+        if (!oc || typeof oc !== "object") continue;
+        if (oc.isAtraso === true) continue;
+        if (!pertenceATurma(oc)) continue;
+        const per = registroPertenceAoBimestre(oc);
+        if (!per.ok) continue;
+        const nomeAl = limparTrecho(oc.alunoNome || oc.nomeAluno || oc.aluno || oc.estudante, 70);
+        const cat = limparTrecho(oc.categoria || oc.tipo || oc.gravidade, 40);
+        const texto = limparTrecho(
+          [oc.titulo, oc.descricao, oc.relato, oc.observacao, oc.encaminhamento, oc.providencias].filter(Boolean).join(" | "),
+          220
+        );
+        if (!nomeAl && !texto) continue;
+        ocorrenciasLinhas.push(
+          `- ${per.dataTexto ? `[${per.dataTexto}] ` : ""}${nomeAl || "Estudante"}${cat ? ` [${cat}]` : ""}${texto ? `: ${texto}` : ""}`
+        );
+        if (ocorrenciasLinhas.length >= 30) break;
+      }
+      const pareceresLinhas = [];
+      let qtdPareceresIndividuais = 0;
+      let qtdDeliberacoes = 0;
+      for (const e of estudantesOrdenados) {
+        const temParecer = Boolean(e.parecer);
+        const temDelib = e.status !== "PENDENTE" || e.resultadoFinal !== "PENDENTE" || Boolean(e.turmaAnoSeguinte);
+        if (temParecer) qtdPareceresIndividuais++;
+        if (temDelib) qtdDeliberacoes++;
+        const detalhes = [];
+        if (e.freqAnualStr) detalhes.push(`Freq.Anual:${e.freqAnualStr}`);
+        if (!isFinal && e.freqBimestreStr) detalhes.push(`Freq.Bim:${e.freqBimestreStr}`);
+        if (e.qtdNotasVermelhas > 0) {
+          const discTxt = e.disciplinasVermelhas.length > 0 ? ` (${e.disciplinasVermelhas.join(", ")})` : "";
+          detalhes.push(`${e.qtdNotasVermelhas} verm.${discTxt}`);
+        }
+        if (e.isAEE) detalhes.push(`AEE${e.infoAEE ? `: ${e.infoAEE}` : ""}`);
+        if (e.status !== "PENDENTE") detalhes.push(`Encaminhamento: ${e.statusLabel}`);
+        if (isFinal && e.resultadoFinal !== "PENDENTE") {
+          detalhes.push(`Resultado Final: ${e.resultadoFinalLabel}`);
+        }
+        if (isFinal && e.turmaAnoSeguinte) {
+          detalhes.push(`Turma ${meta.anoLetivo + 1}: ${e.turmaAnoSeguinte}`);
+        }
+        if (e.possuiBuscaAtiva && e.statusBuscaAtivaLabel) {
+          detalhes.push(`Busca Ativa: ${e.statusBuscaAtivaLabel}`);
+        }
+        if (e.totalOcorrenciasDisciplinares > 0) {
+          detalhes.push(`${e.totalOcorrenciasDisciplinares} ocorr.`);
+        }
+        const linha = `- ${e.nome}${detalhes.length > 0 ? ` [${detalhes.join(" | ")}]` : ""}${e.parecer ? ` \u2014 Parecer registrado: "${e.parecer}"` : ""}`;
+        pareceresLinhas.push(linha);
+      }
+      const rascunhoLimpo = {
+        aberturaPanorama: limparTrecho(rascunhoAtual.aberturaPanorama, 600),
+        oqueFoiFaladoDiscurso: limparTrecho(rascunhoAtual.oqueFoiFaladoDiscurso, 900),
+        oqueFoiPensadoEstrategias: limparTrecho(rascunhoAtual.oqueFoiPensadoEstrategias, 900),
+        decisoesEncaminhamentos: limparTrecho(rascunhoAtual.decisoesEncaminhamentos, 900)
+      };
+      const possuiRascunho = Object.values(rascunhoLimpo).some(Boolean);
+      const secoes = [];
+      secoes.push(
+        [
+          `ESCOLA: E.E. Prof. Cl\xF3vis de Lucca`,
+          `TURMA: ${meta.turmaNormalizada} | ANO LETIVO: ${meta.anoLetivo} | PER\xCDODO: ${meta.tipoFechamento} (${meta.bimestreKey})`,
+          `INDICADORES DO MAP\xC3O: Ativos=${statsIn.totalAtivos ?? "\u2014"}, Transferidos/Inativos=${statsIn.totalTransferidos ?? "\u2014"}, Freq.Anual M\xE9dia=${statsIn.mediaFreqAnual ?? "\u2014"}%, M\xE9dia Notas=${statsIn.mediaNotasTurma != null ? Number(statsIn.mediaNotasTurma).toFixed(1) : "\u2014"}, Em Pauta=${statsIn.pautaConselhoCount ?? "\u2014"}, Estourados em Faltas (<75% anual)=${statsIn.reprovandoFaltasGlobalCount ?? "\u2014"}, Notas Vermelhas no Bimestre=${statsIn.comNotaVermelhaCount ?? "\u2014"}, Cr\xEDticos (4+ vermelhas)=${statsIn.criticoNotas4MaisCount ?? "\u2014"}${isFinal ? `, Aprovados=${statsIn.aprovadosCount ?? 0}, Aprovados pelo Conselho=${statsIn.aprovadosConselhoCount ?? 0}, Retidos=${statsIn.reprovadosCount ?? 0}, Pendentes=${statsIn.pendentesFinalCount ?? 0}` : ""}`
+        ].join("\n")
+      );
+      if (observacoesGerais) {
+        secoes.push(`S\xCDNTESE / OBSERVA\xC7\xD5ES GERAIS ESCRITAS SOBRE A TURMA:
+${observacoesGerais}`);
+      }
+      if (pareceresLinhas.length > 0) {
+        let blocoEstudantes = "REGISTROS INDIVIDUAIS, PARECERES E DELIBERA\xC7\xD5ES DOS ESTUDANTES:\n";
+        for (const l of pareceresLinhas) {
+          if (blocoEstudantes.length + l.length + 2 > 6800) {
+            blocoEstudantes += `
+(... e mais estudantes da pauta j\xE1 contabilizados nos indicadores acima)`;
+            break;
+          }
+          blocoEstudantes += `${l}
+`;
+        }
+        secoes.push(blocoEstudantes.trimEnd());
+      }
+      if (buscaAtivaLinhas.length > 0) {
+        let blocoBa = "REGISTROS DE BUSCA ATIVA DA TURMA NO PER\xCDODO:\n";
+        for (const l of buscaAtivaLinhas) {
+          if (blocoBa.length + l.length + 2 > 2200) break;
+          blocoBa += `${l}
+`;
+        }
+        secoes.push(blocoBa.trimEnd());
+      }
+      if (ocorrenciasLinhas.length > 0) {
+        let blocoOc = "OCORR\xCANCIAS PEDAG\xD3GICAS/DISCIPLINARES DA TURMA NO PER\xCDODO:\n";
+        for (const l of ocorrenciasLinhas) {
+          if (blocoOc.length + l.length + 2 > 2200) break;
+          blocoOc += `${l}
+`;
+        }
+        secoes.push(blocoOc.trimEnd());
+      }
+      if (possuiRascunho) {
+        const blocoRasc = [
+          "ANOTA\xC7\xD5ES PR\xC9VIAS J\xC1 INICIADAS NA ATA (preserve e incorpore estas informa\xE7\xF5es relevantes):",
+          rascunhoLimpo.aberturaPanorama ? `I. Abertura: ${rascunhoLimpo.aberturaPanorama}` : "",
+          rascunhoLimpo.oqueFoiFaladoDiscurso ? `II. Falado/Discutido: ${rascunhoLimpo.oqueFoiFaladoDiscurso}` : "",
+          rascunhoLimpo.oqueFoiPensadoEstrategias ? `III. Pensado/Estrat\xE9gias: ${rascunhoLimpo.oqueFoiPensadoEstrategias}` : "",
+          rascunhoLimpo.decisoesEncaminhamentos ? `IV. Decis\xF5es: ${rascunhoLimpo.decisoesEncaminhamentos}` : ""
+        ].filter(Boolean).join("\n");
+        secoes.push(blocoRasc);
+      }
+      let dossieFinal = secoes.join("\n\n");
+      if (dossieFinal.length > 14e3) {
+        dossieFinal = `${dossieFinal.slice(0, 13980)}
+[recorte por limite]`;
+      }
+      const fontesResumo = {
+        possuiObservacaoTurma: Boolean(observacoesGerais),
+        qtdPareceresIndividuais,
+        qtdDeliberacoes,
+        qtdBuscaAtiva: buscaAtivaLinhas.length,
+        qtdOcorrencias: ocorrenciasLinhas.length,
+        qtdEstudantesContexto: estudantesOrdenados.length
+      };
+      const contentHash = crypto2.createHash("sha256").update(`v2|${chaveTurmaBimestre}|${dossieFinal}`).digest("hex");
+      const now = Date.now();
+      const cached = conselhoAtaIaCache.get(contentHash);
+      if (cached && cached.expiresAt > now) {
+        return res.json({
+          sucesso: true,
+          fromCache: true,
+          ...cached.data
+        });
+      }
+      let runningPromise = conselhoAtaIaInFlight.get(contentHash);
+      if (!runningPromise) {
+        runningPromise = (async () => {
+          try {
+            const systemInstruction = [
+              "Voc\xEA \xE9 Coordenador(a) Pedag\xF3gico(a) / Secret\xE1rio(a) de Conselho de Classe da E.E. Prof. Cl\xF3vis de Lucca (Rede Estadual Paulista - PEI).",
+              "Sua tarefa \xE9 redigir o texto oficial da Ata do Conselho de Classe em portugu\xEAs formal, claro, objetivo e em terceira pessoa, pronto para constar no Livro Oficial de Atas.",
+              "REGRAS INVIOL\xC1VEIS:",
+              "1. Baseie-se EXCLUSIVAMENTE nos dados e registros reais fornecidos abaixo (s\xEDntese geral da turma, pareceres individuais, delibera\xE7\xF5es, indicadores do map\xE3o, Busca Ativa, ocorr\xEAncias e rascunho pr\xE9vio).",
+              "2. NUNCA invente nomes de alunos, notas, frequ\xEAncias, fatos, datas ou decis\xF5es que n\xE3o estejam nos registros enviados.",
+              "3. Considere e integre com fidelidade tudo o que foi escrito sobre a turma e sobre os estudantes no bimestre/conselho, organizando o conte\xFAdo nos 4 campos solicitados:",
+              "   - aberturaPanorama (1 par\xE1grafo objetivo, ~70-120 palavras): abertura da sess\xE3o e panorama geral quantitativo e qualitativo da turma (incluindo s\xEDntese geral escrita pela equipe).",
+              "   - oqueFoiFaladoDiscurso (2 a 3 par\xE1grafos bem articulados, ~140-260 palavras): s\xEDntese do que foi debatido sobre rendimento, frequ\xEAncia global, casos em pauta, pareceres individuais registrados, ocorr\xEAncias relevantes e situa\xE7\xE3o de Busca Ativa.",
+              "   - oqueFoiPensadoEstrategias (1 a 2 par\xE1grafos, ~90-180 palavras): estrat\xE9gias pedag\xF3gicas propostas pelo coletivo (recupera\xE7\xE3o cont\xEDnua/intensiva, compensa\xE7\xE3o de aus\xEAncias, tutoria PEI, AEE, acompanhamento familiar e encaminhamentos sugeridos nos pareceres).",
+              "   - decisoesEncaminhamentos (1 a 2 par\xE1grafos, ~90-180 palavras): decis\xF5es coletivas oficiais, delibera\xE7\xF5es registradas, convoca\xE7\xF5es, encaminhamentos de Busca Ativa/Conselho Tutelar e, no Conselho Final, consolida\xE7\xE3o de aprova\xE7\xF5es, aprova\xE7\xF5es pelo conselho, reten\xE7\xF5es e enturma\xE7\xE3o do ano seguinte.",
+              "4. N\xE3o use markdown (sem asteriscos, sem hashtags, sem listas com h\xEDfen cru); escreva em texto corrido de Ata oficial, usando quebras de par\xE1grafo simples quando necess\xE1rio."
+            ].join("\n");
+            const responseSchema = {
+              type: "object",
+              properties: {
+                aberturaPanorama: {
+                  type: "string",
+                  description: "Se\xE7\xE3o I da Ata: Abertura e Panorama Inicial da Turma."
+                },
+                oqueFoiFaladoDiscurso: {
+                  type: "string",
+                  description: "Se\xE7\xE3o II da Ata: O que foi Falado e Discutido no Conselho."
+                },
+                oqueFoiPensadoEstrategias: {
+                  type: "string",
+                  description: "Se\xE7\xE3o III da Ata: O que foi Pensado e Proposto (estrat\xE9gias pedag\xF3gicas)."
+                },
+                decisoesEncaminhamentos: {
+                  type: "string",
+                  description: "Se\xE7\xE3o IV da Ata: Decis\xF5es Coletivas, Encaminhamentos e Combinados Finais."
+                }
+              },
+              required: [
+                "aberturaPanorama",
+                "oqueFoiFaladoDiscurso",
+                "oqueFoiPensadoEstrategias",
+                "decisoesEncaminhamentos"
+              ]
+            };
+            const isAuthError = (err) => {
+              const status = Number(err?.status || err?.code || 0);
+              const msg = String(err?.message || err || "");
+              return status === 401 || status === 403 || msg.includes("PERMISSION_DENIED") || msg.includes("API_KEY_INVALID");
+            };
+            const candidatos = sortCandidatesByHealth([
+              {
+                model: "gemini-3.5-flash-lite",
+                thinkingLevel: "minimal",
+                timeoutMs: 22e3
+              },
+              {
+                model: "gemini-helium",
+                thinkingLevel: "low",
+                timeoutMs: 25e3
+              }
+            ]);
+            let ultimoErro = null;
+            let parsedJson = null;
+            let modeloUsado = "";
+            for (const cand of candidatos) {
+              try {
+                const interaction = await withGeminiTimeout(
+                  ai.interactions.create({
+                    model: cand.model,
+                    system_instruction: systemInstruction,
+                    input: dossieFinal,
+                    generation_config: {
+                      thinking_level: cand.thinkingLevel
+                    },
+                    response_format: {
+                      type: "text",
+                      mime_type: "application/json",
+                      schema: responseSchema
+                    },
+                    store: false
+                  }),
+                  cand.timeoutMs,
+                  cand.model
+                );
+                const rawText = String(
+                  interaction?.output_text || (Array.isArray(interaction?.outputs) ? interaction.outputs.filter((o) => o && o.type === "text" && typeof o.text === "string").map((o) => o.text).join("") : "") || ""
+                ).trim();
+                if (!rawText) {
+                  throw new Error("Resposta vazia retornada pelo modelo Gemini.");
+                }
+                let jsonClean = rawText.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/\s*```$/i, "").trim();
+                let candidateParsed;
+                try {
+                  candidateParsed = JSON.parse(jsonClean);
+                } catch {
+                  const firstBrace = jsonClean.indexOf("{");
+                  const lastBrace = jsonClean.lastIndexOf("}");
+                  if (firstBrace >= 0 && lastBrace > firstBrace) {
+                    candidateParsed = JSON.parse(jsonClean.slice(firstBrace, lastBrace + 1));
+                  } else {
+                    throw new Error("Resposta em formato JSON inv\xE1lido retornada pelo Gemini.");
+                  }
+                }
+                if (!candidateParsed || typeof candidateParsed !== "object") {
+                  throw new Error("Estrutura JSON inesperada retornada pelo Gemini.");
+                }
+                parsedJson = candidateParsed;
+                modeloUsado = cand.model;
+                clearGeminiModelHealth(cand.model);
+                break;
+              } catch (err) {
+                ultimoErro = err;
+                console.warn(`[API Conselho Especial] Falha no modelo ${cand.model}:`, String(err?.message || err).slice(0, 260));
+                if (isAuthError(err)) {
+                  throw err;
+                }
+                if (isGeminiQuotaError(err)) {
+                  markGeminiModelQuotaExhausted(cand.model, err);
+                  continue;
+                }
+                if (isTransientGeminiError(err)) {
+                  markGeminiModelCooldown(cand.model, 90 * 1e3);
+                  continue;
+                }
+                markGeminiModelCooldown(cand.model, 45 * 1e3);
+                continue;
+              }
+            }
+            if (!parsedJson) {
+              throw ultimoErro || new Error("N\xE3o foi poss\xEDvel obter resposta do Gemini no momento.");
+            }
+            const resultado = {
+              aberturaPanorama: String(parsedJson.aberturaPanorama || "").trim(),
+              oqueFoiFaladoDiscurso: String(parsedJson.oqueFoiFaladoDiscurso || "").trim(),
+              oqueFoiPensadoEstrategias: String(parsedJson.oqueFoiPensadoEstrategias || "").trim(),
+              decisoesEncaminhamentos: String(parsedJson.decisoesEncaminhamentos || "").trim(),
+              modeloUsado,
+              fontes: fontesResumo
+            };
+            if (!resultado.aberturaPanorama && !resultado.oqueFoiFaladoDiscurso && !resultado.oqueFoiPensadoEstrategias && !resultado.decisoesEncaminhamentos) {
+              throw new Error("O modelo retornou os campos da Ata vazios.");
+            }
+            if (conselhoAtaIaCache.size >= CONSELHO_ATA_IA_CACHE_MAX) {
+              const firstKey = conselhoAtaIaCache.keys().next().value;
+              if (firstKey) conselhoAtaIaCache.delete(firstKey);
+            }
+            conselhoAtaIaCache.set(contentHash, {
+              expiresAt: Date.now() + CONSELHO_ATA_IA_CACHE_TTL_MS,
+              data: resultado
+            });
+            return resultado;
+          } finally {
+            conselhoAtaIaInFlight.delete(contentHash);
+          }
+        })();
+        conselhoAtaIaInFlight.set(contentHash, runningPromise);
+      }
+      const data = await runningPromise;
+      res.json({
+        sucesso: true,
+        fromCache: false,
+        ...data
+      });
+    } catch (err) {
+      console.error("[API Conselho Especial] Erro ao sugerir Ata com Gemini:", err);
+      const rawMsg = String(err?.message || err || "");
+      const statusNum = Number(err?.status || err?.code || 0);
+      if (isGeminiQuotaError(err)) {
+        return res.status(429).json({
+          error: "Cota tempor\xE1ria da API do Gemini atingida no momento. Aguarde alguns instantes e tente novamente (ou verifique o plano da chave em Settings > Secrets)."
+        });
+      }
+      if (statusNum === 401 || statusNum === 403 || rawMsg.includes("PERMISSION_DENIED") || rawMsg.includes("API_KEY_INVALID")) {
+        return res.status(403).json({
+          error: "Chave da API do Gemini inv\xE1lida ou sem permiss\xE3o. Verifique em Settings > Secrets."
+        });
+      }
+      if (isTransientGeminiError(err)) {
+        return res.status(503).json({
+          error: "Servi\xE7o do Gemini temporariamente inst\xE1vel. Tente novamente em alguns segundos."
+        });
+      }
+      res.status(500).json({
+        error: "N\xE3o foi poss\xEDvel redigir a sugest\xE3o de Ata via Gemini.",
+        details: rawMsg.slice(0, 300)
+      });
+    }
+  });
+  app2.delete("/api/conselho-especial/turma/:chave", async (req, res) => {
     try {
       const user = await requireConselhoEspecialUser(req, res);
       if (!user) return;
@@ -6095,12 +10898,1564 @@ ${extractedText}` }
       }
       const db = await getDatabase();
       await db.collection("conselhos_bimestre").deleteOne({ chaveTurmaBimestre: chave });
-      invalidateCollectionCache("conselhos_bimestre");
+      removeCollectionCacheItem("conselhos_bimestre", chave);
       emitRealtimeChange("conselhos_bimestre", chave, "delete");
       res.json({ sucesso: true });
     } catch (err) {
       console.error("[API Conselho Especial] Erro ao remover turma:", err);
       res.status(500).json({ error: "Erro ao excluir turma do conselho.", details: err.message });
+    }
+  });
+  const ROLES_MODULO_AEE = /* @__PURE__ */ new Set(["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PROF_AEE"]);
+  const ROLES_PEI_AEE = /* @__PURE__ */ new Set([
+    "DIRETOR",
+    "SENIOR_GOE",
+    "VICE_DIRETOR",
+    "CGPG",
+    "PROF_AEE",
+    "PROFESSOR",
+    "PROF_RECOMPOSICAO",
+    "PAAC"
+  ]);
+  async function requireAeeUser(req, res) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para acessar o m\xF3dulo AEE." });
+      return null;
+    }
+    const isReadOnlySupervisor = req.method === "GET" && realUser.realRole === "SUPERVISOR_ENSINO";
+    if (!ROLES_MODULO_AEE.has(realUser.realRole) && !isReadOnlySupervisor) {
+      res.status(403).json({
+        error: `Acesso restrito: este documento do m\xF3dulo AEE \xE9 exclusivo para Prof AEE, CGPG, Vice-Dire\xE7\xE3o, Dire\xE7\xE3o e GOE (perfil: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+  async function requirePeiOrAeeUser(req, res) {
+    const realUser = await resolveRealAuthenticatedUser(req);
+    if (!realUser) {
+      res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para acessar o PEI / m\xF3dulo AEE." });
+      return null;
+    }
+    const isReadOnlySupervisor = req.method === "GET" && realUser.realRole === "SUPERVISOR_ENSINO";
+    if (!ROLES_PEI_AEE.has(realUser.realRole) && !isReadOnlySupervisor) {
+      res.status(403).json({
+        error: `Acesso restrito: o PEI \xE9 exclusivo para Professores Regentes, Prof AEE, CGPG, Vice-Dire\xE7\xE3o, Dire\xE7\xE3o e GOE (perfil: ${realUser.realRole}).`
+      });
+      return null;
+    }
+    return realUser;
+  }
+  const normalizarBimestreAeeGlobal = (raw) => {
+    const s = String(raw || "").trim().toUpperCase();
+    if (s === "2B" || s === "2" || s.startsWith("2")) return "2B";
+    if (s === "3B" || s === "3" || s.startsWith("3")) return "3B";
+    if (s === "4B" || s === "4" || s.startsWith("4")) return "4B";
+    return "1B";
+  };
+  const parseAeeFlag = (a) => {
+    if (!a) return false;
+    if (a.aee === true || a.aee === 1) return true;
+    if (typeof a.aee === "string") {
+      const s = a.aee.trim().toUpperCase();
+      return s === "SIM" || s === "TRUE" || s === "1" || s === "S";
+    }
+    return false;
+  };
+  async function sincronizarDocumentosAeeNoDossieAluno(db, raLimpo) {
+    if (!raLimpo) return null;
+    try {
+      const [paeeDocs, acolhDocs, relBimDocs, estudoCasoDocs, peiDocs] = await Promise.all([
+        getDocs("aee_paee"),
+        getDocs("aee_acolhimento"),
+        getDocs("aee_relatorio_bimestral"),
+        getDocs("aee_estudo_caso"),
+        getDocs("aee_pei")
+      ]);
+      const raDigits = raLimpo.replace(/\D/g, "");
+      const mesmoRa = (docRa) => {
+        const s = String(docRa || "").trim();
+        if (!s) return false;
+        if (s === raLimpo) return true;
+        if (raDigits && s.replace(/\D/g, "") === raDigits) return true;
+        return false;
+      };
+      const resumo = {
+        estudoCaso: null,
+        paee: {},
+        acolhimento: {},
+        relatorioBimestral: {},
+        pei: {},
+        totalRealizados: 0,
+        ultimaAtualizacao: ""
+      };
+      const atualizarUltima = (atualizadoEm) => {
+        if (!resumo.ultimaAtualizacao || atualizadoEm > resumo.ultimaAtualizacao) {
+          resumo.ultimaAtualizacao = atualizadoEm;
+        }
+      };
+      for (const d of estudoCasoDocs) {
+        if (!d || !mesmoRa(d.raAluno)) continue;
+        const atualizadoEm = String(d.updatedAt || d.createdAt || (/* @__PURE__ */ new Date()).toISOString());
+        const atualizadoPor = String(d.updatedBy || "Equipe AEE");
+        if (!resumo.estudoCaso || atualizadoEm >= resumo.estudoCaso.atualizadoEm) {
+          resumo.estudoCaso = { salvo: true, atualizadoEm, atualizadoPor };
+        }
+        atualizarUltima(atualizadoEm);
+      }
+      const registrar = (destino, docs) => {
+        for (const d of docs) {
+          if (!d || !mesmoRa(d.raAluno)) continue;
+          const bim = normalizarBimestreAeeGlobal(d.bimestre);
+          const atualizadoEm = String(d.updatedAt || d.createdAt || (/* @__PURE__ */ new Date()).toISOString());
+          const atualizadoPor = String(d.updatedBy || "Equipe AEE");
+          const atual = destino[bim];
+          if (!atual || atualizadoEm >= atual.atualizadoEm) {
+            destino[bim] = { salvo: true, atualizadoEm, atualizadoPor };
+          }
+          atualizarUltima(atualizadoEm);
+        }
+      };
+      registrar(resumo.paee, paeeDocs);
+      registrar(resumo.acolhimento, acolhDocs);
+      registrar(resumo.relatorioBimestral, relBimDocs);
+      let totalPeiDocs = 0;
+      for (const d of peiDocs) {
+        if (!d || !mesmoRa(d.raAluno)) continue;
+        totalPeiDocs += 1;
+        const bim = normalizarBimestreAeeGlobal(d.bimestre);
+        const atualizadoEm = String(d.updatedAt || d.createdAt || (/* @__PURE__ */ new Date()).toISOString());
+        const atualizadoPor = String(d.updatedBy || d.professorRegente || "Professor Regente");
+        const compLabel = String(d.componenteCurricular || d.professorRegente || "PEI").trim();
+        const atual = resumo.pei[bim];
+        if (!atual) {
+          resumo.pei[bim] = {
+            salvo: true,
+            quantidade: 1,
+            componentes: compLabel ? [compLabel] : [],
+            atualizadoEm,
+            atualizadoPor
+          };
+        } else {
+          atual.quantidade += 1;
+          if (compLabel && !atual.componentes.includes(compLabel) && atual.componentes.length < 15) {
+            atual.componentes.push(compLabel);
+          }
+          if (atualizadoEm >= atual.atualizadoEm) {
+            atual.atualizadoEm = atualizadoEm;
+            atual.atualizadoPor = atualizadoPor;
+          }
+        }
+        atualizarUltima(atualizadoEm);
+      }
+      resumo.totalRealizados = (resumo.estudoCaso ? 1 : 0) + Object.keys(resumo.paee).length + Object.keys(resumo.acolhimento).length + Object.keys(resumo.relatorioBimestral).length + totalPeiDocs;
+      const alunosCol = db.collection("alunos");
+      const alunoExist = await alunosCol.findOne({
+        $or: [{ ra: raLimpo }, { _id: raLimpo }]
+      });
+      if (alunoExist) {
+        await alunosCol.updateOne(
+          { _id: alunoExist._id },
+          { $set: { documentosAee: resumo } }
+        );
+        const alunoAtualizado = { ...formatMongoDoc(alunoExist), documentosAee: resumo };
+        const cacheId = String(alunoExist.ra || alunoExist._id || raLimpo);
+        patchCollectionCacheItem("alunos", cacheId, alunoAtualizado, true);
+        emitRealtimeChange("alunos", cacheId, "set");
+      }
+      return resumo;
+    } catch (syncErr) {
+      console.warn("[API AEE] Aviso ao sincronizar resumo AEE no dossi\xEA do aluno:", syncErr);
+      return null;
+    }
+  }
+  app2.get("/api/aee/contexto", async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+      const acessoCompletoAee = ROLES_MODULO_AEE.has(user.realRole);
+      const [
+        alunosDocs,
+        usuariosDocs,
+        horariosDocs,
+        peiDocs,
+        paeeDocs,
+        acolhimentoDocs,
+        relatorioBimestralDocs,
+        estudoCasoDocs
+      ] = await Promise.all([
+        getDocs("alunos"),
+        getDocs("usuarios"),
+        getDocs("clovis_horarios_cache"),
+        getDocs("aee_pei"),
+        acessoCompletoAee ? getDocs("aee_paee") : Promise.resolve([]),
+        acessoCompletoAee ? getDocs("aee_acolhimento") : Promise.resolve([]),
+        acessoCompletoAee ? getDocs("aee_relatorio_bimestral") : Promise.resolve([]),
+        acessoCompletoAee ? getDocs("aee_estudo_caso") : Promise.resolve([])
+      ]);
+      const isAlunoAtivoAee = (a) => {
+        if (a?.ativo === false) return false;
+        const st = normalizarTextoComparacao(String(a?.status || a?.situacao || "ATIVO"));
+        if (!st || st === "ATIVO" || st === "ATIVA" || st === "MATRICULADO" || st === "CURSANDO") return true;
+        return !/(TRANSFER|BAIXA|REMANEJ|ABANDON|DESIST|EVAD|CONCLU|INATIV|CANCEL|NAO COMPAREC|FALEC)/.test(st);
+      };
+      const extrairChaveTurmaAee = (raw) => {
+        const norm = normalizarTextoComparacao(raw);
+        if (!norm) return "";
+        const limpo = norm.replace(/\b(TURMA|ENSINO|MEDIO|FUNDAMENTAL|PEI|INTEGRAL|MANHA|TARDE|NOITE|REGULAR|EM|EF)\b/g, " ").replace(/[^0-9A-Z]+/g, " ").replace(/\s+/g, " ").trim();
+        const m = limpo.match(/\b(\d)\s*(?:O|A)?\s*(?:ANO|SERIE)?\s*([A-Z])\b/);
+        if (m) return `${m[1]}${m[2]}`;
+        const m2 = limpo.match(/\b(\d)([A-Z])\b/);
+        if (m2) return `${m2[1]}${m2[2]}`;
+        return "";
+      };
+      const isDisciplinaNaoRegenciaAee = (disc) => {
+        const d = normalizarTextoComparacao(disc);
+        if (!d || d === "-") return true;
+        return /\b(ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|FORMACAO|ATENDIMENTO|TUTORIA)\b/.test(d);
+      };
+      const mapearAlunoAee = (a) => {
+        const ra = String(a?.ra || a?.id || "").trim();
+        const turma = String(a?.turma || a?.serie || "").trim();
+        const dataNascRaw = a?.dataNascimento || a?.data_nascimento || a?.nascimento || a?.dt_nascimento || a?.dtNascimento || "";
+        const sexoRaw = String(a?.sexo || a?.genero || "").trim();
+        const responsavelRaw = String(
+          a?.responsavel || a?.mae || a?.pai || a?.filiacao_1 || a?.filiacao || ""
+        ).trim();
+        const turnoRaw = String(a?.turno || a?.periodo || "").trim();
+        const enderecoRaw = String(
+          a?.endereco || a?.enderecoResidencial || a?.logradouro || ""
+        ).trim();
+        const telefoneRaw = String(
+          a?.telefone || a?.celular || a?.whatsapp || a?.fone || a?.telefoneResponsavel || ""
+        ).trim();
+        return {
+          ra,
+          nome: String(a?.nome || "").trim(),
+          turma,
+          turmaChave: extrairChaveTurmaAee(turma),
+          segmento: String(a?.segmento || "").trim(),
+          dataNascimento: String(dataNascRaw || "").trim(),
+          sexo: sexoRaw,
+          turno: turnoRaw || "Integral (PEI 9h)",
+          responsavel: responsavelRaw,
+          endereco: enderecoRaw,
+          telefone: telefoneRaw,
+          aee: parseAeeFlag(a),
+          infoAEE: String(a?.infoAEE || a?.observacoes_aee || a?.laudo || a?.deficiencia || "").trim(),
+          tutor: String(a?.tutor || a?.tutorNome || a?.nomeTutor || a?.tutor_2027 || a?.tutor_2026 || "").trim()
+        };
+      };
+      const alunosAtivos = alunosDocs.filter((a) => a && a.nome && isAlunoAtivoAee(a)).map(mapearAlunoAee).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const alunosAEE = alunosAtivos.filter((a) => a.aee);
+      const usuariosAtivos = [];
+      const seenUsers = /* @__PURE__ */ new Map();
+      for (const u of usuariosDocs) {
+        if (u?.ativo === false || String(u?.status || "").trim().toUpperCase() === "INATIVO") continue;
+        const nome = String(u?.nome || "").trim();
+        if (!nome || nome.length < 2) continue;
+        const roleNorm = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || u?.role);
+        const key = normalizarTextoComparacao(nome);
+        const profVinc = String(u?.professorVinculado || "").trim();
+        const disc = String(u?.disciplina || u?.componente || "").trim();
+        if (!seenUsers.has(key)) {
+          seenUsers.set(key, {
+            nome,
+            cargo: String(u?.cargo || roleNorm).trim(),
+            roleNorm,
+            disciplina: disc
+          });
+          usuariosAtivos.push({
+            nome,
+            cargo: String(u?.cargo || roleNorm).trim(),
+            roleNorm,
+            disciplina: disc,
+            professorVinculado: profVinc,
+            nomeNorm: key,
+            vincNorm: normalizarTextoComparacao(profVinc)
+          });
+        }
+      }
+      const resolverUsuarioPorHorarioAee = (profHorario) => {
+        const hNorm = normalizarTextoComparacao(profHorario);
+        if (!hNorm) return null;
+        const exVinc = usuariosAtivos.find((u) => u.vincNorm && u.vincNorm === hNorm);
+        if (exVinc) return exVinc;
+        const exNome = usuariosAtivos.find((u) => u.nomeNorm === hNorm);
+        if (exNome) return exNome;
+        const startsNome = usuariosAtivos.filter(
+          (u) => u.nomeNorm === hNorm || u.nomeNorm.startsWith(`${hNorm} `)
+        );
+        if (startsNome.length === 1) return startsNome[0];
+        const hFirst = hNorm.split(" ")[0];
+        if (hFirst && hFirst.length >= 3) {
+          const byFirstVinc = usuariosAtivos.filter(
+            (u) => u.vincNorm && (u.vincNorm === hFirst || hNorm.startsWith(`${u.vincNorm} `))
+          );
+          if (byFirstVinc.length === 1) return byFirstVinc[0];
+        }
+        return null;
+      };
+      const discGeralPorProf = /* @__PURE__ */ new Map();
+      const turmaProfMap = /* @__PURE__ */ new Map();
+      for (const h of horariosDocs) {
+        const profRaw = String(h?.professor || "").trim();
+        const turmaRaw = String(h?.turma || "").trim();
+        const discRaw = String(h?.disciplina || "").trim();
+        if (!profRaw || profRaw === "-") continue;
+        const slotTurmaKey = extrairChaveTurmaAee(turmaRaw);
+        if (!slotTurmaKey || isDisciplinaNaoRegenciaAee(discRaw)) continue;
+        const match = resolverUsuarioPorHorarioAee(profRaw);
+        const nomeFinal = match ? match.nome : profRaw;
+        const nomeKey = normalizarTextoComparacao(nomeFinal);
+        if (!discGeralPorProf.has(nomeKey)) discGeralPorProf.set(nomeKey, /* @__PURE__ */ new Set());
+        discGeralPorProf.get(nomeKey).add(discRaw);
+        if (!seenUsers.has(nomeKey)) {
+          seenUsers.set(nomeKey, {
+            nome: nomeFinal,
+            cargo: "PROFESSOR",
+            roleNorm: "PROFESSOR",
+            disciplina: discRaw
+          });
+        }
+        if (!turmaProfMap.has(slotTurmaKey)) turmaProfMap.set(slotTurmaKey, /* @__PURE__ */ new Map());
+        const profsDaTurma = turmaProfMap.get(slotTurmaKey);
+        if (!profsDaTurma.has(nomeKey)) {
+          profsDaTurma.set(nomeKey, {
+            nome: nomeFinal,
+            cargo: match?.cargo || "PROFESSOR",
+            roleNorm: match?.roleNorm || "PROFESSOR",
+            disciplinas: /* @__PURE__ */ new Set()
+          });
+        }
+        profsDaTurma.get(nomeKey).disciplinas.add(discRaw);
+      }
+      for (const [key, item] of seenUsers.entries()) {
+        if (!item.disciplina) {
+          const ds = discGeralPorProf.get(key);
+          if (ds && ds.size > 0) {
+            item.disciplina = Array.from(ds).slice(0, 3).join(", ");
+          }
+        }
+      }
+      const listaUsuarios = Array.from(seenUsers.values()).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const diretores = listaUsuarios.filter((u) => u.roleNorm === "DIRETOR");
+      const vices = listaUsuarios.filter((u) => u.roleNorm === "VICE_DIRETOR");
+      const cgpgs = listaUsuarios.filter((u) => u.roleNorm === "CGPG");
+      const profsAee = listaUsuarios.filter((u) => u.roleNorm === "PROF_AEE");
+      const todosProfessores = listaUsuarios.filter(
+        (u) => ["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC"].includes(u.roleNorm)
+      );
+      const professoresPorTurma = {};
+      for (const [tKey, pMap] of turmaProfMap.entries()) {
+        professoresPorTurma[tKey] = Array.from(pMap.values()).map((p) => ({
+          nome: p.nome,
+          disciplina: Array.from(p.disciplinas).join(", "),
+          roleNorm: p.roleNorm
+        })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      }
+      const limparListaDocsAee = (docs, incluirBimestre = true) => docs.map((doc) => {
+        const { _id, id: _omitId, ...rest } = doc || {};
+        if (!rest || !rest.chaveDocumento) return null;
+        return incluirBimestre ? {
+          ...rest,
+          bimestre: normalizarBimestreAeeGlobal(rest.bimestre)
+        } : rest;
+      }).filter(Boolean).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      const documentosEstudoCaso = acessoCompletoAee ? limparListaDocsAee(estudoCasoDocs, false) : [];
+      const documentosPaee = acessoCompletoAee ? limparListaDocsAee(paeeDocs, true) : [];
+      const documentosAcolhimento = acessoCompletoAee ? limparListaDocsAee(acolhimentoDocs, true) : [];
+      const documentosRelatorioBimestral = acessoCompletoAee ? limparListaDocsAee(relatorioBimestralDocs, true) : [];
+      const documentosPei = limparListaDocsAee(peiDocs, true);
+      res.json({
+        sucesso: true,
+        acessoCompletoAee,
+        usuarioAtual: {
+          nome: user.nome || "",
+          email: user.email || "",
+          role: user.realRole
+        },
+        alunosAEE,
+        todosAlunosAtivos: acessoCompletoAee ? alunosAtivos : [],
+        participantes: {
+          diretores,
+          vices,
+          cgpgs,
+          profsAee,
+          todosProfessores,
+          professoresPorTurma
+        },
+        documentosEstudoCaso,
+        documentosPaee,
+        documentosAcolhimento,
+        documentosRelatorioBimestral,
+        documentosPei
+      });
+    } catch (err) {
+      console.error("[API AEE] Erro ao carregar contexto AEE:", err);
+      res.status(500).json({ error: "Erro ao carregar dados do m\xF3dulo AEE.", details: err.message });
+    }
+  });
+  app2.get("/api/aee/paee", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const paeeDocs = await getDocs("aee_paee");
+      const documentos = paeeDocs.map((doc) => {
+        const { _id, id: _omitId, ...rest } = doc || {};
+        if (!rest || !rest.chaveDocumento) return null;
+        return { ...rest, bimestre: normalizarBimestreAeeGlobal(rest.bimestre) };
+      }).filter(Boolean).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      res.json({ sucesso: true, documentos });
+    } catch (err) {
+      console.error("[API AEE] Erro ao listar PAEE:", err);
+      res.status(500).json({ error: "Erro ao listar documentos PAEE.", details: err.message });
+    }
+  });
+  app2.post("/api/aee/paee", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const raLimpo = String(body.raAluno || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
+      const nomeCompleto = String(body.nomeCompleto || "").trim().slice(0, 200);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+      if (!raLimpo || !nomeCompleto) {
+        return res.status(400).json({ error: "Selecione um estudante cadastrado antes de salvar o PAEE." });
+      }
+      const chaveDocumento = `PAEE_${bimestre}_${raLimpo}`;
+      const str = (v, maxLen = 8e3) => typeof v === "string" ? v.trim().slice(0, maxLen) : "";
+      const strArr = (v, maxItems = 40, maxLen = 200) => Array.isArray(v) ? v.map((item) => typeof item === "string" ? item.trim().slice(0, maxLen) : "").filter(Boolean).slice(0, maxItems) : [];
+      const profsRegentesRaw = Array.isArray(body.assinaturas?.professoresRegentes) ? body.assinaturas.professoresRegentes : [];
+      const professoresRegentes = profsRegentesRaw.map((p) => ({
+        nome: str(p?.nome, 160),
+        disciplina: str(p?.disciplina, 180)
+      })).filter((p) => Boolean(p.nome)).slice(0, 40);
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const updatedBy = String(user.nome || user.email || "Usu\xE1rio AEE").trim();
+      const paeeDocPayload = {
+        chaveDocumento,
+        tipoDocumento: "PAEE",
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: str(body.cabecalho?.unidadeRegional, 200) || "UNIDADE REGIONAL DE ENSINO \u2013 S\xC3O BERNARDO DO CAMPO",
+          escola: str(body.cabecalho?.escola, 200) || "E. E. Prof. Cl\xF3vis de Lucca",
+          endereco: str(body.cabecalho?.endereco, 300) || "Rua dos Vianas, 1915 \u2013 Baeta Neves \u2013 S\xE3o Bernardo do Campo \u2013 SP \u2013 CEP: 09760-510"
+        },
+        nomeCompleto,
+        dataNascimento: str(body.dataNascimento, 40),
+        sexo: ["Feminino", "Masculino", ""].includes(str(body.sexo, 20)) ? str(body.sexo, 20) : "",
+        escola: str(body.escola, 200) || "E. E. Prof. Cl\xF3vis de Lucca",
+        turno: str(body.turno, 80),
+        turma: str(body.turma, 80),
+        anoEscolaridade: str(body.anoEscolaridade, 120),
+        elegibilidade: strArr(body.elegibilidade, 15, 120),
+        nivelApoio: ["N\xEDvel 1", "N\xEDvel 2", "N\xEDvel 3", ""].includes(str(body.nivelApoio, 20)) ? str(body.nivelApoio, 20) : "",
+        observacoesNivelApoio: str(body.observacoesNivelApoio, 4e3),
+        estudoDeCasoRelato: str(body.estudoDeCasoRelato, 12e3),
+        servicosApoio: strArr(body.servicosApoio, 10, 200),
+        atividadesProfissionalApoio: strArr(body.atividadesProfissionalApoio, 15, 250),
+        motivosIndicacaoApoio: str(body.motivosIndicacaoApoio, 8e3),
+        habilidadesDesenvolvidasAee: str(body.habilidadesDesenvolvidasAee, 8e3),
+        estrategiasAee: str(body.estrategiasAee, 8e3),
+        planejamentoBimestral: {
+          b1: str(body.planejamentoBimestral?.b1, 6e3),
+          b2: str(body.planejamentoBimestral?.b2, 6e3),
+          b3: str(body.planejamentoBimestral?.b3, 6e3),
+          b4: str(body.planejamentoBimestral?.b4, 6e3)
+        },
+        orientacoesProfessorRegente: str(body.orientacoesProfessorRegente, 8e3),
+        orientacoesEnsinoColaborativo: str(body.orientacoesEnsinoColaborativo, 8e3),
+        orientacoesEquipeGestoraOutros: str(body.orientacoesEquipeGestoraOutros, 8e3),
+        materiaisRecursosAcessibilidade: str(body.materiaisRecursosAcessibilidade, 8e3),
+        materiaisPddePaulista: str(body.materiaisPddePaulista, 8e3),
+        medidasSuperacaoBarreiras: str(body.medidasSuperacaoBarreiras, 8e3),
+        assinaturas: {
+          diretor: str(body.assinaturas?.diretor, 180),
+          coordenadorGestaoPedagogica: str(body.assinaturas?.coordenadorGestaoPedagogica, 180),
+          professorEspecializado: str(body.assinaturas?.professorEspecializado, 180),
+          professorEnsinoColaborativo: str(body.assinaturas?.professorEnsinoColaborativo, 180),
+          professoresRegentes,
+          responsavelLegal: str(body.assinaturas?.responsavelLegal, 180),
+          dataDocumento: str(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy
+      };
+      const db = await getDatabase();
+      const col = db.collection("aee_paee");
+      const filtroExistente = bimestre === "1B" ? {
+        $or: [
+          { chaveDocumento },
+          { raAluno: raLimpo, bimestre: "1B" },
+          { raAluno: raLimpo, bimestre: { $exists: false } }
+        ]
+      } : { $or: [{ chaveDocumento }, { raAluno: raLimpo, bimestre }] };
+      const existing = await col.findOne(filtroExistente);
+      const createdAt = existing?.createdAt || nowIso;
+      const docFinal = {
+        ...paeeDocPayload,
+        createdAt
+      };
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal, $unset: { anoLetivo: "" } });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem("aee_paee", existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+      patchCollectionCacheItem("aee_paee", chaveDocumento, docFinal, true);
+      emitRealtimeChange("aee_paee", chaveDocumento, "set");
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao salvar PAEE:", err);
+      res.status(500).json({ error: "Erro ao salvar o documento PAEE.", details: err.message });
+    }
+  });
+  app2.delete("/api/aee/paee/:chave", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const chave = String(req.params.chave || "").trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: "Chave do documento PAEE inv\xE1lida." });
+      }
+      const db = await getDatabase();
+      const existing = await db.collection("aee_paee").findOne({ chaveDocumento: chave });
+      await db.collection("aee_paee").deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem("aee_paee", chave);
+      emitRealtimeChange("aee_paee", chave, "delete");
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao excluir PAEE:", err);
+      res.status(500).json({ error: "Erro ao excluir documento PAEE.", details: err.message });
+    }
+  });
+  app2.get("/api/aee/acolhimento", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const docs = await getDocs("aee_acolhimento");
+      const documentos = docs.map((doc) => {
+        const { _id, id: _omitId, ...rest } = doc || {};
+        if (!rest || !rest.chaveDocumento) return null;
+        return { ...rest, bimestre: normalizarBimestreAeeGlobal(rest.bimestre) };
+      }).filter(Boolean).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      res.json({ sucesso: true, documentos });
+    } catch (err) {
+      console.error("[API AEE] Erro ao listar Acolhimento:", err);
+      res.status(500).json({ error: "Erro ao listar Relat\xF3rios de Acolhimento.", details: err.message });
+    }
+  });
+  app2.post("/api/aee/acolhimento", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const raLimpo = String(body.raAluno || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
+      const nomeAluno = String(body.nomeAluno || "").trim().slice(0, 200);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+      if (!raLimpo || !nomeAluno) {
+        return res.status(400).json({ error: "Selecione um estudante cadastrado antes de salvar o Relat\xF3rio de Acolhimento." });
+      }
+      const chaveDocumento = `ACOLHIMENTO_${bimestre}_${raLimpo}`;
+      const str = (v, maxLen = 8e3) => typeof v === "string" ? v.trim().slice(0, maxLen) : "";
+      const profsRegentesRaw = Array.isArray(body.assinaturas?.professoresRegentes) ? body.assinaturas.professoresRegentes : [];
+      const professoresRegentes = profsRegentesRaw.map((p) => ({
+        nome: str(p?.nome, 160),
+        disciplina: str(p?.disciplina, 180)
+      })).filter((p) => Boolean(p.nome)).slice(0, 40);
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const updatedBy = String(user.nome || user.email || "Usu\xE1rio AEE").trim();
+      const acolhimentoPayload = {
+        chaveDocumento,
+        tipoDocumento: "ACOLHIMENTO",
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: str(body.cabecalho?.unidadeRegional, 200) || "UNIDADE REGIONAL DE ENSINO \u2013 S\xC3O BERNARDO DO CAMPO",
+          escola: str(body.cabecalho?.escola, 200) || "E. E. Prof. Cl\xF3vis de Lucca",
+          endereco: str(body.cabecalho?.endereco, 300) || "Rua dos Vianas, 1915 \u2013 Baeta Neves \u2013 S\xE3o Bernardo do Campo \u2013 SP \u2013 CEP: 09760-510"
+        },
+        escola: str(body.escola, 200) || "E. E. Prof. Cl\xF3vis de Lucca",
+        nomeAluno,
+        serieAno: str(body.serieAno, 120),
+        dataAcolhimentoInicial: str(body.dataAcolhimentoInicial, 40),
+        dataRetornoBimestral: str(body.dataRetornoBimestral, 40),
+        eixos: {
+          relatorioEstudoCasoApresentado: Boolean(body.eixos?.relatorioEstudoCasoApresentado),
+          relatorioEstudoCasoTexto: str(body.eixos?.relatorioEstudoCasoTexto, 8e3),
+          apoiosRecursosApresentados: Boolean(body.eixos?.apoiosRecursosApresentados),
+          apoiosRecursosTexto: str(body.eixos?.apoiosRecursosTexto, 8e3),
+          objetivosMetasPaeeApresentados: Boolean(body.eixos?.objetivosMetasPaeeApresentados),
+          objetivosMetasPaeeTexto: str(body.eixos?.objetivosMetasPaeeTexto, 8e3),
+          frequenciaOrganizacaoExplicada: Boolean(body.eixos?.frequenciaOrganizacaoExplicada),
+          frequenciaOrganizacaoTexto: str(body.eixos?.frequenciaOrganizacaoTexto, 8e3),
+          orientacoesFamiliaCasa: str(body.eixos?.orientacoesFamiliaCasa, 1e4)
+        },
+        assinaturas: {
+          diretor: str(body.assinaturas?.diretor, 180),
+          coordenadorGestaoPedagogica: str(body.assinaturas?.coordenadorGestaoPedagogica, 180),
+          professorEspecializado: str(body.assinaturas?.professorEspecializado, 180),
+          professoresRegentes,
+          responsavelLegal: str(body.assinaturas?.responsavelLegal, 180),
+          dataDocumento: str(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy
+      };
+      const db = await getDatabase();
+      const col = db.collection("aee_acolhimento");
+      const existing = await col.findOne({ $or: [{ chaveDocumento }, { raAluno: raLimpo, bimestre }] });
+      const createdAt = existing?.createdAt || nowIso;
+      const docFinal = {
+        ...acolhimentoPayload,
+        createdAt
+      };
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal, $unset: { anoLetivo: "" } });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem("aee_acolhimento", existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+      patchCollectionCacheItem("aee_acolhimento", chaveDocumento, docFinal, true);
+      emitRealtimeChange("aee_acolhimento", chaveDocumento, "set");
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao salvar Relat\xF3rio de Acolhimento:", err);
+      res.status(500).json({ error: "Erro ao salvar o Relat\xF3rio de Acolhimento.", details: err.message });
+    }
+  });
+  app2.delete("/api/aee/acolhimento/:chave", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const chave = String(req.params.chave || "").trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: "Chave do Relat\xF3rio de Acolhimento inv\xE1lida." });
+      }
+      const db = await getDatabase();
+      const existing = await db.collection("aee_acolhimento").findOne({ chaveDocumento: chave });
+      await db.collection("aee_acolhimento").deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem("aee_acolhimento", chave);
+      emitRealtimeChange("aee_acolhimento", chave, "delete");
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao excluir Acolhimento:", err);
+      res.status(500).json({ error: "Erro ao excluir Relat\xF3rio de Acolhimento.", details: err.message });
+    }
+  });
+  app2.get("/api/aee/relatorio-bimestral", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const docs = await getDocs("aee_relatorio_bimestral");
+      const documentos = docs.map((doc) => {
+        const { _id, id: _omitId, ...rest } = doc || {};
+        if (!rest || !rest.chaveDocumento) return null;
+        return { ...rest, bimestre: normalizarBimestreAeeGlobal(rest.bimestre) };
+      }).filter(Boolean).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      res.json({ sucesso: true, documentos });
+    } catch (err) {
+      console.error("[API AEE] Erro ao listar Relat\xF3rio Bimestral:", err);
+      res.status(500).json({ error: "Erro ao listar Relat\xF3rios Bimestrais.", details: err.message });
+    }
+  });
+  app2.post("/api/aee/relatorio-bimestral", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const raLimpo = String(body.raAluno || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
+      const nomeAluno = String(body.nomeAluno || "").trim().slice(0, 200);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+      if (!raLimpo || !nomeAluno) {
+        return res.status(400).json({ error: "Selecione um estudante cadastrado antes de salvar o Relat\xF3rio Bimestral." });
+      }
+      const chaveDocumento = `RELATORIO_BIMESTRAL_${bimestre}_${raLimpo}`;
+      const str = (v, maxLen = 1e4) => typeof v === "string" ? v.trim().slice(0, maxLen) : "";
+      const profsRegentesRaw = Array.isArray(body.assinaturas?.professoresRegentes) ? body.assinaturas.professoresRegentes : [];
+      const professoresRegentes = profsRegentesRaw.map((p) => ({
+        nome: str(p?.nome, 160),
+        disciplina: str(p?.disciplina, 180)
+      })).filter((p) => Boolean(p.nome)).slice(0, 40);
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const updatedBy = String(user.nome || user.email || "Usu\xE1rio AEE").trim();
+      const relatorioPayload = {
+        chaveDocumento,
+        tipoDocumento: "RELATORIO_BIMESTRAL",
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: str(body.cabecalho?.unidadeRegional, 200) || "UNIDADE REGIONAL DE ENSINO \u2013 S\xC3O BERNARDO DO CAMPO",
+          escola: str(body.cabecalho?.escola, 200) || "E. E. Prof. Cl\xF3vis de Lucca",
+          endereco: str(body.cabecalho?.endereco, 300) || "Rua dos Vianas, 1915 \u2013 Baeta Neves \u2013 S\xE3o Bernardo do Campo \u2013 SP \u2013 CEP: 09760-510"
+        },
+        escola: str(body.escola, 200) || "E. E. Prof. Cl\xF3vis de Lucca",
+        nomeAluno,
+        serieAno: str(body.serieAno, 120),
+        dataRelatorio: str(body.dataRelatorio, 40),
+        respostas: {
+          q1ObjetivosAprendizagem: str(body.respostas?.q1ObjetivosAprendizagem, 1e4),
+          q2MetodologiasRecursos: str(body.respostas?.q2MetodologiasRecursos, 1e4),
+          q3ProgressosIdentificados: str(body.respostas?.q3ProgressosIdentificados, 1e4),
+          q4DesafiosEnfrentados: str(body.respostas?.q4DesafiosEnfrentados, 1e4),
+          q5IntervencoesAdaptacoes: str(body.respostas?.q5IntervencoesAdaptacoes, 1e4)
+        },
+        assinaturas: {
+          diretor: str(body.assinaturas?.diretor, 180),
+          coordenadorGestaoPedagogica: str(body.assinaturas?.coordenadorGestaoPedagogica, 180),
+          professorEspecializado: str(body.assinaturas?.professorEspecializado, 180),
+          professoresRegentes,
+          responsavelLegal: str(body.assinaturas?.responsavelLegal, 180),
+          dataDocumento: str(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy
+      };
+      const db = await getDatabase();
+      const col = db.collection("aee_relatorio_bimestral");
+      const existing = await col.findOne({ $or: [{ chaveDocumento }, { raAluno: raLimpo, bimestre }] });
+      const createdAt = existing?.createdAt || nowIso;
+      const docFinal = {
+        ...relatorioPayload,
+        createdAt
+      };
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem("aee_relatorio_bimestral", existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+      patchCollectionCacheItem("aee_relatorio_bimestral", chaveDocumento, docFinal, true);
+      emitRealtimeChange("aee_relatorio_bimestral", chaveDocumento, "set");
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao salvar Relat\xF3rio Bimestral:", err);
+      res.status(500).json({ error: "Erro ao salvar o Relat\xF3rio Bimestral.", details: err.message });
+    }
+  });
+  app2.delete("/api/aee/relatorio-bimestral/:chave", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const chave = String(req.params.chave || "").trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: "Chave do Relat\xF3rio Bimestral inv\xE1lida." });
+      }
+      const db = await getDatabase();
+      const existing = await db.collection("aee_relatorio_bimestral").findOne({ chaveDocumento: chave });
+      await db.collection("aee_relatorio_bimestral").deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem("aee_relatorio_bimestral", chave);
+      emitRealtimeChange("aee_relatorio_bimestral", chave, "delete");
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao excluir Relat\xF3rio Bimestral:", err);
+      res.status(500).json({ error: "Erro ao excluir Relat\xF3rio Bimestral.", details: err.message });
+    }
+  });
+  app2.get("/api/aee/estudo-caso", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const docs = await getDocs("aee_estudo_caso");
+      const limpos = docs.map((doc) => {
+        const { _id, id: _omitId, ...rest } = doc || {};
+        return rest;
+      }).filter((d) => d && d.chaveDocumento).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      res.json({ sucesso: true, documentos: limpos });
+    } catch (err) {
+      console.error("[API AEE] Erro ao listar Estudos de Caso:", err);
+      res.status(500).json({ error: "Erro ao listar Estudos de Caso." });
+    }
+  });
+  app2.post("/api/aee/estudo-caso", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const body = req.body || {};
+      const raLimpo = String(body.raAluno || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+      const nomeEstudante = String(body.nomeEstudante || "").trim().slice(0, 180);
+      if (!raLimpo || !nomeEstudante) {
+        return res.status(400).json({ error: "Selecione um estudante v\xE1lido antes de salvar o Estudo de Caso." });
+      }
+      const cleanText = (val, maxLen = 8e3) => String(val ?? "").trim().slice(0, maxLen);
+      const cleanArr = (val, maxItems = 25, maxLen = 160) => {
+        if (!Array.isArray(val)) return [];
+        return val.map((item) => String(item ?? "").trim().slice(0, maxLen)).filter(Boolean).slice(0, maxItems);
+      };
+      const acompanhamentosClinicos = Array.isArray(body.acompanhamentosClinicos) ? body.acompanhamentosClinicos.slice(0, 15).map((item) => ({
+        especialidade: cleanText(item?.especialidade, 120),
+        profissional: cleanText(item?.profissional, 140),
+        contato: cleanText(item?.contato, 120),
+        local: cleanText(item?.local, 160),
+        horario: cleanText(item?.horario, 80),
+        diasSemana: cleanText(item?.diasSemana, 120)
+      })).filter(
+        (a) => a.especialidade || a.profissional || a.contato || a.local || a.horario || a.diasSemana
+      ) : [];
+      const nivelApoioRaw = cleanText(body.nivelApoio, 40);
+      const nivelApoio = ["N\xEDvel de Apoio 1", "N\xEDvel de Apoio 2", "N\xEDvel de Apoio 3"].includes(nivelApoioRaw) ? nivelApoioRaw : "";
+      const autorizaRaw = cleanText(body.autorizaContatoProfissionais, 10).toUpperCase();
+      const autorizaContatoProfissionais = autorizaRaw === "SIM" ? "SIM" : autorizaRaw === "N\xC3O" || autorizaRaw === "NAO" ? "N\xC3O" : "";
+      const chaveDocumento = `ESTUDO_CASO_${raLimpo}`;
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const estudoPayload = {
+        chaveDocumento,
+        tipoDocumento: "ESTUDO_DE_CASO",
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: cleanText(
+            body.cabecalho?.unidadeRegional || "UNIDADE REGIONAL DE ENSINO \u2013 S\xC3O BERNARDO DO CAMPO",
+            180
+          ),
+          escola: cleanText(body.cabecalho?.escola || "E. E. Prof. Cl\xF3vis de Lucca", 180),
+          endereco: cleanText(
+            body.cabecalho?.endereco || "Rua dos Vianas, 1915 \u2013 Baeta Neves \u2013 S\xE3o Bernardo do Campo \u2013 SP \u2013 CEP: 09760-510",
+            260
+          )
+        },
+        nomeEstudante,
+        dataNascimento: cleanText(body.dataNascimento, 40),
+        idade: cleanText(body.idade, 30),
+        escola: cleanText(body.escola || "E. E. Prof. Cl\xF3vis de Lucca", 180),
+        anoSerie: cleanText(body.anoSerie, 100),
+        turno: cleanText(body.turno, 80),
+        enderecoResidencial: cleanText(body.enderecoResidencial, 260),
+        responsaveis: cleanText(body.responsaveis, 220),
+        telefone: cleanText(body.telefone, 120),
+        contatoEmergencia: cleanText(body.contatoEmergencia, 260),
+        elegibilidade: cleanArr(body.elegibilidade, 15, 120),
+        elegibilidadeOutros: cleanText(body.elegibilidadeOutros, 200),
+        nivelApoio,
+        informacoesSobreEstudante: cleanText(body.informacoesSobreEstudante, 1e4),
+        informacoesSobreEscola: cleanText(body.informacoesSobreEscola, 1e4),
+        informacoesSobreFamilia: cleanText(body.informacoesSobreFamilia, 1e4),
+        acompanhamentosClinicos,
+        autorizaContatoProfissionais,
+        especificarAutorizacaoContato: cleanText(body.especificarAutorizacaoContato, 500),
+        justificativaNaoContato: cleanText(body.justificativaNaoContato, 1e3),
+        emailContatoProfissionais: cleanText(body.emailContatoProfissionais, 180),
+        proficienciaLeituraEscritaNivel: cleanArr(body.proficienciaLeituraEscritaNivel, 12, 80),
+        proficienciaLeituraEscritaRelato: cleanText(body.proficienciaLeituraEscritaRelato, 6e3),
+        operacoesMatematicasEComportamentos: cleanText(body.operacoesMatematicasEComportamentos, 6e3),
+        hiperfocoEComunicacao: cleanText(body.hiperfocoEComunicacao, 6e3),
+        desenvolvimentoMotor: cleanText(body.desenvolvimentoMotor, 4e3),
+        recursosAcessibilidade: cleanText(body.recursosAcessibilidade, 4e3),
+        assinaturas: {
+          diretor: cleanText(body.assinaturas?.diretor, 140),
+          coordenadorGestaoPedagogica: cleanText(body.assinaturas?.coordenadorGestaoPedagogica, 140),
+          professorEspecializado: cleanText(body.assinaturas?.professorEspecializado, 140),
+          dataDocumento: cleanText(body.assinaturas?.dataDocumento, 40)
+        },
+        updatedAt: nowIso,
+        updatedBy: user.nome || user.email || user.realRole
+      };
+      const db = await getDatabase();
+      const col = db.collection("aee_estudo_caso");
+      const existing = await col.findOne({ $or: [{ chaveDocumento }, { raAluno: raLimpo }] });
+      const createdAt = existing?.createdAt || nowIso;
+      const docFinal = {
+        ...estudoPayload,
+        createdAt
+      };
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal });
+        if (existing.chaveDocumento && existing.chaveDocumento !== chaveDocumento) {
+          removeCollectionCacheItem("aee_estudo_caso", existing.chaveDocumento);
+        }
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+      patchCollectionCacheItem("aee_estudo_caso", chaveDocumento, docFinal, true);
+      emitRealtimeChange("aee_estudo_caso", chaveDocumento, "set");
+      const documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao salvar Estudo de Caso:", err);
+      res.status(500).json({ error: "Erro ao salvar o Estudo de Caso.", details: err.message });
+    }
+  });
+  app2.delete("/api/aee/estudo-caso/:chave", async (req, res) => {
+    try {
+      const user = await requireAeeUser(req, res);
+      if (!user) return;
+      const chave = String(req.params.chave || "").trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(chave)) {
+        return res.status(400).json({ error: "Chave do Estudo de Caso inv\xE1lida." });
+      }
+      const db = await getDatabase();
+      const existing = await db.collection("aee_estudo_caso").findOne({ chaveDocumento: chave });
+      await db.collection("aee_estudo_caso").deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem("aee_estudo_caso", chave);
+      emitRealtimeChange("aee_estudo_caso", chave, "delete");
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        documentosAeeResumo = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+      }
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao excluir Estudo de Caso:", err);
+      res.status(500).json({ error: "Erro ao excluir Estudo de Caso.", details: err.message });
+    }
+  });
+  app2.get("/api/aee/pei", async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+      const docs = await getDocs("aee_pei");
+      const limpos = docs.map((doc) => {
+        const { _id, id: _omitId, ...rest } = doc || {};
+        return rest ? {
+          ...rest,
+          bimestre: normalizarBimestreAeeGlobal(rest.bimestre)
+        } : null;
+      }).filter((d) => d && d.chaveDocumento).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      res.json({ sucesso: true, documentos: limpos });
+    } catch (err) {
+      console.error("[API AEE] Erro ao listar PEIs:", err);
+      res.status(500).json({ error: "Erro ao listar PEIs." });
+    }
+  });
+  app2.post("/api/aee/pei", async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+      const body = req.body || {};
+      const raLimpo = String(body.raAluno || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+      const nomeEstudante = String(body.nomeEstudante || "").trim().slice(0, 180);
+      const professorRegente = String(body.professorRegente || user.nome || "").trim().slice(0, 140);
+      const componenteCurricular = String(body.componenteCurricular || "").trim().slice(0, 120);
+      if (!raLimpo || !nomeEstudante) {
+        return res.status(400).json({ error: "Selecione um estudante v\xE1lido antes de salvar o PEI." });
+      }
+      if (!professorRegente || !componenteCurricular) {
+        return res.status(400).json({
+          error: "Informe o Nome do Professor Regente e o Componente Curricular antes de salvar o PEI."
+        });
+      }
+      const cleanText = (val, maxLen = 8e3) => String(val ?? "").trim().slice(0, maxLen);
+      const bimestre = normalizarBimestreAeeGlobal(body.bimestre);
+      const slugCurto = (txt, maxLen) => normalizarTextoComparacao(txt).replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, maxLen) || "DOC";
+      const incomingChave = String(body.chaveDocumento || "").trim();
+      const chaveValidaExistente = incomingChave && /^PEI_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,85}$/.test(incomingChave) ? incomingChave : "";
+      const chaveGerada = `PEI_${bimestre}_${raLimpo}_${slugCurto(professorRegente, 16)}_${slugCurto(
+        componenteCurricular,
+        16
+      )}`.slice(0, 80);
+      const chaveDocumento = chaveValidaExistente || chaveGerada;
+      const db = await getDatabase();
+      const col = db.collection("aee_pei");
+      const existing = await col.findOne({ chaveDocumento });
+      const isEquipeAee = ROLES_MODULO_AEE.has(user.realRole);
+      if (existing && !isEquipeAee) {
+        const sameEmail = existing.createdByEmail && user.email && String(existing.createdByEmail).toLowerCase() === String(user.email).toLowerCase();
+        const sameProfName = existing.professorRegente && user.nome && normalizarTextoComparacao(existing.professorRegente) === normalizarTextoComparacao(user.nome);
+        if (!sameEmail && !sameProfName) {
+          return res.status(403).json({
+            error: 'Voc\xEA s\xF3 pode editar PEIs criados por voc\xEA. Para criar o seu PEI deste componente, clique em "+ Novo PEI".'
+          });
+        }
+      }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const peiPayload = {
+        chaveDocumento,
+        tipoDocumento: "PEI",
+        bimestre,
+        raAluno: raLimpo,
+        cabecalho: {
+          unidadeRegional: cleanText(
+            body.cabecalho?.unidadeRegional || "UNIDADE REGIONAL DE ENSINO \u2013 S\xC3O BERNARDO DO CAMPO",
+            180
+          ),
+          escola: cleanText(body.cabecalho?.escola || "E. E. Prof. Cl\xF3vis de Lucca", 180),
+          endereco: cleanText(
+            body.cabecalho?.endereco || "Rua dos Vianas, 1915 \u2013 Baeta Neves \u2013 S\xE3o Bernardo do Campo \u2013 SP \u2013 CEP: 09760-510",
+            260
+          )
+        },
+        nomeEstudante,
+        turma: cleanText(body.turma, 80),
+        professorRegente,
+        professorEspecializado: cleanText(body.professorEspecializado, 140),
+        componenteCurricular,
+        respostas: {
+          q1ConteudosHabilidades: cleanText(body.respostas?.q1ConteudosHabilidades, 8e3),
+          q2EstrategiasRecursos: cleanText(body.respostas?.q2EstrategiasRecursos, 8e3),
+          q3InstrumentosAcompanhamento: cleanText(body.respostas?.q3InstrumentosAcompanhamento, 8e3),
+          q4AtividadesComplementares: cleanText(body.respostas?.q4AtividadesComplementares, 8e3)
+        },
+        assinaturas: {
+          diretor: cleanText(body.assinaturas?.diretor, 140),
+          coordenadorGestaoPedagogica: cleanText(body.assinaturas?.coordenadorGestaoPedagogica, 140),
+          professorEspecializado: cleanText(body.assinaturas?.professorEspecializado, 140),
+          professorEnsinoColaborativo: cleanText(body.assinaturas?.professorEnsinoColaborativo, 140),
+          professorRegente: cleanText(body.assinaturas?.professorRegente || professorRegente, 140),
+          dataDocumento: cleanText(body.assinaturas?.dataDocumento, 40)
+        },
+        createdByEmail: existing?.createdByEmail || user.email || "",
+        updatedAt: nowIso,
+        updatedBy: user.nome || user.email || user.realRole
+      };
+      const createdAt = existing?.createdAt || nowIso;
+      const docFinal = {
+        ...peiPayload,
+        createdAt
+      };
+      if (existing?._id) {
+        await col.updateOne({ _id: existing._id }, { $set: docFinal });
+      } else {
+        await col.updateOne({ chaveDocumento }, { $set: docFinal }, { upsert: true });
+      }
+      patchCollectionCacheItem("aee_pei", chaveDocumento, docFinal, true);
+      emitRealtimeChange("aee_pei", chaveDocumento, "set");
+      const documentosAeeResumoCompleto = await sincronizarDocumentosAeeNoDossieAluno(db, raLimpo);
+      const documentosAeeResumo = isEquipeAee || !documentosAeeResumoCompleto ? documentosAeeResumoCompleto : {
+        pei: documentosAeeResumoCompleto.pei || {},
+        totalRealizados: Object.values(documentosAeeResumoCompleto.pei || {}).reduce(
+          (acc, item) => acc + (item?.salvo ? Number(item.quantidade || 1) : 0),
+          0
+        ),
+        ultimaAtualizacao: documentosAeeResumoCompleto.ultimaAtualizacao
+      };
+      res.json({ sucesso: true, documento: docFinal, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao salvar PEI:", err);
+      res.status(500).json({ error: "Erro ao salvar o PEI.", details: err.message });
+    }
+  });
+  app2.delete("/api/aee/pei/:chave", async (req, res) => {
+    try {
+      const user = await requirePeiOrAeeUser(req, res);
+      if (!user) return;
+      const chave = String(req.params.chave || "").trim();
+      if (!/^PEI_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,85}$/.test(chave)) {
+        return res.status(400).json({ error: "Chave do PEI inv\xE1lida." });
+      }
+      const db = await getDatabase();
+      const existing = await db.collection("aee_pei").findOne({ chaveDocumento: chave });
+      if (!existing) {
+        return res.json({ sucesso: true, documentosAeeResumo: null });
+      }
+      const isEquipeAee = ROLES_MODULO_AEE.has(user.realRole);
+      if (!isEquipeAee) {
+        const sameEmail = existing.createdByEmail && user.email && String(existing.createdByEmail).toLowerCase() === String(user.email).toLowerCase();
+        const sameProfName = existing.professorRegente && user.nome && normalizarTextoComparacao(existing.professorRegente) === normalizarTextoComparacao(user.nome);
+        if (!sameEmail && !sameProfName) {
+          return res.status(403).json({
+            error: "Acesso negado: voc\xEA s\xF3 pode excluir PEIs criados por voc\xEA."
+          });
+        }
+      }
+      await db.collection("aee_pei").deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem("aee_pei", chave);
+      emitRealtimeChange("aee_pei", chave, "delete");
+      let documentosAeeResumo = null;
+      if (existing?.raAluno) {
+        const resumoCompleto = await sincronizarDocumentosAeeNoDossieAluno(db, String(existing.raAluno));
+        documentosAeeResumo = isEquipeAee || !resumoCompleto ? resumoCompleto : {
+          pei: resumoCompleto.pei || {},
+          totalRealizados: Object.values(resumoCompleto.pei || {}).reduce(
+            (acc, item) => acc + (item?.salvo ? Number(item.quantidade || 1) : 0),
+            0
+          ),
+          ultimaAtualizacao: resumoCompleto.ultimaAtualizacao
+        };
+      }
+      res.json({ sucesso: true, documentosAeeResumo });
+    } catch (err) {
+      console.error("[API AEE] Erro ao excluir PEI:", err);
+      res.status(500).json({ error: "Erro ao excluir PEI.", details: err.message });
+    }
+  });
+  const ROLES_GESTAO_CALENDARIO = /* @__PURE__ */ new Set(["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"]);
+  const ROLES_GESTAO_DOCUMENTOS = /* @__PURE__ */ new Set(["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "PAAC"]);
+  async function carregarBimestresDoAnoDoBanco(anoParam) {
+    let anoAlvo = Number(anoParam);
+    if (!Number.isFinite(anoAlvo) || anoAlvo < 2024 || anoAlvo > 2100) {
+      try {
+        const db = await getDatabase();
+        anoAlvo = (await obterAnoLetivoConfigServer(db)).anoLetivo;
+      } catch {
+        anoAlvo = (/* @__PURE__ */ new Date()).getFullYear();
+      }
+    }
+    try {
+      const cfg = await getDoc("config_escola", `calendario_bimestres_${anoAlvo}`);
+      if (cfg && Array.isArray(cfg.bimestres) && cfg.bimestres.length > 0) {
+        return normalizarBimestresDoAno(cfg.bimestres, anoAlvo);
+      }
+    } catch {
+    }
+    return obterBimestresPadraoPorAno(anoAlvo);
+  }
+  app2.get("/api/calendario/bimestres", async (req, res) => {
+    try {
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoQuery = Number(req.query?.ano || req.query?.anoLetivo);
+      const anoAlvo = Number.isFinite(anoQuery) && anoQuery >= 2024 && anoQuery <= 2100 ? anoQuery : cfgAno.anoLetivo;
+      const bimestres = await carregarBimestresDoAnoDoBanco(anoAlvo);
+      res.json({
+        anoLetivo: anoAlvo,
+        bimestres,
+        marcosOficiais: obterMarcosCalendarioPorAno(anoAlvo)
+      });
+    } catch (err) {
+      res.status(500).json({ error: "Erro ao carregar bimestres do calend\xE1rio.", details: err.message });
+    }
+  });
+  app2.post("/api/calendario/bimestres", async (req, res) => {
+    try {
+      const user = await requireGestaoCalendarioOuResponder(req, res);
+      if (!user) return;
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoReq = Number(req.body?.anoLetivo);
+      const anoAlvo = Number.isFinite(anoReq) && anoReq >= 2024 && anoReq <= 2100 ? anoReq : cfgAno.anoLetivo;
+      const bimestresNorm = normalizarBimestresDoAno(req.body?.bimestres, anoAlvo);
+      const docKey = `calendario_bimestres_${anoAlvo}`;
+      await setDoc(
+        "config_escola",
+        docKey,
+        {
+          anoLetivo: anoAlvo,
+          bimestres: bimestresNorm,
+          atualizadoPor: user.nome || user.email || user.realRole,
+          atualizadoEm: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        { merge: true }
+      );
+      emitRealtimeChange("config_escola", docKey, "update");
+      res.json({ sucesso: true, anoLetivo: anoAlvo, bimestres: bimestresNorm });
+    } catch (err) {
+      console.error("[API Calend\xE1rio] Erro ao salvar bimestres:", err);
+      res.status(500).json({ error: "Erro ao salvar bimestres do calend\xE1rio.", details: err.message });
+    }
+  });
+  async function requireGestaoCalendarioOuResponder(req, res) {
+    const user = await resolveRealAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria." });
+      return null;
+    }
+    if (!ROLES_GESTAO_CALENDARIO.has(user.realRole)) {
+      res.status(403).json({ error: "Apenas Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG podem alterar os bimestres." });
+      return null;
+    }
+    return user;
+  }
+  const sincronizarMarcosCalendarioHandler = async (req, res) => {
+    try {
+      const user = await requireGestaoCalendarioOuResponder(req, res);
+      if (!user) return;
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoReq = Number(req.body?.anoLetivo || req.query?.ano);
+      const anoAlvo = Number.isFinite(anoReq) && anoReq >= 2024 && anoReq <= 2100 ? anoReq : cfgAno.anoLetivo;
+      const marcosAlvo = obterMarcosCalendarioPorAno(anoAlvo);
+      const existentes = await getDocs("eventos");
+      const chavesExistentes = /* @__PURE__ */ new Set();
+      for (const ev of existentes) {
+        const dt = String(ev?.dataInicio || ev?.data || "").slice(0, 10);
+        const tit = normalizarTextoComparacao(String(ev?.titulo || ""));
+        if (dt && tit) {
+          chavesExistentes.add(`${dt}|${tit.slice(0, 18)}`);
+        }
+      }
+      let adicionados = 0;
+      const agoraIso = (/* @__PURE__ */ new Date()).toISOString();
+      for (const marco of marcosAlvo) {
+        const chave = `${marco.dataInicio}|${normalizarTextoComparacao(marco.titulo).slice(0, 18)}`;
+        const jaExisteNaData = existentes.some((ev) => {
+          const dt = String(ev?.dataInicio || ev?.data || "").slice(0, 10);
+          if (dt !== marco.dataInicio) return false;
+          const titEx = normalizarTextoComparacao(String(ev?.titulo || ""));
+          const titM = normalizarTextoComparacao(marco.titulo);
+          return titEx === titM || titEx.includes(titM.slice(0, 14)) || titM.includes(titEx.slice(0, 14));
+        });
+        if (chavesExistentes.has(chave) || jaExisteNaData) continue;
+        await addDoc("eventos", {
+          titulo: marco.titulo,
+          categoria: marco.categoria,
+          descricao: marco.descricao,
+          dataInicio: marco.dataInicio,
+          dataFim: marco.dataFim,
+          atribuirA: marco.atribuirA,
+          anoLetivo: anoAlvo,
+          concluido: false,
+          origemCalendarioSeduc: anoAlvo,
+          criadoPor: user.nome || user.email || user.realRole,
+          criadoEm: agoraIso
+        });
+        chavesExistentes.add(chave);
+        adicionados++;
+      }
+      if (adicionados > 0) {
+        invalidateCollectionCache("eventos");
+        emitRealtimeChange("eventos", `calendario_${anoAlvo}_sync`, "update");
+      }
+      res.json({ sucesso: true, anoLetivo: anoAlvo, adicionados });
+    } catch (err) {
+      console.error("[API Calend\xE1rio] Erro ao sincronizar marcos:", err);
+      res.status(500).json({ error: "Erro ao sincronizar calend\xE1rio escolar.", details: err.message });
+    }
+  };
+  app2.post("/api/calendario/sincronizar-2026", sincronizarMarcosCalendarioHandler);
+  app2.post("/api/calendario/sincronizar-ano", sincronizarMarcosCalendarioHandler);
+  app2.get("/api/documentos/contexto", async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para acessar o M\xF3dulo Documentos." });
+      }
+      const db = await getDatabase();
+      const cfgAno = await obterAnoLetivoConfigServer(db);
+      const anoAtual = cfgAno.anoLetivo;
+      const prefixoAno = `${anoAtual}-`;
+      const [usuariosDocs, horariosDocs, eventosDocs, bimestres, guiasDocs] = await Promise.all([
+        getDocs("usuarios"),
+        getDocs("clovis_horarios_cache"),
+        getDocs("eventos"),
+        carregarBimestresDoAnoDoBanco(anoAtual),
+        getDocs("guias_aprendizagem")
+      ]);
+      const podeVerTodosProfessores = ROLES_GESTAO_DOCUMENTOS.has(user.realRole) || user.realRole === "SUPERVISOR_ENSINO";
+      const isDisciplinaNaoRegenciaDoc = (disc, turma) => {
+        const d = normalizarTextoComparacao(disc);
+        const t = normalizarTextoComparacao(turma);
+        if (!d || d === "-" || !t || t === "-") return true;
+        if (/\b(FORMACAO|ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|ATENDIMENTO)\b/.test(t)) {
+          return true;
+        }
+        return /\b(ALMOCO|JANTAR|INTERVALO|ATPC|ATPCG|ATPCA|ALINHAMENTO|REUNIAO|FORMACAO|ATENDIMENTO|TUTORIA|ESTUDO)\b/.test(d);
+      };
+      const usuariosAtivos = [];
+      const seenByName = /* @__PURE__ */ new Map();
+      for (const u of usuariosDocs) {
+        if (u?.ativo === false || String(u?.status || "").trim().toUpperCase() === "INATIVO") continue;
+        const nome = String(u?.nome || "").trim();
+        if (!nome || nome.length < 2) continue;
+        const roleNorm = normalizarRoleBackend(u?.cargo || u?.nivel || u?.nivelAcesso || u?.role);
+        const nomeNorm = normalizarTextoComparacao(nome);
+        const email = String(u?.email || "").trim().toLowerCase();
+        const profVinc = String(u?.professorVinculado || "").trim();
+        const item = {
+          nome,
+          email,
+          cargo: String(u?.cargo || roleNorm).trim(),
+          roleNorm,
+          professorVinculado: profVinc,
+          nomeNorm,
+          vincNorm: normalizarTextoComparacao(profVinc),
+          emailLower: email
+        };
+        if (!seenByName.has(nomeNorm)) {
+          seenByName.set(nomeNorm, item);
+          usuariosAtivos.push(item);
+        }
+      }
+      const resolverUsuarioDoSlot = (profRaw) => {
+        const hNorm = normalizarTextoComparacao(profRaw);
+        if (!hNorm) return null;
+        const exVinc = usuariosAtivos.find((u) => u.vincNorm && u.vincNorm === hNorm);
+        if (exVinc) return exVinc;
+        const exNome = usuariosAtivos.find((u) => u.nomeNorm === hNorm);
+        if (exNome) return exNome;
+        const startsNome = usuariosAtivos.filter(
+          (u) => u.nomeNorm === hNorm || u.nomeNorm.startsWith(`${hNorm} `)
+        );
+        if (startsNome.length === 1) return startsNome[0];
+        const hFirst = hNorm.split(" ")[0];
+        if (hFirst && hFirst.length >= 3) {
+          const byFirstVinc = usuariosAtivos.filter(
+            (u) => u.vincNorm && (u.vincNorm === hFirst || hNorm.startsWith(`${u.vincNorm} `))
+          );
+          if (byFirstVinc.length === 1) return byFirstVinc[0];
+          const byFirstNome = usuariosAtivos.filter((u) => u.nomeNorm.startsWith(`${hFirst} `));
+          if (byFirstNome.length === 1) return byFirstNome[0];
+        }
+        return null;
+      };
+      const profGradeMap = /* @__PURE__ */ new Map();
+      for (const u of usuariosAtivos) {
+        if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC", "CGPG", "VICE_DIRETOR", "DIRETOR"].includes(u.roleNorm)) {
+          profGradeMap.set(u.nomeNorm, {
+            nome: u.nome,
+            email: u.email,
+            cargo: u.cargo,
+            roleNorm: u.roleNorm,
+            apelidoHorario: u.professorVinculado || "",
+            turmasMap: /* @__PURE__ */ new Map()
+          });
+        }
+      }
+      for (const h of horariosDocs) {
+        const profRaw = String(h?.professor || "").trim();
+        const turmaRaw = String(h?.turma || "").trim();
+        const discRaw = String(h?.disciplina || "").trim();
+        const diaKey = normalizarDiaSemanaParaChave(h?.dia);
+        if (!profRaw || profRaw === "-" || !diaKey) continue;
+        if (isDisciplinaNaoRegenciaDoc(discRaw, turmaRaw)) continue;
+        const match = resolverUsuarioDoSlot(profRaw);
+        const nomeFinal = match ? match.nome : profRaw;
+        const nomeKey = normalizarTextoComparacao(nomeFinal);
+        if (!nomeKey) continue;
+        if (!profGradeMap.has(nomeKey)) {
+          profGradeMap.set(nomeKey, {
+            nome: nomeFinal,
+            email: match?.email || "",
+            cargo: match?.cargo || "PROFESSOR",
+            roleNorm: match?.roleNorm || "PROFESSOR",
+            apelidoHorario: profRaw,
+            turmasMap: /* @__PURE__ */ new Map()
+          });
+        } else if (!profGradeMap.get(nomeKey).apelidoHorario) {
+          profGradeMap.get(nomeKey).apelidoHorario = profRaw;
+        }
+        const serieInfo = formatarSerieExibicao(turmaRaw);
+        if (!serieInfo.chave) continue;
+        const discClean = discRaw.trim();
+        const comboKey = `${serieInfo.chave}|${normalizarTextoComparacao(discClean)}`;
+        const entry = profGradeMap.get(nomeKey);
+        if (!entry.turmasMap.has(comboKey)) {
+          entry.turmasMap.set(comboKey, {
+            turma: turmaRaw,
+            turmaExibicao: serieInfo.exibicao,
+            turmaChave: serieInfo.chave,
+            ensino: serieInfo.ensino,
+            disciplina: discClean,
+            aulasPorDia: { segunda: 0, terca: 0, quarta: 0, quinta: 0, sexta: 0 },
+            totalAulasSemana: 0
+          });
+        }
+        const agg = entry.turmasMap.get(comboKey);
+        agg.aulasPorDia[diaKey] = (agg.aulasPorDia[diaKey] || 0) + 1;
+        agg.totalAulasSemana += 1;
+      }
+      const professoresGrade = Array.from(profGradeMap.values()).map((p) => ({
+        nome: p.nome,
+        email: p.email,
+        cargo: p.cargo,
+        roleNorm: p.roleNorm,
+        apelidoHorario: p.apelidoHorario,
+        turmasDisciplinas: Array.from(p.turmasMap.values()).sort(
+          (a, b) => `${a.turmaExibicao} ${a.disciplina}`.localeCompare(`${b.turmaExibicao} ${b.disciplina}`, "pt-BR")
+        )
+      })).filter((p) => p.turmasDisciplinas.length > 0 || ["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "PAAC"].includes(p.roleNorm)).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const simEmailParam = user.realRole === "DIRETOR" && typeof req.query?.simularEmail === "string" ? req.query.simularEmail.trim().toLowerCase() : "";
+      const simNomeParam = user.realRole === "DIRETOR" && typeof req.query?.simularNome === "string" ? req.query.simularNome.trim() : "";
+      const simCargoParam = user.realRole === "DIRETOR" && typeof req.query?.simularCargo === "string" ? normalizarRoleBackend(req.query.simularCargo) : "";
+      const isSimulatingAsDiretor = user.realRole === "DIRETOR" && Boolean(simEmailParam || simNomeParam || simCargoParam);
+      const effectiveEmailLower = isSimulatingAsDiretor ? simEmailParam : String(user.email || "").trim().toLowerCase();
+      const effectiveNomeRaw = isSimulatingAsDiretor ? simNomeParam || simEmailParam : String(user.nome || "");
+      const effectiveNomeNorm = normalizarTextoComparacao(effectiveNomeRaw);
+      const effectiveRole = isSimulatingAsDiretor ? simCargoParam || "PROFESSOR" : user.realRole;
+      const effectivePodeVerTodos = ROLES_GESTAO_DOCUMENTOS.has(effectiveRole);
+      const matchedCurrentProf = professoresGrade.find((p) => p.email && effectiveEmailLower && p.email === effectiveEmailLower) || professoresGrade.find((p) => effectiveNomeNorm && normalizarTextoComparacao(p.nome) === effectiveNomeNorm) || professoresGrade.find(
+        (p) => effectiveNomeNorm && (normalizarTextoComparacao(p.nome).startsWith(`${effectiveNomeNorm.split(" ")[0]} `) || p.apelidoHorario && normalizarTextoComparacao(p.apelidoHorario) === effectiveNomeNorm)
+      ) || null;
+      const validadores = usuariosAtivos.filter((u) => ["CGPG", "VICE_DIRETOR", "DIRETOR"].includes(u.roleNorm)).map((u) => ({ nome: u.nome, cargo: u.cargo, roleNorm: u.roleNorm })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      const eventosCalendario = eventosDocs.map((ev) => {
+        const dataInicio = String(ev?.dataInicio || ev?.data || ev?.dataLimite || "").slice(0, 10);
+        const dataFim = String(ev?.dataFim || dataInicio).slice(0, 10);
+        return {
+          id: String(ev?.id || ""),
+          titulo: String(ev?.titulo || "").trim(),
+          categoria: String(ev?.categoria || "").trim(),
+          descricao: String(ev?.descricao || "").trim(),
+          dataInicio,
+          dataFim,
+          diaDuplicado: String(ev?.diaDuplicado || "").trim(),
+          turmasProvao: Array.isArray(ev?.turmasProvao) ? ev.turmasProvao : []
+        };
+      }).filter((ev) => Boolean(ev.dataInicio) && (ev.dataInicio.startsWith(prefixoAno) || ev.dataFim.startsWith(prefixoAno))).sort((a, b) => a.dataInicio.localeCompare(b.dataInicio));
+      const guiasLimpos = guiasDocs.map((g) => {
+        const { id: _ignoreId, _id: _ignoreMongoId, ...rest } = g || {};
+        return rest;
+      }).filter((g) => {
+        if (!g || !g.chaveDocumento) return false;
+        if (g.encerradoNaVirada === true || g.arquivadoVirada === true) return false;
+        const anoGuia = Number(g.anoLetivo || g.ano || 0);
+        if (anoGuia >= 2020 && anoGuia !== anoAtual) return false;
+        if (effectivePodeVerTodos) return true;
+        const sameEmail = Boolean(g.professorEmail || g.createdByEmail) && effectiveEmailLower && (String(g.professorEmail || "").toLowerCase() === effectiveEmailLower || String(g.createdByEmail || "").toLowerCase() === effectiveEmailLower);
+        const sameName = Boolean(g.professorNome) && (effectiveNomeNorm && normalizarTextoComparacao(g.professorNome) === effectiveNomeNorm || matchedCurrentProf && normalizarTextoComparacao(g.professorNome) === normalizarTextoComparacao(matchedCurrentProf.nome));
+        return Boolean(sameEmail || sameName);
+      }).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      res.json({
+        anoLetivo: anoAtual,
+        usuarioAtual: {
+          nome: matchedCurrentProf?.nome || effectiveNomeRaw || "",
+          email: effectiveEmailLower,
+          roleNorm: effectiveRole,
+          professorGradeNome: matchedCurrentProf?.nome || effectiveNomeRaw || ""
+        },
+        podeVerTodosProfessores: effectivePodeVerTodos,
+        bimestres,
+        eventosCalendario,
+        professoresGrade,
+        validadores,
+        guiasSalvos: guiasLimpos
+      });
+    } catch (err) {
+      console.error("[API Documentos] Erro ao carregar contexto:", err);
+      res.status(500).json({ error: "Erro ao carregar contexto do M\xF3dulo Documentos.", details: err.message });
+    }
+  });
+  app2.post("/api/documentos/guia-aprendizagem", async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria." });
+      }
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const { id: _dropId, _id: _dropMongoId, ...cleanInput } = body;
+      const db = await getDatabase();
+      const cfgAnoGuia = await obterAnoLetivoConfigServer(db);
+      const anoLetivo = Number(cleanInput.anoLetivo || cfgAnoGuia.anoLetivo) || cfgAnoGuia.anoLetivo;
+      const bimRaw = String(cleanInput.bimestre || "1B").trim().toUpperCase();
+      const bimestre = ["1B", "2B", "3B", "4B"].includes(bimRaw) ? bimRaw : "1B";
+      const professorNome = String(cleanInput.professorNome || user.nome || "").trim();
+      const componenteCurricular = String(cleanInput.componenteCurricular || "").trim();
+      const series = String(cleanInput.series || "").trim();
+      if (!professorNome || !componenteCurricular || !series) {
+        return res.status(400).json({
+          error: "Informe Professor, Componente Curricular e S\xE9ries/Turma para salvar o Guia de Aprendizagem."
+        });
+      }
+      const slug = (txt, maxLen) => normalizarTextoComparacao(txt).replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, maxLen) || "ITEM";
+      let chaveDocumento = String(cleanInput.chaveDocumento || "").trim();
+      if (!chaveDocumento || !/^GUIA_\d{4}_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,110}$/.test(chaveDocumento)) {
+        chaveDocumento = `GUIA_${anoLetivo}_${bimestre}_${slug(professorNome, 24)}_${slug(componenteCurricular, 20)}_${slug(series, 20)}`;
+      }
+      const existing = await db.collection("guias_aprendizagem").findOne({ chaveDocumento });
+      const isGestao = ROLES_GESTAO_DOCUMENTOS.has(user.realRole);
+      if (existing && !isGestao) {
+        const userEmailLower = String(user.email || "").toLowerCase();
+        const sameEmail = Boolean(userEmailLower) && (String(existing.createdByEmail || "").toLowerCase() === userEmailLower || String(existing.professorEmail || "").toLowerCase() === userEmailLower);
+        const sameName = Boolean(user.nome && existing.professorNome) && normalizarTextoComparacao(String(existing.professorNome || "")) === normalizarTextoComparacao(String(user.nome || ""));
+        if (!sameEmail && !sameName) {
+          return res.status(403).json({ error: "Voc\xEA s\xF3 pode editar Guias de Aprendizagem criados por voc\xEA." });
+        }
+      }
+      const aulasLimpo = Array.isArray(cleanInput.aulas) ? cleanInput.aulas.slice(0, 120).map((r, idx) => ({
+        id: String(r?.id || `linha_${idx + 1}`),
+        tipo: r?.tipo === "evento" ? "evento" : "aula",
+        aulaLabel: String(r?.aulaLabel || "").trim(),
+        tituloTema: String(r?.tituloTema || "").trim(),
+        dataIso: String(r?.dataIso || "").trim().slice(0, 10),
+        dataBr: String(r?.dataBr || "").trim().slice(0, 20),
+        diaSemanaLabel: String(r?.diaSemanaLabel || "").trim(),
+        qtdAulas: Number(r?.qtdAulas || 0) || 0,
+        objetosConhecimento: String(r?.objetosConhecimento || ""),
+        objetivosHabilidades: String(r?.objetivosHabilidades || ""),
+        estrategiaDidatica: String(r?.estrategiaDidatica || ""),
+        recursosAmbiente: String(r?.recursosAmbiente || ""),
+        eventoCalendarioOrigem: String(r?.eventoCalendarioOrigem || "")
+      })) : [];
+      const agoraIso = (/* @__PURE__ */ new Date()).toISOString();
+      const payloadSalvar = {
+        chaveDocumento,
+        anoLetivo,
+        bimestre,
+        professorNome,
+        professorEmail: String(cleanInput.professorEmail || existing?.professorEmail || user.email || "").trim().toLowerCase(),
+        componenteCurricular,
+        ensino: String(cleanInput.ensino || "Ensino M\xE9dio").trim(),
+        series,
+        turmasChaves: Array.isArray(cleanInput.turmasChaves) ? cleanInput.turmasChaves.map((t) => String(t || "").trim()).filter(Boolean) : [],
+        cabecalhoEscola: String(cleanInput.cabecalhoEscola || "ESCOLA ESTADUAL PROFESSOR CLOVIS DE LUCCA").trim(),
+        cabecalhoEndereco: String(
+          cleanInput.cabecalhoEndereco || "Rua dos Vianas, N\xBA1915 \u2013 Baeta Neves \u2013 CEP. 09760-510 \u2013 S\xE3o Bernardo do Campo \u2013 SP"
+        ).trim(),
+        tituloGuia: String(cleanInput.tituloGuia || `GUIA DE APRENDIZAGEM ${anoLetivo}`).trim(),
+        subtituloEscola: String(cleanInput.subtituloEscola || "PEI PROF\xBA CLOVIS DE LUCCA").trim(),
+        temaTransversalIntro: String(cleanInput.temaTransversalIntro || "").trim(),
+        temasTransversaisSelecionados: Array.isArray(cleanInput.temasTransversaisSelecionados) ? cleanInput.temasTransversaisSelecionados.map((x) => String(x || "").trim()).filter(Boolean) : [],
+        temaTransversalTexto: String(cleanInput.temaTransversalTexto || ""),
+        atividadesAdaptadas: String(cleanInput.atividadesAdaptadas || ""),
+        aulas: aulasLimpo,
+        valoresTrabalhados: String(cleanInput.valoresTrabalhados || ""),
+        premissas: String(cleanInput.premissas || ""),
+        criteriosAvaliacao: String(cleanInput.criteriosAvaliacao || ""),
+        referenciasProfessor: String(cleanInput.referenciasProfessor || ""),
+        referenciasEstudante: String(cleanInput.referenciasEstudante || ""),
+        validadoPor: String(cleanInput.validadoPor || "").trim(),
+        dataValidacao: String(cleanInput.dataValidacao || "").trim().slice(0, 10),
+        createdByEmail: String(existing?.createdByEmail || user.email || "").trim().toLowerCase(),
+        updatedByNome: user.nome || user.email || user.realRole,
+        updatedAt: agoraIso
+      };
+      await db.collection("guias_aprendizagem").updateOne(
+        { chaveDocumento },
+        {
+          $set: payloadSalvar,
+          $setOnInsert: { createdAt: agoraIso }
+        },
+        { upsert: true }
+      );
+      invalidateCollectionCache("guias_aprendizagem");
+      emitRealtimeChange("guias_aprendizagem", chaveDocumento, "update");
+      res.json({ sucesso: true, documento: payloadSalvar, guia: payloadSalvar });
+    } catch (err) {
+      console.error("[API Documentos] Erro ao salvar Guia de Aprendizagem:", err);
+      res.status(500).json({ error: "Erro ao salvar Guia de Aprendizagem.", details: err.message });
+    }
+  });
+  app2.delete("/api/documentos/guia-aprendizagem/:chave", async (req, res) => {
+    try {
+      const user = await resolveRealAuthenticatedUser(req);
+      if (!user) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria." });
+      }
+      const chave = String(req.params.chave || "").trim();
+      if (!/^GUIA_\d{4}_(1B|2B|3B|4B)_[A-Za-z0-9_-]{3,110}$/.test(chave)) {
+        return res.status(400).json({ error: "Chave do Guia de Aprendizagem inv\xE1lida." });
+      }
+      const db = await getDatabase();
+      const existing = await db.collection("guias_aprendizagem").findOne({ chaveDocumento: chave });
+      if (!existing) {
+        return res.json({ sucesso: true });
+      }
+      const isGestao = ROLES_GESTAO_DOCUMENTOS.has(user.realRole);
+      if (!isGestao) {
+        const userEmailLower = String(user.email || "").toLowerCase();
+        const sameEmail = Boolean(userEmailLower) && (String(existing.createdByEmail || "").toLowerCase() === userEmailLower || String(existing.professorEmail || "").toLowerCase() === userEmailLower);
+        const sameName = Boolean(user.nome && existing.professorNome) && normalizarTextoComparacao(String(existing.professorNome || "")) === normalizarTextoComparacao(String(user.nome || ""));
+        if (!sameEmail && !sameName) {
+          return res.status(403).json({ error: "Voc\xEA s\xF3 pode excluir Guias de Aprendizagem criados por voc\xEA." });
+        }
+      }
+      await db.collection("guias_aprendizagem").deleteOne({ chaveDocumento: chave });
+      removeCollectionCacheItem("guias_aprendizagem", chave);
+      emitRealtimeChange("guias_aprendizagem", chave, "delete");
+      res.json({ sucesso: true });
+    } catch (err) {
+      console.error("[API Documentos] Erro ao excluir Guia de Aprendizagem:", err);
+      res.status(500).json({ error: "Erro ao excluir Guia de Aprendizagem.", details: err.message });
     }
   });
   const ROLES_DIRECAO_ESTRITA = /* @__PURE__ */ new Set(["DIRETOR", "VICE_DIRETOR"]);
@@ -6118,11 +12473,11 @@ ${extractedText}` }
     }
     return realUser;
   }
-  app.get("/api/direcao/horario-gerador/load", async (req, res) => {
+  app2.get("/api/direcao/horario-gerador/load", async (req, res) => {
     try {
       const user = await requireDirecaoEstritaUser(req, res);
       if (!user) return;
-      const draft = await getDocFresh("config_escola", "direcao_gerador_horario_draft");
+      const draft = await getDoc("config_escola", "direcao_gerador_horario_draft");
       if (!draft) {
         return res.json({ ok: true, draft: null });
       }
@@ -6133,7 +12488,7 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao carregar rascunho do gerador de hor\xE1rios." });
     }
   });
-  app.post("/api/direcao/horario-gerador/save", async (req, res) => {
+  app2.post("/api/direcao/horario-gerador/save", async (req, res) => {
     try {
       const user = await requireDirecaoEstritaUser(req, res);
       if (!user) return;
@@ -6271,24 +12626,22 @@ ${extractedText}` }
     const db = await getDatabase();
     const horariosColName = resolveCollectionName("horarios");
     const [
-      usuariosRawDocs,
+      existingUsers,
       cadProfsDoc,
       cadBaseDoc,
       gradeCustomDoc,
       indisponibDoc,
       backupDoc,
-      cacheRawDocs
+      existingCacheSlots
     ] = await Promise.all([
-      db.collection("usuarios").find({}).toArray(),
-      getDocFresh("config_escola", "cadastro_professores"),
-      getDocFresh("config_escola", "cadastros_base"),
-      getDocFresh("config_escola", "grade_horarios_custom"),
-      getDocFresh("config_escola", "indisponibilidade_professores"),
-      getDocFresh("config_escola", "backup_antes_integracao_horario"),
-      db.collection(horariosColName).find({}).toArray()
+      getDocs("usuarios"),
+      getDoc("config_escola", "cadastro_professores"),
+      getDoc("config_escola", "cadastros_base"),
+      getDoc("config_escola", "grade_horarios_custom"),
+      getDoc("config_escola", "indisponibilidade_professores"),
+      getDoc("config_escola", "backup_antes_integracao_horario"),
+      getDocs(horariosColName)
     ]);
-    const existingUsers = usuariosRawDocs.map((d) => formatMongoDoc(d)).filter(Boolean);
-    const existingCacheSlots = cacheRawDocs.map((d) => formatMongoDoc(d)).filter(Boolean);
     const existingGradeSlots = existingCacheSlots.length > 0 ? existingCacheSlots : Array.isArray(gradeCustomDoc?.grade) ? gradeCustomDoc.grade : [];
     const existingCadProfs = Array.isArray(cadProfsDoc?.professores) ? cadProfsDoc.professores : [];
     return {
@@ -6300,13 +12653,13 @@ ${extractedText}` }
       gradeCustomDoc,
       indisponibDoc,
       backupDoc,
-      cacheRawDocs,
+      cacheRawDocs: existingCacheSlots,
       existingCacheSlots,
       existingGradeSlots,
       existingCadProfs
     };
   }
-  app.post("/api/direcao/horario-gerador/integrar-preview", async (req, res) => {
+  app2.post("/api/direcao/horario-gerador/integrar-preview", async (req, res) => {
     try {
       const user = await requireDirecaoEstritaUser(req, res);
       if (!user) return;
@@ -6373,7 +12726,7 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao simular integra\xE7\xE3o ao Hor\xE1rios PEI." });
     }
   });
-  app.post("/api/direcao/horario-gerador/integrar-aplicar", async (req, res) => {
+  app2.post("/api/direcao/horario-gerador/integrar-aplicar", async (req, res) => {
     try {
       const user = await requireDirecaoEstritaUser(req, res);
       if (!user) return;
@@ -6526,7 +12879,7 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao aplicar integra\xE7\xE3o ao Hor\xE1rios PEI." });
     }
   });
-  app.post("/api/direcao/horario-gerador/integrar-restaurar-backup", async (req, res) => {
+  app2.post("/api/direcao/horario-gerador/integrar-restaurar-backup", async (req, res) => {
     try {
       const user = await requireDirecaoEstritaUser(req, res);
       if (!user) return;
@@ -6659,9 +13012,8 @@ ${extractedText}` }
     }
     return { turma: raw, status: "ativo", segmento: inferirSegmentoPorTurmaBackend(raw) };
   }
-  async function obterAnoLetivoConfigServer(db) {
-    const colCfg = db.collection(resolveCollectionName("config_escola"));
-    const docCfg = await colCfg.findOne({ $or: [{ id: "ano_letivo_vigente" }, { docId: "ano_letivo_vigente" }] });
+  async function obterAnoLetivoConfigServer(_db) {
+    const docCfg = await getDoc("config_escola", "ano_letivo_vigente");
     const anoAtual = Number(docCfg?.anoLetivo);
     const anoLetivo = Number.isFinite(anoAtual) && anoAtual >= 2024 && anoAtual <= 2100 ? anoAtual : 2026;
     return {
@@ -6757,7 +13109,7 @@ ${extractedText}` }
       origemDestino: "FALLBACK_PROMOCAO"
     };
   }
-  app.get("/api/config/ano-letivo", async (_req, res) => {
+  app2.get("/api/config/ano-letivo", async (_req, res) => {
     try {
       const db = await getDatabase();
       const cfg = await obterAnoLetivoConfigServer(db);
@@ -6767,7 +13119,301 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao consultar ano letivo vigente." });
     }
   });
-  app.get("/api/admin/virada-ano-preview", async (req, res) => {
+  app2.get("/api/bi/retidos-conselho-final", async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para consultar a lista de retidos." });
+      }
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      const cfg = await obterAnoLetivoConfigServer();
+      const anoQuery = req.query.anoLetivo ? parseInt(String(req.query.anoLetivo), 10) : NaN;
+      const anoAlvo = !Number.isNaN(anoQuery) && anoQuery >= 2024 && anoQuery <= 2100 ? anoQuery : cfg.anoLetivo;
+      const retidosCacheKey = `retidos_cf_${anoAlvo}`;
+      if (sendCachedJsonOrBuild(req, res, retidosCacheKey)) {
+        return;
+      }
+      const db = await getDatabase();
+      const [anosFinalMeta, conselhosDoAno, todosAlunos] = await Promise.all([
+        db.collection("conselhos_bimestre").find({ "metadata.bimestreKey": "FINAL" }, { projection: { "metadata.anoLetivo": 1 } }).toArray(),
+        db.collection("conselhos_bimestre").find({
+          "metadata.bimestreKey": "FINAL",
+          "metadata.anoLetivo": { $in: [anoAlvo, String(anoAlvo)] }
+        }).toArray(),
+        getDocs("alunos")
+      ]);
+      const anosSet = /* @__PURE__ */ new Set([cfg.anoLetivo]);
+      if (cfg.anoAnterior && Number.isFinite(cfg.anoAnterior)) {
+        anosSet.add(cfg.anoAnterior);
+      }
+      for (const cDoc of anosFinalMeta) {
+        const anoDoc = Number(cDoc?.metadata?.anoLetivo);
+        if (Number.isFinite(anoDoc) && anoDoc >= 2024 && anoDoc <= 2100) {
+          anosSet.add(anoDoc);
+        }
+      }
+      for (const al of todosAlunos) {
+        const anoCf = Number(al?.conselho_final?.anoLetivo);
+        if (Number.isFinite(anoCf) && anoCf >= 2024 && anoCf <= 2100) {
+          anosSet.add(anoCf);
+        }
+      }
+      const anosDisponiveis = Array.from(anosSet).sort((a, b) => b - a);
+      const entradasConselho = [];
+      const byRa = /* @__PURE__ */ new Map();
+      const byTurmaNome = /* @__PURE__ */ new Map();
+      const byNome = /* @__PURE__ */ new Map();
+      for (const cDoc of conselhosDoAno) {
+        const delibs = cDoc?.deliberacoes && typeof cDoc.deliberacoes === "object" ? cDoc.deliberacoes : {};
+        const alunosRaw = Array.isArray(cDoc?.alunosRaw) ? cDoc.alunosRaw : [];
+        const turmaOrig = String(cDoc?.metadata?.turmaNormalizada || cDoc?.metadata?.turmaOriginal || "").trim();
+        const normTurma = normalizarTextoComparacao(turmaOrig);
+        const rawMap = /* @__PURE__ */ new Map();
+        alunosRaw.forEach((al) => {
+          if (al?.nome) {
+            rawMap.set(gerarChaveAlunoConselho(Number(al.numChamada) || 0, String(al.nome)), al);
+          }
+        });
+        for (const [chave, delib] of Object.entries(delibs)) {
+          if (!delib || typeof delib !== "object") continue;
+          const alRaw = rawMap.get(chave);
+          const nomeFallback = chave.replace(/^n\d+_/, "").replace(/_/g, " ");
+          const nomeAlvo = String(alRaw?.nome || nomeFallback || "").trim();
+          if (!nomeAlvo) continue;
+          const normNome = normalizarTextoComparacao(nomeAlvo);
+          const raClean = String(alRaw?.ra || delib?.ra || "").replace(/\D/g, "");
+          const notasVermelhasArr = Array.isArray(alRaw?.notasVermelhas) ? alRaw.notasVermelhas.map((nv) => {
+            const nm = String(nv?.nomeCurto || nv?.nome || "").trim();
+            const nt = nv?.notaNum !== null && nv?.notaNum !== void 0 && !Number.isNaN(Number(nv.notaNum)) ? Number(nv.notaNum).toFixed(1) : String(nv?.mencao || "").trim();
+            return nm ? nt ? `${nm} (${nt})` : nm : "";
+          }).filter(Boolean) : [];
+          const entry = {
+            entryKey: `${normTurma}|${chave}`,
+            nome: nomeAlvo,
+            ra: raClean,
+            turmaOrigem: turmaOrig,
+            resultadoFinal: String(delib.resultadoFinal || "PENDENTE").trim().toUpperCase(),
+            turmaAnoSeguinte: String(delib.turmaAnoSeguinte || "").trim(),
+            parecer: String(delib.parecer || "").trim(),
+            statusEncaminhamento: String(delib.status || "PENDENTE").trim().toUpperCase(),
+            atualizadoPor: String(delib.atualizadoPor || ""),
+            atualizadoEm: String(delib.atualizadoEm || ""),
+            freqAnualStr: String(alRaw?.freqAnualStr || "").trim(),
+            freqAnualNum: alRaw?.freqAnualNum !== null && alRaw?.freqAnualNum !== void 0 && !Number.isNaN(Number(alRaw.freqAnualNum)) ? Number(alRaw.freqAnualNum) : null,
+            mediaGlobal: alRaw?.mediaGlobalNotas !== null && alRaw?.mediaGlobalNotas !== void 0 && !Number.isNaN(Number(alRaw.mediaGlobalNotas)) ? Number(alRaw.mediaGlobalNotas) : null,
+            disciplinasVermelhas: notasVermelhasArr
+          };
+          entradasConselho.push(entry);
+          if (raClean) byRa.set(raClean, entry);
+          if (normTurma && normNome) byTurmaNome.set(`${normTurma}|${normNome}`, entry);
+          if (normNome) byNome.set(normNome, entry);
+        }
+      }
+      const isResultadoRetido = (resCode) => {
+        const up = String(resCode || "").toUpperCase().trim();
+        if (!up || up === "PENDENTE" || up.startsWith("APROV") || up.includes("TRANSFER")) return false;
+        return up === "REPROVADO_NOTA" || up === "REPROVADO_FALTA" || up === "REPROVADO_AMBOS" || up.includes("REPROV") || up.includes("RETID");
+      };
+      const classificarTipoRetencao = (resCode) => {
+        const up = String(resCode || "").toUpperCase().trim();
+        if (up === "REPROVADO_AMBOS" || up.includes("NOTA") && up.includes("FALT")) return "REPROVADO_AMBOS";
+        if (up === "REPROVADO_FALTA" || up.includes("FALT") || up.includes("FREQ")) return "REPROVADO_FALTA";
+        return "REPROVADO_NOTA";
+      };
+      const motivoCurtoMap = {
+        REPROVADO_NOTA: "Rendimento",
+        REPROVADO_FALTA: "Faltas",
+        REPROVADO_AMBOS: "Nota e Faltas"
+      };
+      const extrairFreqAlunoDoc = (al) => {
+        const raw = al?.presenca_anual ?? al?.presenca ?? al?.frequencia_atual?.valor ?? al?.frequencia_atual ?? al?.frequencia ?? "";
+        const str = String(raw || "").trim();
+        if (!str) return "";
+        return str.includes("%") ? str : `${str}%`;
+      };
+      const extrairDiscsVermelhasAlunoDoc = (al) => {
+        const fn = al?.fechamento_notas;
+        if (!fn || typeof fn !== "object") return [];
+        const periodoObj = fn.FINAL || fn["4B"] || fn["3B"] || null;
+        const discs = periodoObj?.disciplinas;
+        if (!discs || typeof discs !== "object") return [];
+        const out = [];
+        Object.entries(discs).forEach(([nomeDisc, info]) => {
+          const nota = info?.nota ?? info?.media ?? info?.valor;
+          const num = nota !== null && nota !== void 0 && nota !== "" ? Number(String(nota).replace(",", ".")) : NaN;
+          if (!Number.isNaN(num) && num < 5 || info?.abaixoBasico === true) {
+            out.push(!Number.isNaN(num) ? `${nomeDisc} (${num.toFixed(1)})` : `${nomeDisc} (I)`);
+          }
+        });
+        return out;
+      };
+      const matchedEntryKeys = /* @__PURE__ */ new Set();
+      const retidos = [];
+      let totalComDecisaoFinal = 0;
+      let totalAprovadosFinal = 0;
+      let totalTransferidosFinal = 0;
+      let totalPendentesFinal = 0;
+      for (const al of todosAlunos) {
+        const raStr = String(al?.ra || al?.id || "").trim();
+        const raClean = raStr.replace(/\D/g, "");
+        const normNome = normalizarTextoComparacao(al?.nome || "");
+        const normTurma = normalizarTextoComparacao(al?.turma || "");
+        const histAno = al?.conselhos_finais_historico && typeof al.conselhos_finais_historico === "object" && (al.conselhos_finais_historico[String(anoAlvo)] || al.conselhos_finais_historico[anoAlvo]);
+        const directCf = al?.conselho_final && Number(al.conselho_final.anoLetivo) === anoAlvo ? al.conselho_final : null;
+        const fromDb = (raClean ? byRa.get(raClean) : null) || (normTurma && normNome ? byTurmaNome.get(`${normTurma}|${normNome}`) : null) || (normNome ? byNome.get(normNome) : null);
+        if (fromDb) {
+          matchedEntryKeys.add(fromDb.entryKey);
+        }
+        const candidate = [fromDb, histAno, directCf].find(
+          (c) => c && c.resultadoFinal && String(c.resultadoFinal).toUpperCase() !== "PENDENTE"
+        ) || fromDb || histAno || directCf || null;
+        if (!candidate) continue;
+        const resFinal = String(candidate.resultadoFinal || "PENDENTE").toUpperCase().trim();
+        if (resFinal === "PENDENTE") {
+          totalPendentesFinal++;
+          continue;
+        }
+        totalComDecisaoFinal++;
+        if (resFinal === "APROVADO" || resFinal === "APROVADO_CONSELHO") {
+          totalAprovadosFinal++;
+          continue;
+        }
+        if (resFinal === "TRANSFERIDO_BAIXA") {
+          totalTransferidosFinal++;
+          continue;
+        }
+        if (!isResultadoRetido(resFinal)) continue;
+        const tipoRetencao = classificarTipoRetencao(resFinal);
+        const turmaOrigem = String(
+          candidate.turmaOrigem || fromDb?.turmaOrigem || al?.turma || "SEM TURMA"
+        ).trim();
+        const segInferido = inferirSegmentoPorTurmaBackend(turmaOrigem) || String(al?.segmento || "").trim() || "\u2014";
+        const tutorAtual = String(
+          al?.tutor || al?.[`tutor_${anoAlvo}`] || al?.tutor_2027 || al?.tutor_2026 || ""
+        ).trim();
+        const freqFinal = fromDb?.freqAnualStr || (fromDb?.freqAnualNum !== null && fromDb?.freqAnualNum !== void 0 ? `${fromDb.freqAnualNum.toFixed(1)}%` : "") || extrairFreqAlunoDoc(al);
+        const discsVerm = fromDb?.disciplinasVermelhas && fromDb.disciplinasVermelhas.length > 0 ? fromDb.disciplinasVermelhas : extrairDiscsVermelhasAlunoDoc(al);
+        retidos.push({
+          ra: raStr,
+          nome: String(al?.nome || fromDb?.nome || "ESTUDANTE").trim().toUpperCase(),
+          turmaOrigem,
+          segmento: segInferido,
+          tutor: tutorAtual || "Sem Tutor",
+          resultadoFinal: tipoRetencao,
+          resultadoFinalLabel: RESULTADO_FINAL_LABELS[tipoRetencao] || tipoRetencao,
+          motivoCurto: motivoCurtoMap[tipoRetencao],
+          turmaAnoSeguinte: String(candidate.turmaAnoSeguinte || al?.turma_ano_seguinte || "").trim(),
+          parecer: String(candidate.parecer || "").trim(),
+          frequencia: freqFinal || "\u2014",
+          mediaGlobal: fromDb?.mediaGlobal ?? null,
+          disciplinasVermelhas: discsVerm,
+          statusAtual: String(al?.status || "ativo").trim(),
+          atualizadoPor: String(candidate.atualizadoPor || ""),
+          atualizadoEm: String(candidate.atualizadoEm || ""),
+          possuiDossie: Boolean(raStr)
+        });
+      }
+      for (const entry of entradasConselho) {
+        if (matchedEntryKeys.has(entry.entryKey)) continue;
+        const resFinal = entry.resultadoFinal;
+        if (resFinal === "PENDENTE") {
+          totalPendentesFinal++;
+          continue;
+        }
+        totalComDecisaoFinal++;
+        if (resFinal === "APROVADO" || resFinal === "APROVADO_CONSELHO") {
+          totalAprovadosFinal++;
+          continue;
+        }
+        if (resFinal === "TRANSFERIDO_BAIXA") {
+          totalTransferidosFinal++;
+          continue;
+        }
+        if (!isResultadoRetido(resFinal)) continue;
+        const tipoRetencao = classificarTipoRetencao(resFinal);
+        retidos.push({
+          ra: entry.ra || "",
+          nome: entry.nome.toUpperCase(),
+          turmaOrigem: entry.turmaOrigem || "SEM TURMA",
+          segmento: inferirSegmentoPorTurmaBackend(entry.turmaOrigem) || "\u2014",
+          tutor: "\u2014",
+          resultadoFinal: tipoRetencao,
+          resultadoFinalLabel: RESULTADO_FINAL_LABELS[tipoRetencao] || tipoRetencao,
+          motivoCurto: motivoCurtoMap[tipoRetencao],
+          turmaAnoSeguinte: entry.turmaAnoSeguinte,
+          parecer: entry.parecer,
+          frequencia: entry.freqAnualStr || (entry.freqAnualNum !== null ? `${entry.freqAnualNum.toFixed(1)}%` : "\u2014"),
+          mediaGlobal: entry.mediaGlobal,
+          disciplinasVermelhas: entry.disciplinasVermelhas,
+          statusAtual: "Conselho Final",
+          atualizadoPor: entry.atualizadoPor,
+          atualizadoEm: entry.atualizadoEm,
+          possuiDossie: Boolean(entry.ra)
+        });
+      }
+      const pesoTurma = (t) => {
+        const up = String(t || "").toUpperCase();
+        const m = up.match(/\b([1-9])\s*[ºª°O]?/);
+        const num = m ? parseInt(m[1], 10) : 99;
+        const isEf = num >= 6 && num <= 9;
+        const isEm = num >= 1 && num <= 3;
+        const grupo = isEf ? 1 : isEm ? 2 : 3;
+        return [grupo, num, up];
+      };
+      retidos.sort((a, b) => {
+        const pa = pesoTurma(a.turmaOrigem);
+        const pb = pesoTurma(b.turmaOrigem);
+        if (pa[0] !== pb[0]) return pa[0] - pb[0];
+        if (pa[1] !== pb[1]) return pa[1] - pb[1];
+        if (pa[2] !== pb[2]) return pa[2].localeCompare(pb[2], "pt-BR");
+        return a.nome.localeCompare(b.nome, "pt-BR");
+      });
+      let porNota = 0;
+      let porFalta = 0;
+      let porAmbos = 0;
+      const porTurmaMap = /* @__PURE__ */ new Map();
+      for (const r of retidos) {
+        if (r.resultadoFinal === "REPROVADO_NOTA") porNota++;
+        else if (r.resultadoFinal === "REPROVADO_FALTA") porFalta++;
+        else porAmbos++;
+        const cur = porTurmaMap.get(r.turmaOrigem) || {
+          turma: r.turmaOrigem,
+          total: 0,
+          porNota: 0,
+          porFalta: 0,
+          porAmbos: 0
+        };
+        cur.total++;
+        if (r.resultadoFinal === "REPROVADO_NOTA") cur.porNota++;
+        else if (r.resultadoFinal === "REPROVADO_FALTA") cur.porFalta++;
+        else cur.porAmbos++;
+        porTurmaMap.set(r.turmaOrigem, cur);
+      }
+      sendCachedJsonOrBuild(req, res, retidosCacheKey, {
+        sucesso: true,
+        anoLetivo: anoAlvo,
+        anoLetivoVigente: cfg.anoLetivo,
+        anosDisponiveis,
+        totalTurmasConselhoFinal: conselhosDoAno.length,
+        totalComDecisaoFinal,
+        totalAprovadosFinal,
+        totalTransferidosFinal,
+        totalPendentesFinal,
+        resumo: {
+          totalRetidos: retidos.length,
+          porNota,
+          porFalta,
+          porAmbos,
+          porTurma: Array.from(porTurmaMap.values())
+        },
+        retidos
+      });
+    } catch (err) {
+      console.error("[API BI Retidos Conselho Final] Erro:", err);
+      res.status(500).json({ error: "Erro ao gerar lista de retidos dos conselhos finais.", details: err.message });
+    }
+  });
+  app2.get("/api/admin/virada-ano-preview", async (req, res) => {
     try {
       const user = await requireDiretorUser(req, res);
       if (!user) return;
@@ -6842,7 +13488,7 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao calcular pr\xE9via da Virada de Ano.", details: err.message });
     }
   });
-  app.post("/api/admin/virada-ano-letivo", async (req, res) => {
+  app2.post("/api/admin/virada-ano-letivo", async (req, res) => {
     try {
       const user = await requireDiretorUser(req, res);
       if (!user) return;
@@ -6865,6 +13511,7 @@ ${extractedText}` }
       const todosAlunos = await alunosCol.find({}).toArray();
       const { resolverParaAluno } = await construirMapaDestinoConselhoFinal(db, anoAtual);
       const idsNaoAtivos = [];
+      const alunosNaoAtivosDocs = [];
       const bulkAlunosOps = [];
       let alunosPromovidosConselho = 0;
       let alunosPromovidosFallback = 0;
@@ -6872,6 +13519,7 @@ ${extractedText}` }
       for (const al of todosAlunos) {
         if (!isAlunoAtivoBackend(al)) {
           idsNaoAtivos.push(al._id);
+          alunosNaoAtivosDocs.push(al);
           continue;
         }
         const delibCf = resolverParaAluno(al);
@@ -6953,23 +13601,48 @@ ${extractedText}` }
           tutoria: "",
           tutor2026: "",
           professorTutor: "",
-          // 5. Zerar frequência e alertas vigentes para o novo ano letivo (histórico preservado em historico_frequencia_anos)
+          // 5. Zerar frequência, faltas consecutivas e alertas vigentes para o novo ano letivo (histórico preservado em historico_frequencia_anos)
           presenca_anual: "",
           presenca_26_06: "",
           presenca_15_06: "",
           presenca_1_sem: "",
           presenca_2_sem: "",
           presenca_atual: "",
+          presenca_anterior: "",
           presenca: "",
+          frequencia: "",
+          freq_sed: "",
+          sed_frequencia: "",
+          frequenciaAnual: "",
           frequencia_atual: null,
           frequencia_anterior: null,
           frequencia_ajustada_direcao: false,
           motivo_ajuste_frequencia: "",
           justificativa_ajuste_frequencia: "",
+          ultima_atualizacao_freq: "",
+          data_atualizacao_sed: "",
+          ultima_auditoria_sed: "",
+          data_auditoria_sed: "",
+          dataAuditoriaFreq: "",
+          dataAtualizacaoFreq: "",
+          ultima_atualizacao_notas: "",
+          dias_seguidos_faltando: 0,
+          dias_seguidos_presente: 0,
+          faltasConsecutivas: 0,
+          faltas_consecutivas: 0,
+          parou_de_faltar: false,
+          continua_faltando: false,
+          tendencia_frequencia_status: "",
+          ciencia_faltas_consecutivas_data: "",
+          termo_ciencia_faltas_emitido: false,
           historico_presenca: [],
           atrasos: 0,
+          totalAtrasos: 0,
+          total_atrasos: 0,
           sla_busca_ativa: "",
-          ultimo_contato_ba: ""
+          busca_ativa_status: "",
+          ultimo_contato_ba: "",
+          conselho_final: null
         };
         if (Array.isArray(al.ocorrencias)) updateSet.ocorrencias = marcarArrayEncerrado(al.ocorrencias);
         if (Array.isArray(al.registros)) updateSet.registros = marcarArrayEncerrado(al.registros);
@@ -6982,9 +13655,14 @@ ${extractedText}` }
         });
       }
       let alunosNaoAtivosDeletados = 0;
+      let fotosInativosRemovidas = 0;
+      let registrosVinculadosInativosRemovidos = 0;
       if (idsNaoAtivos.length > 0) {
         const delAlRes = await alunosCol.deleteMany({ _id: { $in: idsNaoAtivos } });
         alunosNaoAtivosDeletados = delAlRes.deletedCount || idsNaoAtivos.length;
+        const limpRes = await limparDadosVinculadosAlunosExcluidos(db, alunosNaoAtivosDocs);
+        fotosInativosRemovidas = limpRes.fotosRemovidas;
+        registrosVinculadosInativosRemovidos = limpRes.registrosVinculadosRemovidos;
       }
       if (bulkAlunosOps.length > 0) {
         await alunosCol.bulkWrite(bulkAlunosOps, { ordered: false });
@@ -7027,6 +13705,7 @@ ${extractedText}` }
       };
       const cutoffFilter = {
         encerradoNaVirada: { $ne: true },
+        "mentoriaMetadata.ano": { $ne: String(anoNovo) },
         $or: [
           { anoLetivo: { $lte: anoAtual } },
           { anoLetivo: { $lte: String(anoAtual) } },
@@ -7046,17 +13725,21 @@ ${extractedText}` }
         "atas_escolares",
         "historico_atrasos",
         "professores_anotacoes",
-        "fechamento_notas"
+        "fechamento_notas",
+        "guias_aprendizagem"
       ];
-      let registrosOperacionaisEncerrados = 0;
-      for (const colNome of colecoesOperacionaisAno) {
-        try {
-          const targetCol = db.collection(resolveCollectionName(colNome));
-          const upRes = await targetCol.updateMany(cutoffFilter, cutoffSet);
-          registrosOperacionaisEncerrados += upRes.modifiedCount || 0;
-        } catch {
-        }
-      }
+      const opCounts = await Promise.all(
+        colecoesOperacionaisAno.map(async (colNome) => {
+          try {
+            const targetCol = db.collection(resolveCollectionName(colNome));
+            const upRes = await targetCol.updateMany(cutoffFilter, cutoffSet);
+            return upRes.modifiedCount || 0;
+          } catch {
+            return 0;
+          }
+        })
+      );
+      let registrosOperacionaisEncerrados = opCounts.reduce((acc, n) => acc + n, 0);
       const upMural = await muralCol.updateMany(cutoffFilter, cutoffSet);
       registrosOperacionaisEncerrados += upMural.modifiedCount || 0;
       const upEventos = await eventosCol.updateMany(
@@ -7094,26 +13777,21 @@ ${extractedText}` }
         },
         { upsert: true }
       );
-      await db.collection("audit_logs").insertOne({
-        modulo: "Virada de Ano Letivo",
-        acao: "VIRADA_ANO_LETIVO_AUTOMATICA",
-        descricao: `Virada de Ano Letivo ${anoAtual} \u2192 ${anoNovo} executada por ${userNome}: ${alunosNaoAtivosDeletados} n\xE3o-ativos removidos, ${muralArquivadasDeletadas} recados arquivados removidos, ${tarefasCumpridasDeletadas} tarefas cumpridas removidas, ${bulkAlunosOps.length} alunos ativos consolidados (${alunosPromovidosConselho} via Conselho Final, ${alunosPromovidosFallback} via regra l\xF3gica).`,
-        usuario: userNome,
-        role: user.realRole,
-        data: nowIso,
-        detalhes: {
-          anoAtual,
-          anoNovo,
-          alunosNaoAtivosDeletados,
-          alunosAtivosConsolidados: bulkAlunosOps.length,
-          alunosPromovidosConselho,
-          alunosPromovidosFallback,
-          alunosEgressos,
-          muralArquivadasDeletadas,
-          tarefasCumpridasDeletadas,
-          registrosOperacionaisEncerrados
-        }
-      });
+      const bimKeyNovo = `calendario_bimestres_${anoNovo}`;
+      const bimExistente = await colConfigEscola.findOne({ $or: [{ id: bimKeyNovo }, { docId: bimKeyNovo }] });
+      if (!bimExistente) {
+        await setDoc(
+          "config_escola",
+          bimKeyNovo,
+          {
+            anoLetivo: anoNovo,
+            bimestres: obterBimestresPadraoPorAno(anoNovo),
+            atualizadoPor: userNome,
+            atualizadoEm: nowIso
+          },
+          { merge: true }
+        );
+      }
       const colecoesVirada = [
         "alunos",
         "mural_recados",
@@ -7125,8 +13803,7 @@ ${extractedText}` }
         "frequencia_diaria",
         "notificacoes_tutor",
         "substituicoes_diarias",
-        "config_escola",
-        "audit_logs"
+        "config_escola"
       ];
       colecoesVirada.forEach((col) => {
         invalidateCollectionCache(col);
@@ -7138,6 +13815,8 @@ ${extractedText}` }
         anoNovo,
         resumo: {
           alunosNaoAtivosDeletados,
+          fotosInativosRemovidas,
+          registrosVinculadosInativosRemovidos,
           alunosAtivosConsolidados: bulkAlunosOps.length,
           alunosPromovidosConselho,
           alunosPromovidosFallback,
@@ -7152,7 +13831,171 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao executar a Virada de Ano Letivo.", details: err.message });
     }
   });
-  app.post("/api/frequencia-sed/salvar-lote", async (req, res) => {
+  async function limparDadosVinculadosAlunosExcluidos(db, alunosExcluidos) {
+    if (!Array.isArray(alunosExcluidos) || alunosExcluidos.length === 0) {
+      return { fotosRemovidas: 0, registrosVinculadosRemovidos: 0 };
+    }
+    let fotosRemovidas = 0;
+    const raSet = /* @__PURE__ */ new Set();
+    for (const al of alunosExcluidos) {
+      if (al?.foto && String(al.foto).trim().length > 0) {
+        fotosRemovidas++;
+      }
+      const candidates = [al?.ra, al?.id, al?._id ? String(al._id) : ""];
+      for (const c of candidates) {
+        const s = String(c || "").trim();
+        if (!s) continue;
+        raSet.add(s);
+        raSet.add(s.toUpperCase());
+        const digits = s.replace(/\D/g, "");
+        if (digits.length >= 5) {
+          raSet.add(digits);
+          const semZero = digits.replace(/^0+/, "");
+          if (semZero) raSet.add(semZero);
+        }
+      }
+    }
+    const rasList = Array.from(raSet);
+    if (rasList.length === 0) {
+      return { fotosRemovidas, registrosVinculadosRemovidos: 0 };
+    }
+    let registrosVinculadosRemovidos = 0;
+    const colecoesPorRa = [
+      "ocorrencias",
+      "busca_ativa",
+      "notificacoes_tutor",
+      "historico_atrasos",
+      "auditoria_frequencia"
+    ];
+    for (const colNome of colecoesPorRa) {
+      try {
+        const resolved = resolveCollectionName(colNome);
+        const resDel = await db.collection(resolved).deleteMany({
+          $or: [{ ra: { $in: rasList } }, { raAluno: { $in: rasList } }, { alunoId: { $in: rasList } }]
+        });
+        const cnt = resDel.deletedCount || 0;
+        if (cnt > 0) {
+          registrosVinculadosRemovidos += cnt;
+          invalidateCollectionCache(resolved);
+          emitRealtimeChange(resolved, void 0, "batch");
+        }
+      } catch {
+      }
+    }
+    const colecoesAee = [
+      "aee_paee",
+      "aee_acolhimento",
+      "aee_relatorio_bimestral",
+      "aee_estudo_caso",
+      "aee_pei",
+      "pei_documentos"
+    ];
+    for (const colNome of colecoesAee) {
+      try {
+        const resDel = await db.collection(colNome).deleteMany({
+          $or: [{ raAluno: { $in: rasList } }, { ra: { $in: rasList } }]
+        });
+        const cnt = resDel.deletedCount || 0;
+        if (cnt > 0) {
+          registrosVinculadosRemovidos += cnt;
+          invalidateCollectionCache(colNome);
+          emitRealtimeChange(colNome, void 0, "batch");
+        }
+      } catch {
+      }
+    }
+    return { fotosRemovidas, registrosVinculadosRemovidos };
+  }
+  app2.get("/api/admin/alunos-nao-ativos-preview", async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+      const db = await getDatabase();
+      const alunos = await db.collection("alunos").find({}, { projection: { _id: 1, ra: 1, foto: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } }).toArray();
+      let ativos = 0;
+      let naoAtivos = 0;
+      let fotosRemover = 0;
+      const porStatus = {};
+      for (const al of alunos) {
+        if (isAlunoAtivoBackend(al)) {
+          ativos++;
+        } else {
+          naoAtivos++;
+          if (al.foto && String(al.foto).trim().length > 0) {
+            fotosRemover++;
+          }
+          const stLabel = String(
+            al.status ?? al.situacao ?? al.situacaoMatricula ?? al.situacao_matricula ?? al.status_aluno ?? al.situacao_aluno ?? "INATIVO"
+          ).trim().toUpperCase() || "INATIVO";
+          porStatus[stLabel] = (porStatus[stLabel] || 0) + 1;
+        }
+      }
+      res.json({
+        sucesso: true,
+        totalAlunos: alunos.length,
+        ativos,
+        naoAtivos,
+        fotosRemover,
+        porStatus
+      });
+    } catch (err) {
+      console.error("[API Excluir N\xE3o Ativos Preview] Erro:", err);
+      res.status(500).json({ error: "Erro ao calcular pr\xE9via de alunos n\xE3o ativos." });
+    }
+  });
+  app2.post("/api/admin/excluir-alunos-nao-ativos", async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+      const confirmacaoRaw = req.body?.confirmacao;
+      if (typeof confirmacaoRaw !== "string" || confirmacaoRaw.trim().toUpperCase() !== "CONFIRMAR") {
+        return res.status(400).json({ error: "Frase de confirma\xE7\xE3o inv\xE1lida. Digite exatamente CONFIRMAR." });
+      }
+      const db = await getDatabase();
+      const alunosCol = db.collection("alunos");
+      const alunos = await alunosCol.find({}, { projection: { _id: 1, id: 1, ra: 1, foto: 1, status: 1, situacao: 1, situacaoMatricula: 1, situacao_matricula: 1, status_aluno: 1, situacao_aluno: 1 } }).toArray();
+      const idsParaExcluir = [];
+      const alunosExcluidosDocs = [];
+      const porStatus = {};
+      let ativosMantidos = 0;
+      for (const al of alunos) {
+        if (isAlunoAtivoBackend(al)) {
+          ativosMantidos++;
+        } else {
+          idsParaExcluir.push(al._id);
+          alunosExcluidosDocs.push(al);
+          const stLabel = String(
+            al.status ?? al.situacao ?? al.situacaoMatricula ?? al.situacao_matricula ?? al.status_aluno ?? al.situacao_aluno ?? "INATIVO"
+          ).trim().toUpperCase() || "INATIVO";
+          porStatus[stLabel] = (porStatus[stLabel] || 0) + 1;
+        }
+      }
+      let excluidos = 0;
+      let fotosRemovidas = 0;
+      let registrosVinculadosRemovidos = 0;
+      if (idsParaExcluir.length > 0) {
+        const delRes = await alunosCol.deleteMany({ _id: { $in: idsParaExcluir } });
+        excluidos = delRes.deletedCount || 0;
+        const limpRes = await limparDadosVinculadosAlunosExcluidos(db, alunosExcluidosDocs);
+        fotosRemovidas = limpRes.fotosRemovidas;
+        registrosVinculadosRemovidos = limpRes.registrosVinculadosRemovidos;
+      }
+      invalidateCollectionCache("alunos");
+      emitRealtimeChange("alunos", void 0, "batch");
+      res.json({
+        sucesso: true,
+        excluidos,
+        fotosRemovidas,
+        registrosVinculadosRemovidos,
+        ativosMantidos,
+        porStatus
+      });
+    } catch (err) {
+      console.error("[API Excluir N\xE3o Ativos] Erro:", err);
+      res.status(500).json({ error: "Erro ao excluir alunos n\xE3o ativos." });
+    }
+  });
+  app2.post("/api/frequencia-sed/salvar-lote", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
@@ -7164,13 +14007,16 @@ ${extractedText}` }
         });
       }
       const { turma, mes, anoLetivo, totalAulasDadas, alunos, turmas, usuarioEmissor } = req.body;
+      const db = await getDatabase();
+      const cfgAnoFreqSed = await obterAnoLetivoConfigServer(db);
+      const anoVigFreqSed = cfgAnoFreqSed.anoLetivo;
       const listaTurmasParaSalvar = [];
       if (Array.isArray(turmas) && turmas.length > 0) {
         turmas.forEach((t) => {
           listaTurmasParaSalvar.push({
             turma: t.turmaNormalizada || t.turma,
             mes: t.mes,
-            anoLetivo: t.anoLetivo,
+            anoLetivo: t.anoLetivo || anoVigFreqSed,
             totalAulasDadas: t.totalAulasDadas,
             alunos: t.alunos || []
           });
@@ -7179,14 +14025,13 @@ ${extractedText}` }
         listaTurmasParaSalvar.push({
           turma: turma || "",
           mes: mes || "Geral",
-          anoLetivo: anoLetivo || 2026,
+          anoLetivo: anoLetivo || anoVigFreqSed,
           totalAulasDadas: totalAulasDadas || 0,
           alunos
         });
       } else {
         return res.status(400).json({ error: "Nenhum estudante ou turma fornecido para salvar." });
       }
-      const db = await getDatabase();
       const colAlunos = db.collection("alunos");
       let atualizadosCount = 0;
       let errosCount = 0;
@@ -7221,10 +14066,10 @@ ${extractedText}` }
             dias_seguidos_faltando: a.tendenciaRecente?.diasSeguidosFaltando ?? 0,
             ultima_presenca_dia: a.tendenciaRecente?.ultimaPresencaDia ?? null
           };
-          const chaveHistorico = `historico_frequencia_diaria.${tItem.anoLetivo || 2026}_${tItem.mes || "MES"}`;
+          const chaveHistorico = `historico_frequencia_diaria.${tItem.anoLetivo || anoVigFreqSed}_${tItem.mes || "MES"}`;
           updatePayload[chaveHistorico] = {
             mes: tItem.mes || "Geral",
-            ano: tItem.anoLetivo || 2026,
+            ano: tItem.anoLetivo || anoVigFreqSed,
             turma: tItem.turma || "",
             aulasDadas: tItem.totalAulasDadas,
             presencas: a.totalPresencas,
@@ -7259,7 +14104,7 @@ ${extractedText}` }
           totalTurmas: listaTurmasParaSalvar.length,
           turmas: listaTurmasParaSalvar.map((t) => t.turma),
           mes: listaTurmasParaSalvar[0]?.mes || "Geral",
-          anoLetivo: listaTurmasParaSalvar[0]?.anoLetivo || 2026,
+          anoLetivo: listaTurmasParaSalvar[0]?.anoLetivo || anoVigFreqSed,
           totalEstudantesAtualizados: atualizadosCount,
           pararamDeFaltarCount,
           continuamFaltandoCount,
@@ -7285,8 +14130,15 @@ ${extractedText}` }
       res.status(500).json({ error: "Erro ao salvar frequ\xEAncias no banco.", details: err.message });
     }
   });
-  app.post("/api/ai/busca-ativa-mensagem", async (req, res) => {
+  app2.post("/api/ai/busca-ativa-mensagem", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para gerar mensagem de Busca Ativa." });
+      }
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG", "SECRETARIA"].includes(realUser.realRole)) {
+        return res.status(403).json({ error: "Acesso negado: m\xF3dulo restrito \xE0 Gest\xE3o Escolar e Secretaria." });
+      }
       const { aluno, contatosBa, ocorrenciasDossie, totalAtrasos, estagioDesejado } = req.body;
       if (!aluno || !aluno.nome) {
         return res.status(400).json({ error: "Dados do estudante s\xE3o obrigat\xF3rios para a an\xE1lise individualizada." });
@@ -7373,8 +14225,8 @@ DIRETRIZ DE EST\xC1GIO:
 ${estagioDesejado && estagioDesejado !== "auto" ? `O operador solicitou explicitamente o est\xE1gio: "${estagioDesejado}". Ajuste a mensagem para atender com precis\xE3o esta etapa.` : "Identifique AUTOMATICAMENTE o est\xE1gio ideal conforme a Resolu\xE7\xE3o SEDUC n\xBA 39/2023, avaliando o excesso de contatos sem resposta, hist\xF3rico de reincid\xEAncia, gravidade das aus\xEAncias e se j\xE1 esgotou as inst\xE2ncias escolares para Conselho Tutelar ou Minist\xE9rio P\xFAblico."}
 `;
       const modelosDisponiveis = sortCandidatesByHealth([
-        { model: "gemini-3.1-flash-lite" },
-        { model: "gemini-4-hydrogen" }
+        { model: "gemini-helium" },
+        { model: "gemini-3.5-flash-lite" }
       ]).map((c) => c.model);
       let jsonResult;
       let sucesso = false;
@@ -7386,9 +14238,6 @@ ${estagioDesejado && estagioDesejado !== "auto" ? `O operador solicitou explicit
               systemInstruction,
               responseMimeType: "application/json"
             };
-            if (modelo !== "gemini-4-hydrogen") {
-              configPayload.temperature = 0.3;
-            }
             const response = await ai.models.generateContent({
               model: modelo,
               contents: promptUser,
@@ -7439,8 +14288,15 @@ ${estagioDesejado && estagioDesejado !== "auto" ? `O operador solicitou explicit
       }
     }
   });
-  app.post("/api/ai/parecer-pedagogico", async (req, res) => {
+  app2.post("/api/ai/parecer-pedagogico", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para gerar parecer pedag\xF3gico." });
+      }
+      if (!["DIRETOR", "SENIOR_GOE", "VICE_DIRETOR", "CGPG"].includes(realUser.realRole)) {
+        return res.status(403).json({ error: "Acesso negado: parecer pedag\xF3gico \xE9 exclusivo para Dire\xE7\xE3o, Vice-Dire\xE7\xE3o e CGPG." });
+      }
       const {
         aluno,
         fechamentoNotas,
@@ -7476,7 +14332,7 @@ ${estagioDesejado && estagioDesejado !== "auto" ? `O operador solicitou explicit
       const presenca1506 = String(aluno.presenca_15_06 || "").trim();
       const presenca2606 = String(aluno.presenca_26_06 || "").trim();
       const atrasosCount = Number(aluno.atrasos || 0);
-      const tutor = String(aluno.tutor || aluno.tutor_2026 || "").trim() || "N\xE3o informado";
+      const tutor = String(aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "").trim() || "N\xE3o informado";
       const clube = String(aluno.clube || "").trim() || "N\xE3o informado";
       const eletiva = String(aluno.eletivas || aluno.eletiva || "").trim() || "N\xE3o informada";
       const protagonismo = String(aluno.protagonismo || "").trim() || "N\xE3o informado";
@@ -7726,24 +14582,26 @@ ${resumoDossieTexto ? `
 ${resumoDossieTexto}` : ""}
 --- FIM DO DOSSI\xCA ---`;
       const modelosDisponiveis = sortCandidatesByHealth([
-        { model: "gemini-3.1-flash-lite" },
-        { model: "gemini-4-hydrogen" }
+        { model: "gemini-helium" },
+        { model: "gemini-3.5-flash-lite" }
       ]).map((c) => c.model);
       let textoGerado = "";
       if (ai) {
         for (const modelo of modelosDisponiveis) {
           if (textoGerado && textoGerado.length > 50) break;
           try {
-            const configPayload = { systemInstruction };
-            if (modelo !== "gemini-4-hydrogen") {
-              configPayload.temperature = 0.5;
-            }
-            const response = await ai.models.generateContent({
-              model: modelo,
-              contents: promptUser,
-              config: configPayload
-            });
-            const txt = response.text ? response.text.trim() : "";
+            const interaction = await withGeminiTimeout(
+              ai.interactions.create({
+                model: modelo,
+                system_instruction: systemInstruction,
+                input: promptUser,
+                generation_config: { thinking_level: "low" },
+                store: false
+              }),
+              25e3,
+              modelo
+            );
+            const txt = String(interaction?.output_text || "").trim();
             if (txt && txt.length > 50) {
               textoGerado = txt;
               break;
@@ -7793,7 +14651,309 @@ ${resumoDossieTexto}` : ""}
       }
     }
   });
-  app.post("/api/ai/gravar-ata", async (req, res) => {
+  app2.get("/api/alunos/:ra/dossie-impressao", async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para imprimir o dossi\xEA." });
+      }
+      const raClean = String(req.params.ra || "").trim();
+      if (!raClean || raClean.length > 64) {
+        return res.status(400).json({ error: "RA inv\xE1lido." });
+      }
+      const dbInst = await getDatabase();
+      const raDigits = raClean.replace(/\D/g, "");
+      const raFilter = {
+        $or: [
+          { ra: raClean },
+          ...raDigits ? [{ ra: raDigits }, { ra: Number(raDigits) }] : [],
+          { id: raClean }
+        ]
+      };
+      const [atasDb, aeeEstudo, aeePei, aeePaee, aeeRelatorios] = await Promise.all([
+        dbInst.collection("atas_inteligentes").find({
+          $or: [{ "estudantes.ra": raClean }, { rasEstudantes: raClean }]
+        }).sort({ criadoEm: -1 }).limit(30).toArray().catch(() => []),
+        dbInst.collection("aee_estudo_caso").findOne(raFilter).catch(() => null),
+        dbInst.collection("aee_pei").findOne(raFilter).catch(() => null),
+        dbInst.collection("aee_paee").findOne(raFilter).catch(() => null),
+        dbInst.collection("aee_relatorio_bimestral").find(raFilter).sort({ atualizadoEm: -1 }).limit(8).toArray().catch(() => [])
+      ]);
+      return res.json({
+        atas: atasDb,
+        aee: {
+          estudo: aeeEstudo,
+          pei: aeePei,
+          paee: aeePaee,
+          relatorios: aeeRelatorios
+        }
+      });
+    } catch (err) {
+      console.error("\u274C Erro ao buscar complementos do dossi\xEA para impress\xE3o:", err?.message || err);
+      return res.status(500).json({ error: "Falha ao carregar dados complementares do dossi\xEA." });
+    }
+  });
+  app2.post("/api/ai/relatorio-pedagogico-dossie", async (req, res) => {
+    try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({
+          error: "Autentica\xE7\xE3o obrigat\xF3ria para elaborar Relat\xF3rio Pedag\xF3gico."
+        });
+      }
+      if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO", "SUPERVISOR_ENSINO"].includes(realUser.realRole)) {
+        return res.status(403).json({
+          error: "Acesso negado: Professores e perfis somente leitura n\xE3o podem elaborar ou acessar o Relat\xF3rio Pedag\xF3gico."
+        });
+      }
+      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          error: "Chave da API Gemini n\xE3o configurada no servidor (GEMINI_API_KEY)."
+        });
+      }
+      const {
+        ra = "",
+        alunoCliente = null,
+        observacoesEquipe = "",
+        perfilEstudante = "",
+        diagnosticoInfo = "",
+        finalidade = "Relat\xF3rio Pedag\xF3gico Completo",
+        incluirHistoricoAnterior = true
+      } = req.body || {};
+      const raClean = String(ra || alunoCliente?.ra || "").trim();
+      if (!raClean) {
+        return res.status(400).json({ error: "RA do estudante \xE9 obrigat\xF3rio." });
+      }
+      const dbInst = await getDatabase();
+      const raDigits = raClean.replace(/\D/g, "");
+      const raFilter = {
+        $or: [
+          { ra: raClean },
+          ...raDigits ? [{ ra: raDigits }, { ra: Number(raDigits) }] : [],
+          { id: raClean }
+        ]
+      };
+      const [alunoDb, ocorrenciasDb, buscaAtivaDb, atasDb, aeeEstudo, aeePei, aeePaee, aeeRel] = await Promise.all([
+        getDocFresh("alunos", raClean).catch(() => null),
+        dbInst.collection("ocorrencias").find(raFilter).sort({ data: -1, criadoEm: -1 }).limit(120).toArray().catch(() => []),
+        dbInst.collection("busca_ativa").find(raFilter).sort({ data: -1, criadoEm: -1 }).limit(60).toArray().catch(() => []),
+        dbInst.collection("atas_inteligentes").find({
+          $or: [
+            { "estudantes.ra": raClean },
+            { rasEstudantes: raClean }
+          ]
+        }).sort({ criadoEm: -1 }).limit(20).toArray().catch(() => []),
+        dbInst.collection("aee_estudo_caso").findOne(raFilter).catch(() => null),
+        dbInst.collection("aee_pei").findOne(raFilter).catch(() => null),
+        dbInst.collection("aee_paee").findOne(raFilter).catch(() => null),
+        dbInst.collection("aee_relatorio_bimestral").find(raFilter).sort({ atualizadoEm: -1 }).limit(4).toArray().catch(() => [])
+      ]);
+      const aluno = { ...alunoDb || {}, ...alunoCliente || {} };
+      const filtrarAno = (docItem) => {
+        if (incluirHistoricoAnterior) return true;
+        return docItem?.encerradoNaVirada !== true;
+      };
+      const ocorrenciasFiltradas = ocorrenciasDb.filter(filtrarAno);
+      const buscaAtivaFiltrada = buscaAtivaDb.filter(filtrarAno);
+      let atrasosCount = 0;
+      let disciplinaresCount = 0;
+      let tutoriasCount = 0;
+      let encaminhamentosCount = 0;
+      let saidasCount = 0;
+      const resumoOcorrencias = ocorrenciasFiltradas.slice(0, 45).map((o, i) => {
+        const tipoStr = String(o.tipo || o.categoria || "Registro");
+        const low = tipoStr.toLowerCase();
+        if (o.isAtraso || low.includes("atraso")) atrasosCount++;
+        else if (o.isTutoria || low.includes("tutoria")) tutoriasCount++;
+        else if (o.isDispensa || low.includes("sa\xEDda") || low.includes("dispensa")) saidasCount++;
+        else if (low.includes("encaminh")) encaminhamentosCount++;
+        else disciplinaresCount++;
+        const dt = String(o.data || o.criadoEm || "").slice(0, 10);
+        const enc = o.encaminhamento ? ` | Encaminhamento: ${String(o.encaminhamento).slice(0, 180)}` : "";
+        return `${i + 1}. [${dt}] (${tipoStr}) ${String(o.descricao || "").slice(0, 260)}${enc}`;
+      });
+      const resumoBuscaAtiva = buscaAtivaFiltrada.slice(0, 25).map((b, i) => {
+        const dt = String(b.data || b.criadoEm || "").slice(0, 10);
+        return `${i + 1}. [${dt}] ${b.meio || "Contato"} \xB7 Status: ${b.status || "Registrado"} \u2014 ${String(b.resumo || b.observacao || "").slice(0, 240)}`;
+      });
+      const resumoAtas = atasDb.slice(0, 10).map((a, i) => {
+        const dt = String(a.dataReuniao || a.criadoEm || "").slice(0, 10);
+        return `${i + 1}. [${dt}] Ata (${a.tipoAta || "Atendimento"}): ${String(a.resumoDossie || a.textoFinal || "").slice(0, 260)}`;
+      });
+      const boletimConsolidadoMap = /* @__PURE__ */ new Map();
+      const ensureDiscBoletim = (discNome) => {
+        const clean = String(discNome || "").trim();
+        const k = clean.toUpperCase();
+        if (!boletimConsolidadoMap.has(k)) boletimConsolidadoMap.set(k, { nome: clean });
+        return boletimConsolidadoMap.get(k);
+      };
+      if (aluno.fechamento_notas && typeof aluno.fechamento_notas === "object") {
+        const bimFieldMap = { "1B": "b1", "2B": "b2", "3B": "b3", "4B": "b4", FINAL: "final" };
+        for (const [bKey, fObj] of Object.entries(aluno.fechamento_notas)) {
+          const campo = bimFieldMap[String(bKey || "").toUpperCase().trim()];
+          if (!campo || !fObj?.disciplinas || typeof fObj.disciplinas !== "object") continue;
+          for (const [dKey, dVal] of Object.entries(fObj.disciplinas)) {
+            const row = ensureDiscBoletim(dVal?.nome || dKey);
+            const nota = dVal?.mencaoNota ?? dVal?.notaNum;
+            if (nota !== void 0 && nota !== null && String(nota).trim() && String(nota).trim() !== "-") {
+              row[campo] = String(nota).trim();
+            }
+          }
+        }
+      }
+      if (aluno.boletim && typeof aluno.boletim === "object") {
+        for (const [disc, vals] of Object.entries(aluno.boletim)) {
+          const row = ensureDiscBoletim(disc);
+          if (vals?.b1 ?? vals?.["1B"]) row.b1 = String(vals.b1 ?? vals["1B"]);
+          if (vals?.b2 ?? vals?.["2B"]) row.b2 = String(vals.b2 ?? vals["2B"]);
+          if (vals?.b3 ?? vals?.["3B"]) row.b3 = String(vals.b3 ?? vals["3B"]);
+          if (vals?.b4 ?? vals?.["4B"]) row.b4 = String(vals.b4 ?? vals["4B"]);
+          if (vals?.final ?? vals?.FINAL) row.final = String(vals.final ?? vals.FINAL);
+        }
+      }
+      const possuiBoletimConsolidado = boletimConsolidadoMap.size > 0;
+      const resumoBoletim = possuiBoletimConsolidado ? Array.from(boletimConsolidadoMap.values()).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")).map((r) => `${r.nome}: 1B=${r.b1 ?? "\u2014"}, 2B=${r.b2 ?? "\u2014"}, 3B=${r.b3 ?? "\u2014"}, 4B=${r.b4 ?? "\u2014"}${r.final ? `, Final=${r.final}` : ""}`).join("\n") : "Nenhuma nota bimestral lan\xE7ada no boletim at\xE9 o momento.";
+      const resumoAeePartes = [];
+      if (aeeEstudo) resumoAeePartes.push(`Estudo de Caso AEE: ${JSON.stringify(aeeEstudo).slice(0, 700)}`);
+      if (aeePei) resumoAeePartes.push(`PEI/AEE: ${JSON.stringify(aeePei).slice(0, 700)}`);
+      if (aeePaee) resumoAeePartes.push(`PAEE: ${JSON.stringify(aeePaee).slice(0, 700)}`);
+      if (aeeRel.length > 0) resumoAeePartes.push(`Relat\xF3rios Bimestrais AEE (${aeeRel.length}): ${JSON.stringify(aeeRel[0]).slice(0, 500)}`);
+      const systemInstruction = `Voc\xEA \xE9 um Especialista em Pedagogia Escolar, Gest\xE3o Educacional PEI (Programa Ensino Integral - SEDUC-SP) e Educa\xE7\xE3o Inclusiva da Escola Estadual Professor Cl\xF3vis de Lucca.
+Sua miss\xE3o \xE9 redigir um RELAT\xD3RIO PEDAG\xD3GICO OFICIAL completo, humanizado, t\xE9cnico, \xE9tico e fiel aos fatos com base EXCLUSIVAMENTE:
+1. Em todo o dossi\xEA real do estudante lido do sistema escolar.
+2. Nas observa\xE7\xF5es, perfil e diagn\xF3stico informados diretamente pela equipe escolar na solicita\xE7\xE3o.
+
+REGRAS OBRIGAT\xD3RIAS:
+- Jamais invente notas, datas, diagn\xF3sticos m\xE9dicos (CID), ocorr\xEAncias ou contatos que n\xE3o estejam nos dados fornecidos.
+- Se n\xE3o houver diagn\xF3stico cl\xEDnico/laudo informado, deixe claro que trata-se de observa\xE7\xE3o pedag\xF3gica escolar (sem patologizar ou diagnosticar clinicamente).
+- Integre de forma natural e respeitosa o que a equipe informou nos campos "Observa\xE7\xF5es da Equipe", "Perfil do Estudante" e "Diagn\xF3stico / Necessidades Espec\xEDficas" com as evid\xEAncias reais do dossi\xEA (frequ\xEAncia, boletim, ocorr\xEAncias, atrasos, tutoria, busca ativa, atas e AEE).
+- Escreva em portugu\xEAs formal claro, emp\xE1tico e pronto para documento oficial (sem usar asteriscos Markdown ** ou ### \u2014 use t\xEDtulos em CAIXA ALTA e par\xE1grafos bem organizados).
+- Jamais mencione intelig\xEAncia artificial, IA, algoritmo, modelo, sistema automatizado ou gera\xE7\xE3o autom\xE1tica em nenhuma parte do relat\xF3rio. O texto deve parecer redigido diretamente pela equipe escolar / gest\xE3o pedag\xF3gica.
+- Finalidade solicitada: ${finalidade}.
+
+ESTRUTURA OBRIGAT\xD3RIA DO RELAT\xD3RIO:
+CABE\xC7ALHO: ESCOLA ESTADUAL PROFESSOR CL\xD3VIS DE LUCCA (PEI - SEDUC/SP) - RELAT\xD3RIO PEDAG\xD3GICO
+1. IDENTIFICA\xC7\xC3O DO ESTUDANTE E CONTEXTO PEI (nome, RA, turma, segmento, situa\xE7\xE3o, tutor, clube, eletiva, projeto de vida, AEE/recomposi\xE7\xE3o)
+2. PERFIL DO ESTUDANTE, OBSERVA\xC7\xD5ES DA EQUIPE E DIAGN\xD3STICO / NECESSIDADES ESPEC\xCDFICAS (incorporando integralmente o que foi informado pela equipe e dados de AEE/dossi\xEA)
+3. TRAJET\xD3RIA ACAD\xCAMICA, FREQU\xCANCIA E PARTICIPA\xC7\xC3O (boletim, frequ\xEAncia, atrasos e engajamento)
+4. CONVIV\xCANCIA ESCOLAR, TUTORIA, BUSCA ATIVA E ATENDIMENTOS REALIZADOS (s\xEDntese cronol\xF3gica e objetiva de ocorr\xEAncias, tutorias, contatos com fam\xEDlia e atas)
+5. ENCAMINHAMENTOS, ESTRAT\xC9GIAS PEDAG\xD3GICAS E RECOMENDA\xC7\xD5ES (a\xE7\xF5es pr\xE1ticas para sala de aula, tutoria, fam\xEDlia e rede de apoio, adequadas \xE0 finalidade "${finalidade}")
+FECHAMENTO COM CAMPO DE DATA E ASSINATURA DA EQUIPE ESCOLAR.`;
+      const dossieConsolidado = `=== DADOS DO DOSSI\xCA DO ESTUDANTE ===
+Nome: ${aluno.nome || "N\xE3o informado"}
+RA: ${raClean}
+Turma: ${aluno.turma || "N\xE3o informada"} | Segmento: ${aluno.segmento || "N\xE3o informado"} | Situa\xE7\xE3o: ${aluno.situacao || aluno.status || "ATIVO"}
+Data de Nascimento: ${aluno.dataNascimento || "N\xE3o informada"}
+Respons\xE1vel Legal: ${aluno.responsavel || "N\xE3o informado"} | Telefone: ${aluno.telefone || "N\xE3o informado"}
+Tutor: ${aluno.tutor_2027 || aluno.tutor || aluno.tutor2026 || "N\xE3o atribu\xEDdo"}
+Clube Juvenil: ${aluno.clubeJuvenil || aluno.clube || "N\xE3o informado"}
+Eletiva: ${aluno.eletiva || aluno.eletivas || "N\xE3o informada"}
+Projeto de Vida: ${aluno.projetoVida || aluno.projeto_vida || aluno.pv || "N\xE3o informado"}
+Protagonismo Juvenil: ${aluno.protagonismo || "N\xE3o informado"}
+P\xFAblico-Alvo AEE: ${aluno.aee === true || String(aluno.aee).toUpperCase() === "SIM" ? "SIM" : "N\xC3O"}
+Recomposi\xE7\xE3o da Aprendizagem: ${aluno.recomposicao === true || String(aluno.recomposicao).toUpperCase() === "SIM" ? "SIM" : "N\xC3O"}
+Frequ\xEAncia Registrada: ${aluno.frequenciaAtual ?? aluno.frequenciaSed ?? aluno.frequencia ?? "Sem informa\xE7\xE3o no per\xEDodo atual"}
+Observa\xE7\xF5es Pedag\xF3gicas Cadastradas no Dossi\xEA: ${aluno.observacoes || "Nenhuma observa\xE7\xE3o pr\xE9via cadastrada."}
+
+=== INFORMA\xC7\xD5ES INCLU\xCDDAS AGORA PELA EQUIPE / PROFESSOR ===
+\u2022 Observa\xE7\xF5es sobre o estudante: ${String(observacoesEquipe || "").trim() || "N\xE3o informadas nesta solicita\xE7\xE3o."}
+\u2022 Perfil do estudante: ${String(perfilEstudante || "").trim() || "N\xE3o informado nesta solicita\xE7\xE3o."}
+\u2022 Diagn\xF3stico / Laudo / Necessidades espec\xEDficas: ${String(diagnosticoInfo || "").trim() || "N\xE3o informado nesta solicita\xE7\xE3o."}
+
+=== BOLETIM ESCOLAR ===
+${resumoBoletim}
+
+=== RESUMO QUANTITATIVO DO HIST\xD3RICO (${incluirHistoricoAnterior ? "Inclui anos anteriores" : "Ano letivo vigente"}) ===
+Total de registros: ${ocorrenciasFiltradas.length} (Disciplinares/Rotina: ${disciplinaresCount}, Atrasos: ${atrasosCount}, Tutorias: ${tutoriasCount}, Sa\xEDdas/Dispensas: ${saidasCount}, Encaminhamentos: ${encaminhamentosCount})
+Contatos de Busca Ativa: ${buscaAtivaFiltrada.length} | Atas vinculadas: ${atasDb.length}
+
+=== OCORR\xCANCIAS, TUTORIAS E REGISTROS ===
+${resumoOcorrencias.length > 0 ? resumoOcorrencias.join("\n") : "Nenhum registro de ocorr\xEAncia ou tutoria encontrado."}
+
+=== HIST\xD3RICO DE BUSCA ATIVA ===
+${resumoBuscaAtiva.length > 0 ? resumoBuscaAtiva.join("\n") : "Nenhum contato de Busca Ativa registrado."}
+
+=== ATAS E ATENDIMENTOS ===
+${resumoAtas.length > 0 ? resumoAtas.join("\n") : "Nenhuma ata vinculada."}
+
+=== REGISTROS DE AEE ===
+${resumoAeePartes.length > 0 ? resumoAeePartes.join("\n") : "Nenhum documento AEE espec\xEDfico cadastrado."}
+
+Data de emiss\xE3o: ${(/* @__PURE__ */ new Date()).toLocaleDateString("pt-BR")} | Solicitado por: ${realUser.nome || realUser.email} (${realUser.realRole})`;
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+      });
+      const candidatosRel = sortCandidatesByHealth([
+        { model: "gemini-helium", thinkingLevel: "low", timeoutMs: 3e4 },
+        { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal", timeoutMs: 25e3 }
+      ]);
+      let relatorioTexto = "";
+      let modeloUsado = "";
+      let ultimoErro = null;
+      for (const cand of candidatosRel) {
+        try {
+          const interaction = await withGeminiTimeout(
+            ai.interactions.create({
+              model: cand.model,
+              system_instruction: systemInstruction,
+              input: dossieConsolidado,
+              generation_config: { thinking_level: cand.thinkingLevel },
+              store: false
+            }),
+            cand.timeoutMs,
+            cand.model
+          );
+          const rawOutputText = String(interaction?.output_text || "").trim() || (Array.isArray(interaction?.outputs) ? interaction.outputs.filter((o) => o?.type === "text" && o?.text).map((o) => String(o.text)).join("\n") : "");
+          const out = limparMarkdownParaPlainText(rawOutputText);
+          if (out && out.length > 80) {
+            relatorioTexto = out;
+            modeloUsado = cand.model;
+            clearGeminiModelHealth(cand.model);
+            break;
+          }
+        } catch (errModel) {
+          ultimoErro = errModel;
+          if (isGeminiQuotaError(errModel)) {
+            markGeminiModelQuotaExhausted(cand.model, errModel);
+          } else if (isTransientGeminiError(errModel)) {
+            markGeminiModelCooldown(cand.model, 2e4);
+          }
+          console.warn(`[API AI Relat\xF3rio Dossi\xEA] Falha em ${cand.model}:`, errModel?.message);
+        }
+      }
+      if (!relatorioTexto) {
+        const statusErr = isGeminiQuotaError(ultimoErro) ? 429 : isTransientGeminiError(ultimoErro) ? 503 : 502;
+        const msgErr = isGeminiQuotaError(ultimoErro) ? "Limite tempor\xE1rio da API de IA atingido. Aguarde alguns instantes e tente novamente." : isTransientGeminiError(ultimoErro) ? "Servi\xE7o de IA temporariamente inst\xE1vel. Tente novamente em alguns segundos." : "N\xE3o foi poss\xEDvel gerar o relat\xF3rio pedag\xF3gico com a IA no momento.";
+        return res.status(statusErr).json({
+          error: msgErr,
+          details: String(ultimoErro?.message || "")
+        });
+      }
+      res.json({
+        success: true,
+        relatorio: relatorioTexto,
+        modelo: modeloUsado,
+        resumoLeitura: {
+          ocorrenciasLidas: ocorrenciasFiltradas.length,
+          buscaAtivaLida: buscaAtivaFiltrada.length,
+          atasLidas: atasDb.length,
+          possuiBoletim: possuiBoletimConsolidado,
+          possuiAee: resumoAeePartes.length > 0
+        },
+        geradoEm: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    } catch (err) {
+      console.error("[API AI Relat\xF3rio Dossi\xEA] Erro:", err?.message);
+      const statusErr = isGeminiQuotaError(err) ? 429 : isTransientGeminiError(err) ? 503 : 500;
+      res.status(statusErr).json({
+        error: "Erro ao gerar relat\xF3rio pedag\xF3gico com IA.",
+        details: err?.message
+      });
+    }
+  });
+  app2.post("/api/ai/gravar-ata", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
@@ -7882,19 +15042,32 @@ Processe o \xE1udio em anexo, diferencie todas as vozes e retorne o JSON estrutu
           data: cleanBase64
         }
       };
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: [
-          {
-            role: "user",
-            parts: [audioPart, { text: promptSystem + "\n\n" + promptUser }]
-          }
-        ],
-        config: {
-          responseMimeType: "application/json"
+      let responseText = "";
+      let lastAudioErr = null;
+      for (const modeloAudio of ["gemini-helium", "gemini-3.5-flash-lite"]) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modeloAudio,
+            contents: [
+              {
+                role: "user",
+                parts: [audioPart, { text: promptSystem + "\n\n" + promptUser }]
+              }
+            ],
+            config: {
+              responseMimeType: "application/json"
+            }
+          });
+          responseText = response.text || "";
+          if (responseText.trim()) break;
+        } catch (mErr) {
+          lastAudioErr = mErr;
+          console.warn(`[API AI Gravar Ata] Modelo ${modeloAudio} falhou:`, mErr?.message);
         }
-      });
-      const responseText = response.text || "{}";
+      }
+      if (!responseText.trim()) {
+        throw lastAudioErr || new Error("N\xE3o foi poss\xEDvel processar o \xE1udio com a IA.");
+      }
       const cleanJsonStr = responseText.replace(/```json/gi, "").replace(/```/g, "").trim();
       let parsed = JSON.parse(cleanJsonStr);
       res.json({
@@ -7910,7 +15083,7 @@ Processe o \xE1udio em anexo, diferencie todas as vozes e retorne o JSON estrutu
     }
   });
   const limparMarkdownParaPlainText = (txt) => String(txt || "").replace(/^```[\s\S]*?\n/, "").replace(/```$/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\*([^*]+)\*/g, "$1").replace(/^#{1,6}\s+/gm, "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  app.post("/api/ai/estruturar-ata", async (req, res) => {
+  app2.post("/api/ai/estruturar-ata", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
@@ -8098,8 +15271,8 @@ ${String(notasBrutas).trim()}`;
         return { textoAtaLimpo: textoAtaLimpo2, resumoLimpo: resumoLimpo2 };
       };
       const ataCandidatesBase = [
-        { model: "gemini-3.1-flash-lite", timeoutMs: 16e3 },
-        { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22e3 }
+        { model: "gemini-helium", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 2e4 },
+        { model: "gemini-3.5-flash-lite", timeoutMs: 18e3 }
       ];
       const ataCandidates = sortCandidatesByHealth(ataCandidatesBase);
       const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -8373,7 +15546,7 @@ ${String(notasBrutas).trim()}`;
       });
     }
   });
-  app.post("/api/atas/salvar", async (req, res) => {
+  app2.post("/api/atas/salvar", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
@@ -8415,8 +15588,8 @@ ${String(notasBrutas).trim()}`;
         const aiResumo = getSharedGeminiClient();
         if (aiResumo) {
           const resumoModels = sortCandidatesByHealth([
-            { model: "gemini-3.1-flash-lite" },
-            { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW }
+            { model: "gemini-3.5-flash-lite" },
+            { model: "gemini-helium", thinkingLevel: ThinkingLevel.LOW }
           ]);
           for (const rc of resumoModels) {
             try {
@@ -8488,6 +15661,13 @@ ${textoFinal.slice(0, 3500)}`,
       };
       const savedAta = await addDoc("atas_escolares", ataPayload);
       const db = await getDatabase();
+      const cfgAnoAta = await obterAnoLetivoConfigServer(db);
+      const anoLetivoAta = cfgAnoAta.anoLetivo;
+      await db.collection("atas_escolares").updateOne(
+        { id: savedAta.id },
+        { $set: { anoLetivo: anoLetivoAta } }
+      ).catch(() => {
+      });
       const alunosAtualizados = [];
       const ocorrenciasCriadas = [];
       if (estudantesEfetivos.length > 0) {
@@ -8520,6 +15700,7 @@ ${textoFinal.slice(0, 3500)}`,
               turma: turmaResolvida.toUpperCase(),
               tipo: `Ata de ${tipoAta}`,
               origem: "ATA_ESCOLAR",
+              anoLetivo: anoLetivoAta,
               descricao: resumoConversa ? `${resumoConversa}` : anotacaoCurta,
               encaminhamento: `Registrado via Gerador de Atas (${dataBR}${horarioAta ? ` \xE0s ${horarioAta}` : ""} \xB7 Ref.: ${savedAta.id}).`,
               data: `${hojeIso}T${horaVal}:00`,
@@ -8638,18 +15819,6 @@ ${linhaFunc}` : linhaFunc;
           }
         }
       }
-      try {
-        await addDoc("logs_auditoria", {
-          modulo: "Gerador de Atas",
-          acao: "CRIAR",
-          descricao: `Ata de ${tipoAta} lavrada em ${dataBR} (${alunosAtualizados.length} estudante(s) e ${funcionariosAtualizados.length} funcion\xE1rio(s) integrados ao dossi\xEA).`,
-          usuarioNome: realUser.nome || realUser.email,
-          usuarioEmail: realUser.email,
-          usuarioCargo: realUser.realRole,
-          dataHora: nowIso
-        });
-      } catch {
-      }
       if (alunosAtualizados.length > 0) {
         invalidateCollectionCache("alunos");
         emitRealtimeChange("alunos", void 0, "batch");
@@ -8676,7 +15845,7 @@ ${linhaFunc}` : linhaFunc;
       });
     }
   });
-  app.post("/api/admin/limpar-falsos-atrasos", async (req, res) => {
+  app2.post("/api/admin/limpar-falsos-atrasos", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
@@ -8697,7 +15866,7 @@ ${linhaFunc}` : linhaFunc;
       });
     }
   });
-  app.post("/api/admin/migrar-gatilhos-tutor", async (req, res) => {
+  app2.post("/api/admin/migrar-gatilhos-tutor", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
@@ -8718,8 +15887,15 @@ ${linhaFunc}` : linhaFunc;
       });
     }
   });
-  app.post("/api/ai/boletim-diario", async (req, res) => {
+  app2.post("/api/ai/boletim-diario", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para gerar boletim di\xE1rio." });
+      }
+      if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO"].includes(realUser.realRole)) {
+        return res.status(403).json({ error: "Acesso negado: boletim di\xE1rio restrito \xE0 Gest\xE3o, PAAC e Secretaria." });
+      }
       const {
         data,
         turno = "Manh\xE3",
@@ -8977,8 +16153,8 @@ Voc\xEA deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
 }
 `;
       const modelosDisponiveis = sortCandidatesByHealth([
-        { model: "gemini-3.1-flash-lite" },
-        { model: "gemini-4-hydrogen" }
+        { model: "gemini-3.5-flash-lite" },
+        { model: "gemini-helium" }
       ]).map((c) => c.model);
       let jsonResult;
       let sucesso = false;
@@ -8990,9 +16166,6 @@ Voc\xEA deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
               systemInstruction,
               responseMimeType: "application/json"
             };
-            if (modelo !== "gemini-4-hydrogen") {
-              configPayload.temperature = 0.2;
-            }
             const generatePromise = ai.models.generateContent({
               model: modelo,
               contents: promptUser,
@@ -9156,15 +16329,27 @@ ${linhasSaidas.join("\n")}`
       }
     }
   });
-  app.post("/api/ai/analise-comportamental-2027", async (req, res) => {
+  app2.post("/api/ai/analise-comportamental-2027", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para an\xE1lise comportamental." });
+      }
+      if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO"].includes(realUser.realRole)) {
+        return res.status(403).json({ error: "Acesso negado: an\xE1lise comportamental restrita \xE0 Gest\xE3o, PAAC e Secretaria." });
+      }
+      let anoVigFallback = String((/* @__PURE__ */ new Date()).getFullYear());
+      try {
+        anoVigFallback = String((await obterAnoLetivoConfigServer(await getDatabase())).anoLetivo);
+      } catch {
+      }
       const {
         turma = "TODAS",
         dataReferencia = (/* @__PURE__ */ new Date()).toISOString().split("T")[0],
         chamadaHoje = [],
         estatisticas = {},
         historicoResumo = null,
-        anoLetivoAlvo = "2027"
+        anoLetivoAlvo = anoVigFallback
       } = req.body;
       const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
       const ai = apiKey ? new GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } }) : null;
@@ -9254,17 +16439,24 @@ AMOSTRA DE ALUNOS COM AS 3 M\xC9TRICAS DE FALTAS:
 ${JSON.stringify(amostraEstudantes, null, 2)}
 
 Analise os padr\xF5es comportamentais, destaque a 3\xAA m\xE9trica de faltas efetivas e projete os planos de a\xE7\xE3o preventiva para ${anoLetivoAlvo}.`;
-          const response = await ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: promptUser,
-            config: {
-              systemInstruction: promptSistema,
-              responseMimeType: "application/json"
+          for (const modeloAnalise of ["gemini-helium", "gemini-3.5-flash-lite"]) {
+            try {
+              const response = await ai.models.generateContent({
+                model: modeloAnalise,
+                contents: promptUser,
+                config: {
+                  systemInstruction: promptSistema,
+                  responseMimeType: "application/json"
+                }
+              });
+              const rawText = response.text ? response.text.trim() : "";
+              const cleanJson = rawText.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+              jsonResult = JSON.parse(cleanJson);
+              if (jsonResult && jsonResult.diagnosticoGeral) break;
+            } catch (mErr) {
+              console.warn(`[API AI Analise 2027] Modelo ${modeloAnalise} falhou:`, mErr?.message);
             }
-          });
-          const rawText = response.text ? response.text.trim() : "";
-          const cleanJson = rawText.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
-          jsonResult = JSON.parse(cleanJson);
+          }
         } catch (geminiErr) {
           console.warn("[API AI Analise 2027] Falha no Gemini, alternando para conting\xEAncia determin\xEDstica:", geminiErr.message);
         }
@@ -9293,8 +16485,15 @@ Analise os padr\xF5es comportamentais, destaque a 3\xAA m\xE9trica de faltas efe
       res.status(500).json({ error: "Erro ao processar an\xE1lise comportamental com IA", details: err.message });
     }
   });
-  app.post("/api/ai/analise-busca-ativa-segmentos", async (req, res) => {
+  app2.post("/api/ai/analise-busca-ativa-segmentos", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para an\xE1lise de Busca Ativa." });
+      }
+      if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO"].includes(realUser.realRole)) {
+        return res.status(403).json({ error: "Acesso negado: an\xE1lise de Busca Ativa restrita \xE0 Gest\xE3o, PAAC e Secretaria." });
+      }
       const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
@@ -9405,15 +16604,19 @@ Analise os padr\xF5es comportamentais, destaque a 3\xAA m\xE9trica de faltas efe
         ensinoFundamental,
         ensinoMedio
       };
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: `Analise os dados reais de frequ\xEAncia/presen\xE7a, faltas consecutivas, maiores atrasos registrados, \xFAltimos contatos com respons\xE1veis e encaminhamentos (Conselho Tutelar, Minist\xE9rio P\xFAblico, SED) da E.E. Professor Cl\xF3vis de Lucca (PEI - S\xE3o Paulo), separando rigorosamente Ensino Fundamental e Ensino M\xE9dio para orientar a Busca Ativa di\xE1ria.
+      let rawText = "";
+      let lastSegErr = null;
+      for (const modeloSeg of ["gemini-helium", "gemini-3.5-flash-lite"]) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modeloSeg,
+            contents: `Analise os dados reais de frequ\xEAncia/presen\xE7a, faltas consecutivas, maiores atrasos registrados, \xFAltimos contatos com respons\xE1veis e encaminhamentos (Conselho Tutelar, Minist\xE9rio P\xFAblico, SED) da E.E. Professor Cl\xF3vis de Lucca (PEI - S\xE3o Paulo), separando rigorosamente Ensino Fundamental e Ensino M\xE9dio para orientar a Busca Ativa di\xE1ria.
 
 DADOS CONSOLIDADOS:
 ${JSON.stringify(dadosCompactos)}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction: `Voc\xEA \xE9 especialista em Gest\xE3o Escolar e Busca Ativa (SEDUC-SP / PEI).
+            config: {
+              ...modeloSeg === "gemini-helium" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {},
+              systemInstruction: `Voc\xEA \xE9 especialista em Gest\xE3o Escolar e Busca Ativa (SEDUC-SP / PEI).
 Regras obrigat\xF3rias:
 - Baseie-se estritamente nos n\xFAmeros, turmas, estudantes, RAs, \xFAltimos contatos e encaminhamentos fornecidos no JSON de entrada. Jamais invente nomes, RAs, datas ou contatos.
 - Ajude operacionalmente a equipe a executar a Busca Ativa nas TR\xCAS frentes: (1) Faltas consecutivas e baixa presen\xE7a, (2) Maiores atrasos registrados, e (3) Follow-up de contatos com respons\xE1veis e encaminhamentos formais.
@@ -9425,27 +16628,34 @@ Regras obrigat\xF3rias:
 - Separe com clareza Ensino Fundamental (6\xBA ao 9\xBA ano) e Ensino M\xE9dio (1\xAA \xE0 3\xAA s\xE9rie).
 - Se n\xE3o houver casos cr\xEDticos em uma lista (ex: atrasos ou faltas em um segmento), retorne a lista vazia [] e explique brevemente no panorama.
 - Seja objetivo, claro e pronto para a\xE7\xE3o imediata.`,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              resumoExecutivo: {
-                type: Type.STRING,
-                description: "Vis\xE3o executiva geral da escola (presen\xE7a, faltas consecutivas, atrasos e situa\xE7\xE3o dos contatos/encaminhamentos) em 2 a 3 frases objetivas."
-              },
-              comparativoEntreSegmentos: {
-                type: Type.STRING,
-                description: "Compara\xE7\xE3o direta destacando onde priorizar busca ativa de faltas, de atrasos e de cobran\xE7a de retornos entre Ensino Fundamental e Ensino M\xE9dio."
-              },
-              ensinoFundamental: segmentSchema,
-              ensinoMedio: segmentSchema
-            },
-            required: ["resumoExecutivo", "comparativoEntreSegmentos", "ensinoFundamental", "ensinoMedio"]
-          }
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  resumoExecutivo: {
+                    type: Type.STRING,
+                    description: "Vis\xE3o executiva geral da escola (presen\xE7a, faltas consecutivas, atrasos e situa\xE7\xE3o dos contatos/encaminhamentos) em 2 a 3 frases objetivas."
+                  },
+                  comparativoEntreSegmentos: {
+                    type: Type.STRING,
+                    description: "Compara\xE7\xE3o direta destacando onde priorizar busca ativa de faltas, de atrasos e de cobran\xE7a de retornos entre Ensino Fundamental e Ensino M\xE9dio."
+                  },
+                  ensinoFundamental: segmentSchema,
+                  ensinoMedio: segmentSchema
+                },
+                required: ["resumoExecutivo", "comparativoEntreSegmentos", "ensinoFundamental", "ensinoMedio"]
+              }
+            }
+          });
+          rawText = (response.text || "").trim();
+          if (rawText) break;
+        } catch (segErr) {
+          lastSegErr = segErr;
+          console.warn(`[API AI Busca Ativa Segmentos] Modelo ${modeloSeg} falhou:`, segErr?.message);
         }
-      });
-      const rawText = (response.text || "").trim();
+      }
       if (!rawText) {
+        if (lastSegErr) throw lastSegErr;
         return res.status(502).json({
           error: "A API Gemini retornou uma resposta vazia.",
           details: "Tente novamente em alguns instantes."
@@ -9479,11 +16689,23 @@ Regras obrigat\xF3rias:
       });
     }
   });
-  app.post("/api/ai/mensagem-faltosos-dia", async (req, res) => {
+  app2.post("/api/ai/mensagem-faltosos-dia", async (req, res) => {
     try {
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({ error: "Autentica\xE7\xE3o obrigat\xF3ria para gerar comunicado di\xE1rio." });
+      }
+      if (["PROFESSOR", "PROF_AEE", "PROF_RECOMPOSICAO"].includes(realUser.realRole)) {
+        return res.status(403).json({ error: "Acesso negado: comunicado di\xE1rio restrito \xE0 Gest\xE3o, PAAC e Secretaria." });
+      }
+      let anoVigDefault = String((/* @__PURE__ */ new Date()).getFullYear());
+      try {
+        anoVigDefault = String((await obterAnoLetivoConfigServer(await getDatabase())).anoLetivo);
+      } catch {
+      }
       const {
         data = (/* @__PURE__ */ new Date()).toISOString().split("T")[0],
-        anoLetivo = "2026",
+        anoLetivo = anoVigDefault,
         turma = "TODAS",
         estatisticas = {},
         faltososPorTurma = {},
@@ -9521,17 +16743,24 @@ REGRAS ESTRITAS (INVIOL\xC1VEIS):
 - Estudantes Atrasados por Turma (nomes j\xE1 sanitizados LGPD): ${JSON.stringify(atrasadosPorTurma)}
 - Alertas de Reincid\xEAncia / Faltas Consecutivas (mencionar orienta\xE7\xE3o geral sem expor nome individual com estigma): ${JSON.stringify(faltasConsecutivasAlerta)}
 - Alertas de Reincid\xEAncia / Atrasos em Dias Seguidos (mencionar acolhimento perguntando \xE0s fam\xEDlias se houve algum imprevisto, sem expor nome com estigma): ${JSON.stringify(atrasosConsecutivosAlerta)}`;
-          const response = await ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: promptUser,
-            config: {
-              systemInstruction: promptSistema
+          for (const modeloMsg of ["gemini-helium", "gemini-3.5-flash-lite"]) {
+            try {
+              const response = await ai.models.generateContent({
+                model: modeloMsg,
+                contents: promptUser,
+                config: {
+                  systemInstruction: promptSistema
+                }
+              });
+              const textOut = response.text ? response.text.trim() : "";
+              if (textOut && textOut.length > 40) {
+                mensagemGerada = textOut;
+                origem = "gemini";
+                break;
+              }
+            } catch (mErr) {
+              console.warn(`[API AI Mensagem Faltosos] Modelo ${modeloMsg} falhou:`, mErr?.message);
             }
-          });
-          const textOut = response.text ? response.text.trim() : "";
-          if (textOut && textOut.length > 40) {
-            mensagemGerada = textOut;
-            origem = "gemini";
           }
         } catch (geminiErr) {
           console.warn("[API AI Mensagem Faltosos] Falha no Gemini, usando modelo determin\xEDstico:", geminiErr.message);
@@ -9565,7 +16794,7 @@ REGRAS ESTRITAS (INVIOL\xC1VEIS):
       });
     }
   });
-  app.post("/api/ai/resumir-apoio-presencial", async (req, res) => {
+  app2.post("/api/ai/resumir-apoio-presencial", async (req, res) => {
     try {
       const realUser = await resolveRealAuthenticatedUser(req);
       if (!realUser) {
@@ -9670,8 +16899,8 @@ REGRAS PARA O RESUMINHO ("resumo"):
         return status === 429 || raw.includes('"code":429') || raw.includes("RESOURCE_EXHAUSTED") || lower.includes("quota") || lower.includes("rate limit");
       };
       const apoioCandidatesBase = [
-        { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22e3 },
-        { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32e3 }
+        { model: "gemini-3.5-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22e3 },
+        { model: "gemini-helium", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32e3 }
       ];
       const apoioResponseSchema = {
         type: Type.OBJECT,
@@ -10546,7 +17775,7 @@ Equipe de Media\xE7\xE3o e Gest\xE3o Escolar - E.E. Cl\xF3vis de Lucca`,
     const turma = String(aluno.turma || aluno.serie || "").trim();
     const freq = String(aluno.frequencia_atual || aluno.presenca_anual || aluno.presenca || "em acompanhamento").trim();
     const atrasosCount = Number(aluno.atrasos || 0);
-    const tutor = String(aluno.tutor || aluno.tutor_2026 || "").trim();
+    const tutor = String(aluno.tutor || aluno.tutor_2027 || aluno.tutor_2026 || "").trim();
     const eletiva = String(aluno.eletivas || aluno.eletiva || "").trim();
     const clube = String(aluno.clube || "").trim();
     const pv = String(aluno.projeto_vida_2026 || aluno.projeto_vida || aluno.pv || aluno.sonhos || "").trim();
@@ -10633,15 +17862,31 @@ Equipe de Media\xE7\xE3o e Gest\xE3o Escolar - E.E. Cl\xF3vis de Lucca`,
 
 ${par2}`;
   }
-  const distPath = path.join(process.cwd(), "dist");
-  const hasDist = fs.existsSync(path.join(distPath, "index.html"));
+  registerEquipamentosRoutes(app2, {
+    resolveRealAuthenticatedUser,
+    normalizarRoleBackend
+  });
+  app2.use("/api", (req, res) => {
+    res.status(404).json({
+      error: `Rota de API n\xE3o encontrada: ${req.method} ${req.originalUrl}`
+    });
+  });
+  return app2;
+}
+var app = createApp();
+var server_default = app;
+async function startServer() {
+  const PORT = Number(process.env.PORT) || 3e3;
+  const distPath = path2.join(process.cwd(), "dist");
+  const hasDist = fs2.existsSync(path2.join(distPath, "index.html"));
   const isProduction = process.env.NODE_ENV === "production" || Boolean(process.env.RENDER) || hasDist && process.env.NODE_ENV !== "development";
   if (isProduction && hasDist) {
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    app.get("*", (_req, res) => {
+      res.sendFile(path2.join(distPath, "index.html"));
     });
   } else {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true, host: "0.0.0.0", port: PORT, hmr: false },
       appType: "spa"
@@ -10651,6 +17896,7 @@ ${par2}`;
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[Servidor Cl\xF3vis] Rodando na porta ${PORT} com suporte oficial ao MongoDB Atlas`);
     prewarmCache().catch((err) => console.warn("[MongoDB Prewarm] Erro inicial:", err?.message || err)).finally(async () => {
+      ensureEquipamentosBaseSeeded().catch((err) => console.warn("[Equipamentos Seed] Aviso:", err?.message || err));
       try {
         const db = await getDatabase();
         const metaCol = db.collection("sistema_meta");
@@ -10672,4 +17918,17 @@ ${par2}`;
     });
   });
 }
-startServer();
+process.on("unhandledRejection", (reason) => {
+  console.error("[Servidor Cl\xF3vis] Rejei\xE7\xE3o de Promise capturada com seguran\xE7a:", reason);
+});
+if (!IS_VERCEL) {
+  startServer().catch((err) => {
+    console.error("[Servidor Cl\xF3vis] Falha ao iniciar o servidor:", err);
+    process.exit(1);
+  });
+}
+export {
+  app,
+  createApp,
+  server_default as default
+};

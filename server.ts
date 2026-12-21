@@ -5,7 +5,6 @@ import fs from 'fs';
 import crypto from 'crypto';
 import zlib from 'zlib';
 import compression from 'compression';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { ObjectId } from 'mongodb';
 
@@ -1474,9 +1473,11 @@ async function authorizeDbOperation(
   return { allowed: true, status: 200, message: 'OK' };
 }
 
-async function startServer() {
+const IS_VERCEL = Boolean(process.env.VERCEL);
+
+export function createApp(): express.Express {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  app.set('trust proxy', 1);
 
   // Compressão GZIP para payloads rápidos sobre a rede (desativada em rotas SSE para streaming imediato)
   app.use(compression({
@@ -1697,11 +1698,12 @@ async function startServer() {
     const clientEntry = { id: clientId, res };
     realtimeSseClients.add(clientEntry);
 
-    res.write('retry: 2500\n');
+    res.write(IS_VERCEL ? 'retry: 30000\n' : 'retry: 2500\n');
     const helloPayload = {
       seq: realtimeGlobalSeq,
       versions: realtimeCollectionVersions,
-      serverTime: Date.now()
+      serverTime: Date.now(),
+      serverless: IS_VERCEL
     };
     res.write(`event: connected\ndata: ${JSON.stringify(helloPayload)}\n\n`);
 
@@ -1722,6 +1724,13 @@ async function startServer() {
 
     if (typeof (res as any).flush === 'function') {
       (res as any).flush();
+    }
+
+    // Em Serverless Functions (Vercel), encerrar o stream logo após o handshake evita timeout 504
+    if (IS_VERCEL) {
+      realtimeSseClients.delete(clientEntry);
+      res.end();
+      return;
     }
 
     const heartbeat = setInterval(() => {
@@ -14456,6 +14465,22 @@ Direção e Equipe Gestora`;
     normalizarRoleBackend
   });
 
+  // Fallback JSON explícito para rotas /api/* inexistentes
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: `Rota de API não encontrada: ${req.method} ${req.originalUrl}`
+    });
+  });
+
+  return app;
+}
+
+export const app = createApp();
+export default app;
+
+async function startServer() {
+  const PORT = Number(process.env.PORT) || 3000;
+
   // ==========================================
   // INTEGRAÇÃO COM O VITE (DESENVOLVIMENTO E PRODUÇÃO)
   // ==========================================
@@ -14469,6 +14494,7 @@ Direção e Equipe Gestora`;
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, host: '0.0.0.0', port: PORT, hmr: false },
       appType: 'spa',
@@ -14512,7 +14538,9 @@ process.on('unhandledRejection', (reason) => {
   console.error('[Servidor Clóvis] Rejeição de Promise capturada com segurança:', reason);
 });
 
-startServer().catch((err) => {
-  console.error('[Servidor Clóvis] Falha ao iniciar o servidor:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL) {
+  startServer().catch((err) => {
+    console.error('[Servidor Clóvis] Falha ao iniciar o servidor:', err);
+    process.exit(1);
+  });
+}
