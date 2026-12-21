@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Regras para a Coleção de Equipamentos
+    match /equipamentos/{equipamentoId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn();
+    }
+
+    // Regras para a Coleção de Kits
+    match /kits/{kitId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn();
+    }
+
+    // Regras para a Coleção de Empréstimos e Agendamentos
+    match /emprestimos/{emprestimoId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn();
+    }
+
+    // Regras para a Coleção de Usuários / Operadores
+    match /usuarios/{usuarioId} {
+      allow read: if isSignedIn() || true;
+      allow write: if isSignedIn();
+    }
+
+    // Fallback para qualquer outra coleção
+    match /{document=**} {
+      allow read, write: if isSignedIn();
+    }
+  }
+}
+

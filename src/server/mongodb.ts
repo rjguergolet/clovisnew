@@ -107,7 +107,15 @@ async function ensurePerformanceIndexes(db: Db): Promise<void> {
       db.collection('clovis_cadastro_professores').createIndex({ id: 1 }, { background: true }),
       db.collection('clovis_horarios_cache').createIndex({ id: 1 }, { background: true }),
       db.collection('clovis_horarios_cache').createIndex({ turma: 1 }, { background: true }),
-      db.collection('clovis_horarios_cache').createIndex({ professor: 1 }, { background: true })
+      db.collection('clovis_horarios_cache').createIndex({ professor: 1 }, { background: true }),
+      db.collection('equipamentos').createIndex({ categoria: 1, statusEquipamento: 1 }, { background: true }),
+      db.collection('equipamentos').createIndex({ numeroSerie: 1 }, { background: true }),
+      db.collection('equipamentos').createIndex({ usoPermanente: 1 }, { background: true }),
+      db.collection('equipamentos_kits').createIndex({ status: 1, nome: 1 }, { background: true }),
+      db.collection('equipamentos_emprestimos').createIndex({ status: 1, dataRetirada: 1, dataDevolucao: 1 }, { background: true }),
+      db.collection('equipamentos_emprestimos').createIndex({ equipamentoId: 1, status: 1 }, { background: true }),
+      db.collection('equipamentos_emprestimos').createIndex({ recorrenciaId: 1 }, { background: true }),
+      db.collection('equipamentos_emprestimos').createIndex({ dataDevolucaoReal: -1 }, { background: true })
     ]);
   } catch (_) {}
 }

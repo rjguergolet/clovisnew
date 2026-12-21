@@ -1,0 +1,314 @@
+{
+  "entities": {
+    "Equipamento": {
+      "title": "Equipamento",
+      "description": "Equipamento, ferramenta ou item do inventário físico",
+      "type": "object",
+      "properties": {
+        "nome": {
+          "type": "string",
+          "description": "Nome ou descrição do equipamento",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "patrimonio": {
+          "type": "string",
+          "description": "Código ou número de patrimônio",
+          "maxLength": 120
+        },
+        "categoria": {
+          "type": "string",
+          "description": "Categoria do item",
+          "enum": [
+            "Chromebooks",
+            "Notebook",
+            "Desktop",
+            "Tablet",
+            "Impressão 3D",
+            "Ferramentas",
+            "Audiovisual",
+            "Eletrônicos",
+            "Informática",
+            "Robótica",
+            "Outros"
+          ]
+        },
+        "estadoConservacao": {
+          "type": "string",
+          "description": "Estado físico e operacional de conservação",
+          "enum": [
+            "Novo",
+            "Bom",
+            "Precisa de Reparo",
+            "Inoperante"
+          ]
+        },
+        "localizacao": {
+          "type": "string",
+          "description": "Local físico de armazenamento ou sala",
+          "maxLength": 200
+        },
+        "quantidade": {
+          "type": "number",
+          "description": "Quantidade total disponível"
+        },
+        "fabricante": {
+          "type": "string",
+          "description": "Marca ou fabricante do item"
+        },
+        "modelo": {
+          "type": "string",
+          "description": "Modelo do equipamento"
+        },
+        "numeroSerie": {
+          "type": "string",
+          "description": "Número de série original"
+        },
+        "statusEquipamento": {
+          "type": "string",
+          "description": "Status operacional (Ativo, Manutenção, Inativo)"
+        },
+        "avaliacaoTecnica": {
+          "type": "string",
+          "description": "Avaliação técnica ou condição"
+        },
+        "usoPermanente": {
+          "type": "boolean",
+          "description": "Indica se o equipamento está em uso permanente/fixo por uma sala ou pessoa"
+        },
+        "responsavelPermanente": {
+          "type": "string",
+          "description": "Nome da pessoa, professor ou setor responsável pelo uso fixo",
+          "maxLength": 200
+        },
+        "localPermanente": {
+          "type": "string",
+          "description": "Sala ou ambiente fixo onde o equipamento permanece instalado/alocado",
+          "maxLength": 200
+        },
+        "motivoUsoPermanente": {
+          "type": "string",
+          "description": "Justificativa ou detalhe da alocação permanente",
+          "maxLength": 500
+        },
+        "observacoes": {
+          "type": "string",
+          "description": "Observações complementares ou especificações técnicas",
+          "maxLength": 1500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação do registro"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização"
+        }
+      },
+      "required": ["nome", "categoria", "estadoConservacao", "quantidade"]
+    },
+    "Kit": {
+      "title": "Kit",
+      "description": "Conjunto agrupado de múltiplos equipamentos para empréstimo em lote",
+      "type": "object",
+      "properties": {
+        "nome": {
+          "type": "string",
+          "description": "Nome ou identificador do kit (Ex: Carrinho 30 Chromebooks)",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "descricao": {
+          "type": "string",
+          "description": "Descrição detalhada do conteúdo e finalidade do kit",
+          "maxLength": 1000
+        },
+        "categoria": {
+          "type": "string",
+          "description": "Categoria do kit",
+          "maxLength": 100
+        },
+        "totalItens": {
+          "type": "number",
+          "description": "Quantidade total somada de itens presentes no kit"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status operacional do kit (Ativo ou Inativo)",
+          "enum": ["Ativo", "Inativo"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação do registro"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização"
+        }
+      },
+      "required": ["nome", "totalItens"]
+    },
+    "Emprestimo": {
+      "title": "Emprestimo",
+      "description": "Registro de retirada, agendamento por aulas e devoluções",
+      "type": "object",
+      "properties": {
+        "equipamentoId": {
+          "type": "string",
+          "description": "ID do documento do equipamento ou do kit no Firestore",
+          "maxLength": 128
+        },
+        "equipamentoNome": {
+          "type": "string",
+          "description": "Nome do equipamento ou kit no momento do empréstimo",
+          "maxLength": 250
+        },
+        "tipoEmprestimo": {
+          "type": "string",
+          "description": "Tipo de empréstimo: individual ou kit",
+          "enum": ["individual", "kit", "lote"]
+        },
+        "kitId": {
+          "type": "string",
+          "description": "ID do kit caso seja empréstimo de kit",
+          "maxLength": 128
+        },
+        "kitNome": {
+          "type": "string",
+          "description": "Nome do kit",
+          "maxLength": 250
+        },
+        "solicitante": {
+          "type": "string",
+          "description": "Nome do professor ou solicitante que agendou/retirou",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "contato": {
+          "type": "string",
+          "description": "Telefone ou meio de contato do solicitante",
+          "maxLength": 100
+        },
+        "turmaOuSala": {
+          "type": "string",
+          "description": "Turma, Sala ou laboratório onde o equipamento será usado",
+          "maxLength": 150
+        },
+        "dataRetirada": {
+          "type": "string",
+          "description": "Data do agendamento ou retirada (formato YYYY-MM-DD)",
+          "maxLength": 20
+        },
+        "dataDevolucao": {
+          "type": "string",
+          "description": "Data prevista para devolução do item (formato YYYY-MM-DD)",
+          "maxLength": 20
+        },
+        "dataRetiradaReal": {
+          "type": "string",
+          "description": "Data efetiva em que o item foi retirado (formato YYYY-MM-DD)",
+          "maxLength": 20
+        },
+        "dataDevolucaoReal": {
+          "type": "string",
+          "description": "Data efetiva em que o item foi devolvido (formato YYYY-MM-DD)",
+          "maxLength": 20
+        },
+        "retirado": {
+          "type": "boolean",
+          "description": "Indica se o equipamento já foi retirado fisicamente pelo solicitante"
+        },
+        "turno": {
+          "type": "string",
+          "description": "Turno do agendamento (Manhã, Tarde, Integral)",
+          "maxLength": 50
+        },
+        "status": {
+          "type": "string",
+          "description": "Status atual do empréstimo",
+          "enum": ["Pendente", "Devolvido"]
+        },
+        "observacoes": {
+          "type": "string",
+          "description": "Observações ou finalidade pedagógica do agendamento",
+          "maxLength": 1000
+        },
+        "recorrente": {
+          "type": "boolean",
+          "description": "Indica se o agendamento faz parte de uma série recorrente (uso fixo semanal)"
+        },
+        "recorrenciaId": {
+          "type": "string",
+          "description": "ID agrupador da série recorrente"
+        },
+        "dataFimRecorrencia": {
+          "type": "string",
+          "description": "Data limite final da série recorrente (formato YYYY-MM-DD)"
+        },
+        "recorrenciaDescricao": {
+          "type": "string",
+          "description": "Resumo descritivo da regra de uso fixo (ex: Toda Seg/Qua até 18/12/2026)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação do registro"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização"
+        }
+      },
+      "required": ["equipamentoId", "solicitante", "dataRetirada", "dataDevolucao", "status"]
+    },
+    "Usuario": {
+      "title": "Usuario",
+      "description": "Perfil de operador ou administrador do sistema",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "E-mail de acesso do usuário"
+        },
+        "nome": {
+          "type": "string",
+          "description": "Nome do operador"
+        },
+        "perfil": {
+          "type": "string",
+          "description": "Papel de permissão no sistema",
+          "enum": ["padrao", "adm", "adm_total"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Status da conta",
+          "enum": ["ativo", "inativo"]
+        }
+      },
+      "required": ["email"]
+    }
+  },
+  "firestore": {
+    "/equipamentos/{equipamentoId}": {
+      "schema": "Equipamento",
+      "description": "Coleção de itens e equipamentos do inventário"
+    },
+    "/kits/{kitId}": {
+      "schema": "Kit",
+      "description": "Coleção de kits agrupados para empréstimo coletivo"
+    },
+    "/emprestimos/{emprestimoId}": {
+      "schema": "Emprestimo",
+      "description": "Coleção de registros de empréstimos, agendamentos por aula e devoluções"
+    },
+    "/usuarios/{usuarioId}": {
+      "schema": "Usuario",
+      "description": "Coleção de operadores e permissões do sistema"
+    }
+  }
+}

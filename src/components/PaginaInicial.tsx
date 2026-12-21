@@ -50,6 +50,8 @@ declare global {
     __clovisHomeCache?: any;
     __clovisHomeAlunosResumo?: any[];
     __documentosInitialSubtab?: string;
+    __equipamentosPreAgendamento?: any;
+    __equipamentosInitialNav?: any;
     usuariosCache?: any[];
     muralRecadosCache?: any[];
     rotinaEquipeCache?: any[];
@@ -213,7 +215,15 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'pendencias' | 'secretaria' | 'pdca' | 'alunos' | 'mural'>(() =>
     normalizarCargo(obterUsuarioAtivoCompleto()?.cargo) === 'SECRETARIA' ? 'secretaria' : 'pendencias'
   );
-  const [pendenciaFiltro, setPendenciaFiltro] = useState<'todas' | 'urgentes' | 'mural' | 'pdca' | 'alunos' | 'substituicoes'>('todas');
+  const [pendenciaFiltro, setPendenciaFiltro] = useState<'todas' | 'urgentes' | 'mural' | 'pdca' | 'alunos' | 'substituicoes' | 'equipamentos'>('todas');
+  const [equipResumoInicio, setEquipResumoInicio] = useState<{
+    hoje: string;
+    contadores: { emUsoAgora: number; paraEntregarHoje: number; atrasados: number; devolvidosHoje: number; manutencao: number };
+    minhasReservasHoje: any[];
+    meusAtrasados: any[];
+    alertasAtrasados: any[];
+    reservasHojeTodas: any[];
+  } | null>(null);
 
   // Filtros PDCA
   const [pdcaScopeView, setPdcaScopeView] = useState<'equipe' | 'minhas'>('equipe');
@@ -751,6 +761,93 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
     const matched = matchUsuarioComProfessor(alvoRef, listaDocentes);
     return matched || { nome: alvoRef };
   }, [currentUser, listaDocentes, matchUsuarioComProfessor]);
+
+  // Pulso leve de Equipamentos para a Página Inicial (1 request leve, sem baixar o inventário)
+  useEffect(() => {
+    if (typeof window !== 'undefined' && !localStorage.getItem('clovis_auth_token')) return;
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (effectiveTeacher?.nome && effectiveTeacher.nome !== 'Professor(a)') {
+      params.set('nome', effectiveTeacher.nome);
+    }
+    if (currentUser?.email) {
+      params.set('email', currentUser.email);
+    }
+    fetch(`/api/equipamentos/resumo-inicio?${params.toString()}`, {
+      headers: getAuthHeaders(),
+      cache: 'no-store'
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && data.contadores) {
+          setEquipResumoInicio(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveTeacher?.nome, currentUser?.email]);
+
+  const abrirEquipamentosComNav = useCallback(
+    (nav: { tab?: string; subAba?: string; filtro?: string; statusInventario?: string }) => {
+      if (typeof window !== 'undefined') {
+        window.__equipamentosInitialNav = nav;
+      }
+      navegarPara('equipamentos');
+    },
+    [navegarPara]
+  );
+
+  const mapearTurnoPorPeriodo = (periodoId: number): string => {
+    if (periodoId >= 13) return 'Noite';
+    if (periodoId >= 6) return 'Tarde';
+    return 'Manhã';
+  };
+
+  const encontrarReservaEquipamentoDaAula = useCallback(
+    (au: any) => {
+      const lista = equipResumoInicio?.minhasReservasHoje;
+      if (!Array.isArray(lista) || lista.length === 0) return null;
+      const numAula = Number(au?.periodoId);
+      const turmaAula = String(au?.turma || '').trim().toLowerCase();
+      const turnoAula = mapearTurnoPorPeriodo(numAula).toLowerCase();
+
+      return (
+        lista.find((emp) => {
+          const aulasEmp: number[] = Array.isArray(emp.aulas) ? emp.aulas : [];
+          if (aulasEmp.length > 0 && Number.isFinite(numAula)) {
+            return aulasEmp.includes(numAula);
+          }
+          const turnoEmp = String(emp.turno || '').trim().toLowerCase();
+          if (turnoEmp && turnoEmp !== 'integral' && turnoEmp !== turnoAula) return false;
+          const turmaEmp = String(emp.turmaOuSala || '').trim().toLowerCase();
+          return Boolean(turmaAula && turmaEmp && turmaEmp.includes(turmaAula));
+        }) || null
+      );
+    },
+    [equipResumoInicio?.minhasReservasHoje]
+  );
+
+  const reservarEquipamentoParaAula = useCallback(
+    (au: any) => {
+      const numAula = Number(au?.periodoId);
+      const hoje = equipResumoInicio?.hoje || toIsoDate(new Date());
+      if (typeof window !== 'undefined') {
+        window.__equipamentosPreAgendamento = {
+          dataRetirada: hoje,
+          dataDevolucao: hoje,
+          turno: mapearTurnoPorPeriodo(numAula),
+          aulas: Number.isFinite(numAula) && numAula >= 1 && numAula <= 14 ? [numAula] : [],
+          turmaOuSala: String(au?.turma || '').trim(),
+          solicitante: effectiveTeacher?.nome && effectiveTeacher.nome !== 'Professor(a)' ? effectiveTeacher.nome : currentUser?.nome || '',
+          observacoes: au?.disciplina ? `Aula de ${au.disciplina}` : ''
+        };
+      }
+      navegarPara('equipamentos');
+    },
+    [equipResumoInicio?.hoje, effectiveTeacher?.nome, currentUser?.nome, navegarPara]
+  );
 
   // Horários & Aulas de Hoje
   const horariosDoProfessor = useMemo(() => {
@@ -1458,13 +1555,13 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
   const pendenciasLista = useMemo(() => {
     const items: Array<{
       uid: string;
-      categoria: 'mural' | 'pdca' | 'alunos' | 'substituicoes';
+      categoria: 'mural' | 'pdca' | 'alunos' | 'substituicoes' | 'equipamentos';
       urgente: boolean;
       titulo: string;
       subtitulo: string;
       meta?: string;
       raw: any;
-      kind: 'recado' | 'notif_pedagogica' | 'notif_tutor' | 'tarefa_pdca' | 'substituicao' | 'risco_tutorado';
+      kind: 'recado' | 'notif_pedagogica' | 'notif_tutor' | 'tarefa_pdca' | 'substituicao' | 'risco_tutorado' | 'equip_atrasado' | 'equip_hoje';
     }> = [];
 
     if (isPdcaLeadership || isPAAC) {
@@ -1554,11 +1651,70 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
       });
     }
 
+    // Pendências inteligentes de Equipamentos (atrasados do usuário, reservas de hoje e atrasos da escola p/ gestão/operadores)
+    if (equipResumoInicio) {
+      const idsEquip = new Set<string>();
+      (equipResumoInicio.meusAtrasados || []).forEach((emp) => {
+        if (idsEquip.has(emp.id)) return;
+        idsEquip.add(emp.id);
+        const nomeRecurso = emp.tipoEmprestimo === 'kit' ? `[KIT] ${emp.kitNome || emp.equipamentoNome}` : emp.equipamentoNome;
+        items.push({
+          uid: `eq-atr-${emp.id}`,
+          categoria: 'equipamentos',
+          urgente: true,
+          titulo: `Devolução atrasada: ${nomeRecurso}`,
+          subtitulo: `Prevista para ${emp.dataDevolucao ? emp.dataDevolucao.split('-').reverse().join('/') : '—'} · Turma/Sala: ${emp.turmaOuSala || '—'}`,
+          meta: 'Equipamentos',
+          raw: emp,
+          kind: 'equip_atrasado'
+        });
+      });
+
+      (equipResumoInicio.minhasReservasHoje || []).forEach((emp) => {
+        if (idsEquip.has(emp.id)) return;
+        idsEquip.add(emp.id);
+        const nomeRecurso = emp.tipoEmprestimo === 'kit' ? `[KIT] ${emp.kitNome || emp.equipamentoNome}` : emp.equipamentoNome;
+        items.push({
+          uid: `eq-hoje-${emp.id}`,
+          categoria: 'equipamentos',
+          urgente: false,
+          titulo: `${emp.retirado ? 'Em uso hoje' : 'Reserva para hoje'}: ${nomeRecurso}`,
+          subtitulo: `Turma/Sala: ${emp.turmaOuSala || '—'} · Turno ${emp.turno || 'Manhã'}${
+            Array.isArray(emp.aulas) && emp.aulas.length > 0 ? ` · Aulas ${emp.aulas.map((a: number) => `${a}ª`).join(', ')}` : ''
+          }`,
+          meta: 'Equipamentos',
+          raw: emp,
+          kind: 'equip_hoje'
+        });
+      });
+
+      if (isPdcaLeadership || isPAAC || isSecretaria) {
+        (equipResumoInicio.alertasAtrasados || []).slice(0, 5).forEach((emp) => {
+          if (idsEquip.has(emp.id)) return;
+          idsEquip.add(emp.id);
+          const nomeRecurso = emp.tipoEmprestimo === 'kit' ? `[KIT] ${emp.kitNome || emp.equipamentoNome}` : emp.equipamentoNome;
+          items.push({
+            uid: `eq-esc-${emp.id}`,
+            categoria: 'equipamentos',
+            urgente: true,
+            titulo: `Atraso de equipamento: ${nomeRecurso}`,
+            subtitulo: `Com ${emp.solicitante || 'Professor'} (${emp.turmaOuSala || '—'}) · Devolução prevista em ${
+              emp.dataDevolucao ? emp.dataDevolucao.split('-').reverse().join('/') : '—'
+            }`,
+            meta: 'Equipamentos',
+            raw: emp,
+            kind: 'equip_atrasado'
+          });
+        });
+      }
+    }
+
     return items;
   }, [
     isPdcaLeadership,
     isPAAC,
     isProfessor,
+    isSecretaria,
     notificacoesPedagogicasDirecao,
     notificacoesTutorPendentes,
     substituicoesPendentesHoje,
@@ -1566,6 +1722,7 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
     canAccessRotinaPDCA,
     tarefasFiltradas,
     tutoradosEmRisco,
+    equipResumoInicio,
     effectiveTeacher.nome,
     activeRole
   ]);
@@ -2002,7 +2159,10 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                         { id: 'mural', label: `Mural (${recadosSemCienciaUsuario.length})` },
                         ...(canAccessRotinaPDCA ? [{ id: 'pdca', label: `PDCA (${tarefasFiltradas.length})` }] : []),
                         { id: 'alunos', label: 'Alunos / Tutoria' },
-                        ...(isPdcaLeadership ? [{ id: 'substituicoes', label: `Substituições (${substituicoesPendentesHoje.length})` }] : [])
+                        ...(isPdcaLeadership ? [{ id: 'substituicoes', label: `Substituições (${substituicoesPendentesHoje.length})` }] : []),
+                        ...(pendenciasLista.some((p) => p.categoria === 'equipamentos')
+                          ? [{ id: 'equipamentos', label: `Equipamentos (${pendenciasLista.filter((p) => p.categoria === 'equipamentos').length})` }]
+                          : [])
                       ] as Array<{ id: any; label: string }>
                     ).map((f) => (
                       <button
@@ -2111,6 +2271,26 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                                 className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                               >
                                 Ver Dossiê
+                              </button>
+                            )}
+
+                            {item.kind === 'equip_atrasado' && (
+                              <button
+                                type="button"
+                                onClick={() => abrirEquipamentosComNav({ tab: 'agendamentos', subAba: 'painel', filtro: 'atrasados' })}
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                Painel Rápido
+                              </button>
+                            )}
+
+                            {item.kind === 'equip_hoje' && (
+                              <button
+                                type="button"
+                                onClick={() => abrirEquipamentosComNav({ tab: 'agendamentos', subAba: 'painel', filtro: 'todos' })}
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-cyan-300 bg-cyan-50 hover:bg-cyan-100 text-[11px] font-semibold text-cyan-900 cursor-pointer whitespace-nowrap"
+                              >
+                                Ver Reserva
                               </button>
                             )}
                           </div>
@@ -2612,25 +2792,59 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
               {aulasHoje.length === 0 ? (
                 <p className="p-4 text-xs text-slate-500">Nenhuma aula prevista para hoje.</p>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
-                  {aulasHoje.map((au, idx) => (
-                    <button
-                      key={`${au.id || au.periodoId}-${idx}`}
-                      type="button"
-                      onClick={() => setModalAula(au)}
-                      className="w-full min-h-[48px] px-4 py-2.5 flex items-center justify-between text-left text-xs hover:bg-slate-50 cursor-pointer"
-                    >
-                      <div className="min-w-0 pr-2">
-                        <p className="font-semibold text-slate-900 truncate tabular-nums">
-                          {au.periodoId}ª Aula · {au.turma || 'ATPC / Atividade'}
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate">{au.disciplina || 'Horário PEI'}</p>
+                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                  {aulasHoje.map((au, idx) => {
+                    const isAulaRegular = isRegularTeachingClass(au);
+                    const reservaAula = isAulaRegular ? encontrarReservaEquipamentoDaAula(au) : null;
+                    return (
+                      <div
+                        key={`${au.id || au.periodoId}-${idx}`}
+                        onClick={() => setModalAula(au)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setModalAula(au);
+                          }
+                        }}
+                        className="w-full min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-2 text-left text-xs hover:bg-slate-50 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-slate-900 truncate tabular-nums">
+                            {au.periodoId}ª Aula · {au.turma || 'ATPC / Atividade'}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">{au.disciplina || 'Horário PEI'}</p>
+                          {reservaAula && (
+                            <span className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-[10px] font-bold text-cyan-800 max-w-full truncate">
+                              <i className="fa-solid fa-laptop text-[9px]" />
+                              {reservaAula.tipoEmprestimo === 'kit'
+                                ? `[KIT] ${reservaAula.kitNome || reservaAula.equipamentoNome}`
+                                : reservaAula.equipamentoNome}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isAulaRegular && !reservaAula && !isSupervisor && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                reservarEquipamentoParaAula(au);
+                              }}
+                              title="Reservar kit ou equipamento para esta aula"
+                              className="px-2 py-1 rounded-md border border-cyan-200 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              + Equip.
+                            </button>
+                          )}
+                          <span className="text-[11px] tabular-nums text-slate-500">
+                            {PERIODOS_HORARIOS[Number(au.periodoId)]?.split(' - ')[0] || ''}
+                          </span>
+                        </div>
                       </div>
-                      <span className="text-[11px] tabular-nums text-slate-500 shrink-0">
-                        {PERIODOS_HORARIOS[Number(au.periodoId)]?.split(' - ')[0] || ''}
-                      </span>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -2646,6 +2860,71 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Pulso Rápido de Equipamentos & Recursos (1 request leve) */}
+          {equipResumoInicio && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                  <i className="fa-solid fa-laptop text-cyan-600" />
+                  Equipamentos Hoje
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => abrirEquipamentosComNav({ tab: 'agendamentos', subAba: 'painel', filtro: 'todos' })}
+                  className="text-xs font-semibold text-indigo-700 hover:underline cursor-pointer"
+                >
+                  Abrir →
+                </button>
+              </div>
+              <div className="p-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => abrirEquipamentosComNav({ tab: 'agendamentos', subAba: 'painel', filtro: 'em_uso' })}
+                  className="p-2.5 rounded-xl border border-slate-200 hover:border-cyan-400 bg-slate-50/60 text-left transition-colors cursor-pointer"
+                >
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Em Uso</div>
+                  <div className="text-lg font-extrabold text-cyan-700 tabular-nums mt-0.5">
+                    {equipResumoInicio.contadores.emUsoAgora}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => abrirEquipamentosComNav({ tab: 'agendamentos', subAba: 'painel', filtro: 'para_entregar' })}
+                  className="p-2.5 rounded-xl border border-slate-200 hover:border-amber-400 bg-slate-50/60 text-left transition-colors cursor-pointer"
+                >
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Para Entregar</div>
+                  <div className="text-lg font-extrabold text-amber-700 tabular-nums mt-0.5">
+                    {equipResumoInicio.contadores.paraEntregarHoje}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => abrirEquipamentosComNav({ tab: 'agendamentos', subAba: 'painel', filtro: 'atrasados' })}
+                  className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    equipResumoInicio.contadores.atrasados > 0
+                      ? 'border-rose-300 bg-rose-50/70 hover:border-rose-400'
+                      : 'border-slate-200 bg-slate-50/60 hover:border-rose-300'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold uppercase text-rose-700">Atrasados</div>
+                  <div className="text-lg font-extrabold text-rose-700 tabular-nums mt-0.5">
+                    {equipResumoInicio.contadores.atrasados}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => abrirEquipamentosComNav({ tab: 'inventario', statusInventario: 'Manutenção' })}
+                  className="p-2.5 rounded-xl border border-slate-200 hover:border-slate-400 bg-slate-50/60 text-left transition-colors cursor-pointer"
+                >
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Manutenção</div>
+                  <div className="text-lg font-extrabold text-slate-800 tabular-nums mt-0.5">
+                    {equipResumoInicio.contadores.manutencao}
+                  </div>
+                </button>
+              </div>
             </div>
           )}
 

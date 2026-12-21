@@ -44,6 +44,7 @@ async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
 }
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached, patchCollectionCacheItem, removeCollectionCacheItem } from './src/server/mongodb.ts';
+import { registerEquipamentosRoutes, ensureEquipamentosBaseSeeded } from './src/server/equipamentosRoutes.ts';
 import { parseBoletimSEDText, limparNomeDisciplina, mesclarDisciplinaBoletim } from './src/modules/boletimPdfParser.ts';
 import { parseRelatorioFrequenciaSED, normalizarNomeTurmaSED, normalizarRaSED } from './src/modules/frequenciaSedPdfParser.ts';
 import {
@@ -14448,6 +14449,14 @@ Direção e Equipe Gestora`;
   }
 
   // ==========================================
+  // MÓDULO DE EQUIPAMENTOS, KITS & EMPRÉSTIMOS
+  // ==========================================
+  registerEquipamentosRoutes(app, {
+    resolveRealAuthenticatedUser,
+    normalizarRoleBackend
+  });
+
+  // ==========================================
   // INTEGRAÇÃO COM O VITE (DESENVOLVIMENTO E PRODUÇÃO)
   // ==========================================
   const distPath = path.join(process.cwd(), 'dist');
@@ -14474,6 +14483,7 @@ Direção e Equipe Gestora`;
     prewarmCache()
       .catch(err => console.warn('[MongoDB Prewarm] Erro inicial:', err?.message || err))
       .finally(async () => {
+        ensureEquipamentosBaseSeeded().catch((err) => console.warn('[Equipamentos Seed] Aviso:', err?.message || err));
         // Executa rotinas de higienização legada apenas uma vez (marcadas em sistema_meta) para não travar o Atlas a cada reinício
         try {
           const db = await getDatabase();

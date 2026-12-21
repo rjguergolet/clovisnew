@@ -1,0 +1,1933 @@
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import {
+  getDatabase,
+  formatMongoDoc,
+  buildDocumentQuery,
+  resolveCollectionName
+} from './mongodb.ts';
+import {
+  EquipamentoItem,
+  EquipamentoKit,
+  EquipamentoEmprestimo,
+  getHojeIsoSP,
+  normalizarStatusEquipamento,
+  parseEquipamentosCsvText
+} from '../modules/equipamentosTypes.ts';
+import { obterMarcosCalendarioPorAno } from '../modules/calendarioEscolar2026.ts';
+
+interface AuthUser {
+  id: string;
+  email: string;
+  realRole: string;
+  nome?: string;
+}
+
+interface RegisterEquipamentosDeps {
+  resolveRealAuthenticatedUser: (req: express.Request) => Promise<AuthUser | null>;
+  normalizarRoleBackend: (rawRole: any) => string;
+}
+
+const COL_ITENS = 'equipamentos';
+const COL_KITS = 'equipamentos_kits';
+const COL_EMPRESTIMOS = 'equipamentos_emprestimos';
+const SEED_META_KEY = 'equipamentos_seed_csv_2026_v1';
+
+const GESTAO_ROLES = new Set(['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'SENIOR_GOE']);
+const OPERADOR_ROLES = new Set(['DIRETOR', 'VICE_DIRETOR', 'CGPG', 'SENIOR_GOE', 'PAAC', 'SECRETARIA']);
+
+// Cache em RAM ultraleve para coleções de baixa mutação (itens e kits)
+const CACHE_TTL_MS = 120_000;
+let itensCache: { data: EquipamentoItem[]; at: number } | null = null;
+let kitsCache: { data: EquipamentoKit[]; at: number } | null = null;
+let seedCheckedInMemory = false;
+
+function invalidateItensCache() {
+  itensCache = null;
+}
+
+function invalidateKitsCache() {
+  kitsCache = null;
+}
+
+function cleanStr(val: unknown, maxLen: number): string {
+  return String(val ?? '').trim().slice(0, maxLen);
+}
+
+function cleanDateIso(val: unknown): string {
+  const s = String(val ?? '').trim();
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : '';
+}
+
+function cleanAulasArray(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const nums = raw
+    .map((n) => Number.parseInt(String(n), 10))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= 14);
+  return Array.from(new Set(nums)).sort((a, b) => a - b);
+}
+
+function normNameCompare(s?: string | null): string {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(prof[aª]?\.?|professor[a]?)\b/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isSameSolicitante(a?: string | null, b?: string | null): boolean {
+  const na = normNameCompare(a);
+  const nb = normNameCompare(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 5 && nb.length >= 5 && (na.includes(nb) || nb.includes(na))) return true;
+  const pa = na.split(' ').filter((w) => w.length >= 3);
+  const pb = nb.split(' ').filter((w) => w.length >= 3);
+  if (pa.length >= 2 && pb.length >= 2 && pa[0] === pb[0] && pa[pa.length - 1] === pb[pb.length - 1]) {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeEquipamentoPayload(body: any): Omit<EquipamentoItem, 'id' | 'createdAt' | 'updatedAt'> {
+  const fabricante = cleanStr(body?.fabricante, 120);
+  const modelo = cleanStr(body?.modelo, 180);
+  const nomeRaw = cleanStr(body?.nome, 250);
+  const nome =
+    nomeRaw ||
+    (fabricante && modelo ? `${fabricante} ${modelo}`.trim() : modelo || fabricante || 'Equipamento');
+  const patrimonio = cleanStr(body?.patrimonio || body?.numeroSerie, 120);
+  const numeroSerie = cleanStr(body?.numeroSerie || body?.patrimonio, 120);
+  const categoria = cleanStr(body?.categoria || 'Outros', 100) || 'Outros';
+  const statusEquipamento = normalizarStatusEquipamento(body?.statusEquipamento || body?.status || 'Ativo');
+  const estadoConservacao = cleanStr(body?.estadoConservacao || 'Bom', 200) || 'Bom';
+  const localizacao = cleanStr(body?.localizacao, 200);
+  const qtdParsed = Number.parseInt(String(body?.quantidade ?? 1), 10);
+  const quantidade = Number.isFinite(qtdParsed) && qtdParsed >= 0 && qtdParsed <= 10000 ? qtdParsed : 1;
+  const usoPermanente = Boolean(body?.usoPermanente);
+
+  return {
+    nome,
+    patrimonio,
+    numeroSerie,
+    categoria,
+    fabricante,
+    modelo,
+    statusEquipamento,
+    estadoConservacao,
+    localizacao,
+    quantidade,
+    avaliacaoTecnica: cleanStr(body?.avaliacaoTecnica, 300),
+    usoPermanente,
+    responsavelPermanente: usoPermanente ? cleanStr(body?.responsavelPermanente, 200) : '',
+    localPermanente: usoPermanente ? cleanStr(body?.localPermanente, 200) : '',
+    motivoUsoPermanente: usoPermanente ? cleanStr(body?.motivoUsoPermanente, 500) : '',
+    observacoes: cleanStr(body?.observacoes, 1500)
+  };
+}
+
+function sanitizeKitPayload(body: any): Omit<EquipamentoKit, 'id' | 'createdAt' | 'updatedAt'> {
+  const totalParsed = Number.parseInt(String(body?.totalItens ?? 1), 10);
+  const totalItens = Number.isFinite(totalParsed) && totalParsed > 0 && totalParsed <= 500 ? totalParsed : 1;
+  const status = body?.status === 'Inativo' ? 'Inativo' : 'Ativo';
+  return {
+    nome: cleanStr(body?.nome, 250),
+    descricao: cleanStr(body?.descricao, 1000),
+    categoria: cleanStr(body?.categoria || 'Chromebooks', 100) || 'Outros',
+    totalItens,
+    status
+  };
+}
+
+function isNonSchoolAgendaEvent(ev: any): boolean {
+  const cat = String(ev?.categoria || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const tit = String(ev?.titulo || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (ev?.naoLetivo === true) return true;
+  return (
+    cat.includes('feriado') ||
+    cat.includes('facultativo') ||
+    cat.includes('recesso') ||
+    cat.includes('sem aula') ||
+    cat.includes('suspens') ||
+    cat.includes('ferias') ||
+    cat.includes('planejamento') ||
+    tit.includes('feriado') ||
+    tit.includes('recesso') ||
+    tit.includes('sem aula') ||
+    tit.includes('replanejamento')
+  );
+}
+
+function expandRangeIso(startIso: string, endIso: string): string[] {
+  const s = cleanDateIso(startIso);
+  const e = cleanDateIso(endIso || startIso);
+  if (!s || !e || e < s) return [];
+  const out: string[] = [];
+  const cur = new Date(`${s}T12:00:00Z`);
+  const end = new Date(`${e}T12:00:00Z`);
+  let guard = 0;
+  while (cur <= end && guard < 120) {
+    out.push(cur.toISOString().slice(0, 10));
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    guard++;
+  }
+  return out;
+}
+
+async function obterMapaDiasNaoLetivos(startIso: string, endIso: string): Promise<Map<string, string>> {
+  const mapa = new Map<string, string>();
+  const anoInicio = Number(startIso.slice(0, 4)) || 2026;
+  const anoFim = Number(endIso.slice(0, 4)) || anoInicio;
+
+  for (let ano = anoInicio; ano <= Math.min(anoFim, anoInicio + 2); ano++) {
+    const marcos = obterMarcosCalendarioPorAno(ano);
+    for (const m of marcos) {
+      if (!m.naoLetivo) continue;
+      for (const d of expandRangeIso(m.dataInicio, m.dataFim)) {
+        if (d >= startIso && d <= endIso && !mapa.has(d)) {
+          mapa.set(d, m.titulo);
+        }
+      }
+    }
+  }
+
+  // Cruza também com eventos não letivos cadastrados na agenda da escola
+  try {
+    const db = await getDatabase();
+    const eventos = await db
+      .collection('agenda_eventos')
+      .find({ encerradoNaVirada: { $ne: true } })
+      .project({ titulo: 1, categoria: 1, dataInicio: 1, dataFim: 1, data: 1, naoLetivo: 1 })
+      .limit(500)
+      .toArray();
+    for (const ev of eventos) {
+      if (!isNonSchoolAgendaEvent(ev)) continue;
+      const dIni = cleanDateIso(ev.dataInicio || ev.data);
+      const dFim = cleanDateIso(ev.dataFim || ev.dataInicio || ev.data);
+      if (!dIni) continue;
+      for (const d of expandRangeIso(dIni, dFim || dIni)) {
+        if (d >= startIso && d <= endIso && !mapa.has(d)) {
+          mapa.set(d, cleanStr(ev.titulo || ev.categoria || 'Dia não letivo', 120));
+        }
+      }
+    }
+  } catch {
+    // fallback silencioso para marcos oficiais
+  }
+
+  return mapa;
+}
+
+function generateRecurringDates(
+  startIso: string,
+  endIso: string,
+  weekdays: number[],
+  naoLetivosMap: Map<string, string>,
+  pularFeriados: boolean,
+  maxOccurrences = 60
+): { validDates: string[]; skippedHolidays: Array<{ data: string; motivo: string }> } {
+  const start = new Date(`${startIso}T12:00:00Z`);
+  const end = new Date(`${endIso}T12:00:00Z`);
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) {
+    return { validDates: [], skippedHolidays: [] };
+  }
+
+  const validDays = new Set(weekdays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6));
+  if (validDays.size === 0) return { validDates: [startIso], skippedHolidays: [] };
+
+  const validDates: string[] = [];
+  const skippedHolidays: Array<{ data: string; motivo: string }> = [];
+  const cursor = new Date(start);
+  let safety = 0;
+
+  while (cursor <= end && validDates.length < maxOccurrences && safety < 400) {
+    if (validDays.has(cursor.getUTCDay())) {
+      const iso = cursor.toISOString().slice(0, 10);
+      const motivoFeriado = naoLetivosMap.get(iso);
+      if (pularFeriados && motivoFeriado) {
+        skippedHolidays.push({ data: iso, motivo: motivoFeriado });
+      } else {
+        validDates.push(iso);
+      }
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    safety++;
+  }
+  return { validDates, skippedHolidays };
+}
+
+function buildDedupeKey(item: { numeroSerie?: string; patrimonio?: string; nome?: string; modelo?: string; localizacao?: string }): string {
+  const serial = String(item.numeroSerie || item.patrimonio || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+  if (serial && serial.length >= 4 && !['SS01', 'SS2', 'SS03', 'SS04', 'S/N', 'SEM'].includes(serial)) {
+    return `SER:${serial}`;
+  }
+  const nome = String(item.nome || item.modelo || '').trim().toUpperCase();
+  const loc = String(item.localizacao || '').trim().toUpperCase();
+  return `NM:${nome}|${serial}|${loc}`;
+}
+
+export async function ensureEquipamentosBaseSeeded(): Promise<void> {
+  if (seedCheckedInMemory) return;
+  seedCheckedInMemory = true;
+  try {
+    const db = await getDatabase();
+    const metaCol = db.collection('sistema_meta');
+    const already = await metaCol.findOne({ chave: SEED_META_KEY });
+    if (already) return;
+
+    const col = db.collection(COL_ITENS);
+    const existingCount = await col.countDocuments();
+    if (existingCount > 0) {
+      await metaCol.updateOne(
+        { chave: SEED_META_KEY },
+        { $set: { chave: SEED_META_KEY, executadoEm: new Date().toISOString(), status: 'already_populated' } },
+        { upsert: true }
+      );
+      return;
+    }
+
+    const baseDir = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
+    const targetFile = path.resolve(baseDir, 'backup_equipamentos_2026-12-21_54494948.csv');
+    if (!targetFile.startsWith(baseDir + path.sep) || !fs.existsSync(targetFile)) {
+      return;
+    }
+
+    const csvText = fs.readFileSync(targetFile, 'utf8');
+    const parsed = parseEquipamentosCsvText(csvText);
+    if (parsed.length === 0) return;
+
+    const now = new Date().toISOString();
+    const docs = parsed.map((raw) => ({
+      ...sanitizeEquipamentoPayload(raw),
+      createdAt: now,
+      updatedAt: now
+    }));
+
+    await col.insertMany(docs);
+    invalidateItensCache();
+
+    await metaCol.updateOne(
+      { chave: SEED_META_KEY },
+      { $set: { chave: SEED_META_KEY, executadoEm: now, totalInserido: docs.length } },
+      { upsert: true }
+    );
+    console.log(`[Equipamentos] Inventário base CSV carregado automaticamente: ${docs.length} itens.`);
+  } catch (err: any) {
+    seedCheckedInMemory = false;
+    console.warn('[Equipamentos] Aviso ao carregar inventário base CSV:', err?.message || err);
+  }
+}
+
+async function loadAllItensCached(): Promise<EquipamentoItem[]> {
+  if (!seedCheckedInMemory) {
+    await ensureEquipamentosBaseSeeded();
+  }
+  if (itensCache && Date.now() - itensCache.at < CACHE_TTL_MS) {
+    return itensCache.data;
+  }
+  const db = await getDatabase();
+  const docs = await db.collection(COL_ITENS).find({}).sort({ nome: 1 }).toArray();
+  const formatted = docs
+    .map((d) => formatMongoDoc<EquipamentoItem>(d))
+    .filter((d): d is EquipamentoItem => Boolean(d));
+  itensCache = { data: formatted, at: Date.now() };
+  return formatted;
+}
+
+async function loadAllKitsCached(): Promise<EquipamentoKit[]> {
+  if (kitsCache && Date.now() - kitsCache.at < CACHE_TTL_MS) {
+    return kitsCache.data;
+  }
+  const db = await getDatabase();
+  const docs = await db.collection(COL_KITS).find({}).sort({ nome: 1 }).toArray();
+  const formatted = docs
+    .map((d) => formatMongoDoc<EquipamentoKit>(d))
+    .filter((d): d is EquipamentoKit => Boolean(d));
+  kitsCache = { data: formatted, at: Date.now() };
+  return formatted;
+}
+
+function hasScheduleOverlap(
+  a: { dataRetirada: string; dataDevolucao: string; turno?: string; aulas?: number[] },
+  b: { dataRetirada: string; dataDevolucao: string; turno?: string; aulas?: number[] }
+): boolean {
+  if (a.dataRetirada > b.dataDevolucao || b.dataRetirada > a.dataDevolucao) {
+    return false;
+  }
+  const aulasA = Array.isArray(a.aulas) ? a.aulas : [];
+  const aulasB = Array.isArray(b.aulas) ? b.aulas : [];
+  if (aulasA.length > 0 && aulasB.length > 0) {
+    return aulasA.some((x) => aulasB.includes(x));
+  }
+  const tA = String(a.turno || '').trim().toLowerCase();
+  const tB = String(b.turno || '').trim().toLowerCase();
+  if (tA && tB && tA !== 'integral' && tB !== 'integral' && tA !== tB) {
+    return false;
+  }
+  return true;
+}
+
+export function registerEquipamentosRoutes(app: express.Express, deps: RegisterEquipamentosDeps) {
+  const { resolveRealAuthenticatedUser, normalizarRoleBackend } = deps;
+
+  async function requireAuthUser(req: express.Request, res: express.Response): Promise<AuthUser | null> {
+    const user = await resolveRealAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Autenticação obrigatória. Faça login novamente.' });
+      return null;
+    }
+    return {
+      ...user,
+      realRole: normalizarRoleBackend(user.realRole)
+    };
+  }
+
+  function ensureWritable(user: AuthUser, res: express.Response): boolean {
+    if (user.realRole === 'SUPERVISOR_ENSINO') {
+      res.status(403).json({ error: 'Perfil Supervisor de Ensino possui acesso somente leitura.' });
+      return false;
+    }
+    return true;
+  }
+
+  function ensureOperador(user: AuthUser, res: express.Response): boolean {
+    if (!ensureWritable(user, res)) return false;
+    if (!OPERADOR_ROLES.has(user.realRole)) {
+      res.status(403).json({ error: 'Acesso restrito à Gestão, PAAC ou Secretaria para esta operação.' });
+      return false;
+    }
+    return true;
+  }
+
+  function ensureGestao(user: AuthUser, res: express.Response): boolean {
+    if (!ensureWritable(user, res)) return false;
+    if (!GESTAO_ROLES.has(user.realRole)) {
+      res.status(403).json({ error: 'Acesso restrito à Gestão Escolar (Direção, Vice-Direção, CGPG ou GOE).' });
+      return false;
+    }
+    return true;
+  }
+
+  // =========================================================
+  // 1. RESUMO LEVE PARA PAINEL RÁPIDO & PÁGINA INICIAL
+  // =========================================================
+  app.get('/api/equipamentos/resumo-painel', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+
+      const hoje = getHojeIsoSP();
+      const [itens, kits, db] = await Promise.all([
+        loadAllItensCached(),
+        loadAllKitsCached(),
+        getDatabase()
+      ]);
+
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const [pendentesDocs, devolvidosHojeCount] = await Promise.all([
+        empCol.find({ status: 'Pendente' }).sort({ dataDevolucao: 1, dataRetirada: 1 }).toArray(),
+        empCol.countDocuments({ status: 'Devolvido', dataDevolucaoReal: hoje })
+      ]);
+
+      const pendentes = pendentesDocs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      let emUsoAgora = 0;
+      let paraEntregarHoje = 0;
+      let atrasados = 0;
+
+      for (const e of pendentes) {
+        if (e.dataDevolucao && e.dataDevolucao < hoje) {
+          atrasados++;
+        } else if (e.retirado) {
+          emUsoAgora++;
+        } else if (e.dataRetirada === hoje || (e.dataRetirada <= hoje && e.dataDevolucao >= hoje)) {
+          paraEntregarHoje++;
+        }
+      }
+
+      let totalEstoque = 0;
+      let ativosLiberados = 0;
+      let usoPermanente = 0;
+      let manutencao = 0;
+      let inativos = 0;
+
+      for (const it of itens) {
+        const q = Number(it.quantidade || 1);
+        totalEstoque += q;
+        if (it.usoPermanente) {
+          usoPermanente += q;
+        } else if (it.statusEquipamento === 'Manutenção') {
+          manutencao += q;
+        } else if (it.statusEquipamento === 'Inativo') {
+          inativos += q;
+        } else {
+          ativosLiberados += q;
+        }
+      }
+
+      res.json({
+        hoje,
+        emUsoAgora,
+        paraEntregarHoje,
+        atrasados,
+        devolvidosHoje: devolvidosHojeCount,
+        totalEstoque,
+        ativosLiberados,
+        usoPermanente,
+        manutencao,
+        inativos,
+        totalKits: kits.length
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro no resumo-painel:', err);
+      res.status(500).json({ error: 'Erro ao carregar resumo do módulo de equipamentos.' });
+    }
+  });
+
+  // Resumo ultraleve exclusivo para a Página Inicial (1 request, sem baixar os 375 itens)
+  app.get('/api/equipamentos/resumo-inicio', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+
+      const hoje = getHojeIsoSP();
+      const nomeRef = cleanStr(req.query.nome || user.nome || '', 150);
+      const emailRef = cleanStr(req.query.email || user.email || '', 150).toLowerCase();
+
+      const [itens, db] = await Promise.all([loadAllItensCached(), getDatabase()]);
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const [pendentesDocs, devolvidosHoje] = await Promise.all([
+        empCol
+          .find({ status: 'Pendente', dataRetirada: { $lte: hoje } })
+          .sort({ dataDevolucao: 1, dataRetirada: 1 })
+          .limit(200)
+          .toArray(),
+        empCol.countDocuments({ status: 'Devolvido', dataDevolucaoReal: hoje })
+      ]);
+
+      const pendentes = pendentesDocs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      let emUsoAgora = 0;
+      let paraEntregarHoje = 0;
+      let atrasados = 0;
+
+      const atrasadosLista: EquipamentoEmprestimo[] = [];
+      const hojeLista: EquipamentoEmprestimo[] = [];
+
+      for (const e of pendentes) {
+        if (e.dataDevolucao && e.dataDevolucao < hoje) {
+          atrasados++;
+          atrasadosLista.push(e);
+        } else if (e.retirado) {
+          emUsoAgora++;
+          hojeLista.push(e);
+        } else if (e.dataRetirada <= hoje && e.dataDevolucao >= hoje) {
+          paraEntregarHoje++;
+          hojeLista.push(e);
+        }
+      }
+
+      const manutencao = itens.filter((it) => !it.usoPermanente && it.statusEquipamento === 'Manutenção').length;
+
+      const pertenceAoUsuario = (e: EquipamentoEmprestimo) => {
+        if (emailRef && (e.solicitanteEmail === emailRef || e.createdByEmail === emailRef)) return true;
+        if (nomeRef && isSameSolicitante(e.solicitante, nomeRef)) return true;
+        return false;
+      };
+
+      const minhasReservasHoje = hojeLista.filter(pertenceAoUsuario);
+      const meusAtrasados = atrasadosLista.filter(pertenceAoUsuario);
+
+      res.json({
+        hoje,
+        contadores: {
+          emUsoAgora,
+          paraEntregarHoje,
+          atrasados,
+          devolvidosHoje,
+          manutencao
+        },
+        minhasReservasHoje,
+        meusAtrasados,
+        alertasAtrasados: atrasadosLista.slice(0, 8),
+        reservasHojeTodas: hojeLista.slice(0, 40)
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro no resumo-inicio:', err);
+      res.status(500).json({ error: 'Erro ao carregar resumo inicial de equipamentos.' });
+    }
+  });
+
+  // =========================================================
+  // 1B. DISPONIBILIDADE POR AULA/TURNO, DIAS NÃO LETIVOS E RESERVAS DO DIA
+  // =========================================================
+  app.get('/api/equipamentos/disponibilidade', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+
+      const data = cleanDateIso(req.query.data || getHojeIsoSP());
+      const dataFim = cleanDateIso(req.query.dataFim || data) || data;
+      const turno = cleanStr(req.query.turno || 'Manhã', 50);
+      const excludeId = cleanStr(req.query.excludeId || '', 128);
+      const aulasRaw = String(req.query.aulas || '')
+        .split(',')
+        .map((x) => Number.parseInt(x.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n >= 1 && n <= 14);
+
+      if (!data) return res.status(400).json({ error: 'Data inválida.' });
+
+      const db = await getDatabase();
+      const docs = await db
+        .collection(COL_EMPRESTIMOS)
+        .find({
+          status: 'Pendente',
+          dataRetirada: { $lte: dataFim },
+          dataDevolucao: { $gte: data }
+        })
+        .toArray();
+
+      const ocupados: Record<
+        string,
+        { id: string; solicitante: string; turmaOuSala: string; turno: string; aulas: number[]; dataRetirada: string }
+      > = {};
+
+      for (const raw of docs) {
+        const e = formatMongoDoc<EquipamentoEmprestimo>(raw);
+        if (!e || (excludeId && e.id === excludeId)) continue;
+        if (
+          hasScheduleOverlap(
+            { dataRetirada: data, dataDevolucao: dataFim, turno, aulas: aulasRaw },
+            { dataRetirada: e.dataRetirada, dataDevolucao: e.dataDevolucao, turno: e.turno, aulas: e.aulas }
+          )
+        ) {
+          if (!ocupados[e.equipamentoId]) {
+            ocupados[e.equipamentoId] = {
+              id: e.id,
+              solicitante: e.solicitante,
+              turmaOuSala: e.turmaOuSala,
+              turno: e.turno,
+              aulas: Array.isArray(e.aulas) ? e.aulas : [],
+              dataRetirada: e.dataRetirada
+            };
+          }
+        }
+      }
+
+      res.json({ data, dataFim, turno, aulas: aulasRaw, ocupados });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao verificar disponibilidade:', err);
+      res.status(500).json({ error: 'Erro ao consultar disponibilidade.' });
+    }
+  });
+
+  app.get('/api/equipamentos/dias-nao-letivos', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+
+      const inicio = cleanDateIso(req.query.inicio || getHojeIsoSP());
+      const fim = cleanDateIso(req.query.fim || inicio);
+      if (!inicio || !fim || fim < inicio) {
+        return res.json({ dias: {} });
+      }
+
+      const mapa = await obterMapaDiasNaoLetivos(inicio, fim);
+      const dias: Record<string, string> = {};
+      mapa.forEach((motivo, iso) => {
+        dias[iso] = motivo;
+      });
+      res.json({ dias });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro em dias-nao-letivos:', err);
+      res.status(500).json({ error: 'Erro ao consultar calendário escolar.' });
+    }
+  });
+
+  // Usado por Substituições PEI para detectar equipamentos reservados por professores ausentes no dia
+  app.get('/api/equipamentos/por-dia', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+
+      const data = cleanDateIso(req.query.data || getHojeIsoSP());
+      if (!data) return res.status(400).json({ error: 'Data inválida.' });
+
+      const db = await getDatabase();
+      const docs = await db
+        .collection(COL_EMPRESTIMOS)
+        .find({
+          status: 'Pendente',
+          dataRetirada: { $lte: data },
+          dataDevolucao: { $gte: data }
+        })
+        .sort({ createdAt: -1 })
+        .limit(150)
+        .toArray();
+
+      const items = docs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      res.json({ data, items });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro em por-dia:', err);
+      res.status(500).json({ error: 'Erro ao consultar reservas do dia.' });
+    }
+  });
+
+  // =========================================================
+  // 2. INVENTÁRIO DE EQUIPAMENTOS (CRUD + LOTE)
+  // =========================================================
+  app.get('/api/equipamentos/itens', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const itens = await loadAllItensCached();
+      res.json({ items: itens, total: itens.length });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao listar itens:', err);
+      res.status(500).json({ error: 'Erro ao listar inventário de equipamentos.' });
+    }
+  });
+
+  app.post('/api/equipamentos/itens', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const payload = sanitizeEquipamentoPayload(req.body);
+      if (!payload.nome) {
+        return res.status(400).json({ error: 'Nome ou modelo do equipamento é obrigatório.' });
+      }
+
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+      const docToInsert = {
+        ...payload,
+        createdAt: now,
+        updatedAt: now
+      };
+      const result = await db.collection(COL_ITENS).insertOne(docToInsert);
+      invalidateItensCache();
+
+      res.status(201).json({
+        item: {
+          ...docToInsert,
+          id: result.insertedId.toHexString()
+        }
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao criar equipamento:', err);
+      res.status(500).json({ error: 'Erro ao cadastrar equipamento.' });
+    }
+  });
+
+  app.put('/api/equipamentos/itens/:id', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const itemId = cleanStr(req.params.id, 128);
+      if (!itemId) return res.status(400).json({ error: 'ID inválido.' });
+
+      const payload = sanitizeEquipamentoPayload(req.body);
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+      const query = buildDocumentQuery(itemId);
+
+      const updated = await db.collection(COL_ITENS).findOneAndUpdate(
+        query,
+        { $set: { ...payload, updatedAt: now } },
+        { returnDocument: 'after' }
+      );
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Equipamento não encontrado.' });
+      }
+      invalidateItensCache();
+      res.json({ item: formatMongoDoc<EquipamentoItem>(updated) });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao atualizar equipamento:', err);
+      res.status(500).json({ error: 'Erro ao atualizar equipamento.' });
+    }
+  });
+
+  app.delete('/api/equipamentos/itens/:id', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+
+      const itemId = cleanStr(req.params.id, 128);
+      if (!itemId) return res.status(400).json({ error: 'ID inválido.' });
+
+      const db = await getDatabase();
+      const result = await db.collection(COL_ITENS).deleteOne(buildDocumentQuery(itemId));
+      if (!result.deletedCount) {
+        return res.status(404).json({ error: 'Equipamento não encontrado.' });
+      }
+      invalidateItensCache();
+      res.json({ ok: true });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao excluir equipamento:', err);
+      res.status(500).json({ error: 'Erro ao excluir equipamento.' });
+    }
+  });
+
+  app.post('/api/equipamentos/itens/lote-status', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map((x: any) => cleanStr(x, 128)).filter(Boolean) : [];
+      if (ids.length === 0 || ids.length > 500) {
+        return res.status(400).json({ error: 'Selecione entre 1 e 500 itens.' });
+      }
+
+      const statusEquipamento = normalizarStatusEquipamento(req.body?.statusEquipamento);
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+
+      const ops = ids.map((id: string) => ({
+        updateOne: {
+          filter: buildDocumentQuery(id),
+          update: { $set: { statusEquipamento, updatedAt: now } }
+        }
+      }));
+      const r = await db.collection(COL_ITENS).bulkWrite(ops, { ordered: false });
+      invalidateItensCache();
+
+      res.json({ ok: true, modified: r.modifiedCount });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro no lote-status:', err);
+      res.status(500).json({ error: 'Erro ao atualizar status em lote.' });
+    }
+  });
+
+  // =========================================================
+  // 3. KITS DE EQUIPAMENTOS (CRUD)
+  // =========================================================
+  app.get('/api/equipamentos/kits', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      const kits = await loadAllKitsCached();
+      res.json({ kits, total: kits.length });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao listar kits:', err);
+      res.status(500).json({ error: 'Erro ao listar kits.' });
+    }
+  });
+
+  app.post('/api/equipamentos/kits', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const payload = sanitizeKitPayload(req.body);
+      if (!payload.nome) {
+        return res.status(400).json({ error: 'Nome do kit é obrigatório.' });
+      }
+
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+      const docToInsert = { ...payload, createdAt: now, updatedAt: now };
+      const r = await db.collection(COL_KITS).insertOne(docToInsert);
+      invalidateKitsCache();
+
+      res.status(201).json({
+        kit: { ...docToInsert, id: r.insertedId.toHexString() }
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao criar kit:', err);
+      res.status(500).json({ error: 'Erro ao cadastrar kit.' });
+    }
+  });
+
+  app.put('/api/equipamentos/kits/:id', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const kitId = cleanStr(req.params.id, 128);
+      const payload = sanitizeKitPayload(req.body);
+      if (!payload.nome) {
+        return res.status(400).json({ error: 'Nome do kit é obrigatório.' });
+      }
+
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+      const updated = await db.collection(COL_KITS).findOneAndUpdate(
+        buildDocumentQuery(kitId),
+        { $set: { ...payload, updatedAt: now } },
+        { returnDocument: 'after' }
+      );
+      if (!updated) return res.status(404).json({ error: 'Kit não encontrado.' });
+      invalidateKitsCache();
+      res.json({ kit: formatMongoDoc<EquipamentoKit>(updated) });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao atualizar kit:', err);
+      res.status(500).json({ error: 'Erro ao atualizar kit.' });
+    }
+  });
+
+  app.delete('/api/equipamentos/kits/:id', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+
+      const kitId = cleanStr(req.params.id, 128);
+      const db = await getDatabase();
+      const r = await db.collection(COL_KITS).deleteOne(buildDocumentQuery(kitId));
+      if (!r.deletedCount) return res.status(404).json({ error: 'Kit não encontrado.' });
+      invalidateKitsCache();
+      res.json({ ok: true });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao excluir kit:', err);
+      res.status(500).json({ error: 'Erro ao excluir kit.' });
+    }
+  });
+
+  // =========================================================
+  // 4. EMPRÉSTIMOS, AGENDAMENTOS & USO FIXO RECORRENTE
+  // =========================================================
+  app.get('/api/equipamentos/emprestimos', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+
+      const modo = cleanStr(req.query.modo || 'painel', 30);
+      const mes = cleanStr(req.query.mes, 7); // YYYY-MM
+      const busca = cleanStr(req.query.busca, 120);
+      const limitRaw = Number.parseInt(String(req.query.limit || '200'), 10);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 500) : 200;
+      const hoje = getHojeIsoSP();
+
+      const db = await getDatabase();
+      const col = db.collection(COL_EMPRESTIMOS);
+      const filter: Record<string, any> = {};
+
+      if (modo === 'painel') {
+        filter.$or = [
+          { status: 'Pendente', dataRetirada: { $lte: hoje } },
+          { status: 'Pendente', retirado: true },
+          { status: 'Devolvido', dataDevolucaoReal: hoje }
+        ];
+      } else if (modo === 'historico') {
+        filter.status = 'Devolvido';
+      } else if (modo === 'todos' && /^\d{4}-\d{2}$/.test(mes)) {
+        const startMonth = `${mes}-01`;
+        const endMonth = `${mes}-31`;
+        filter.$or = [
+          { dataRetirada: { $gte: startMonth, $lte: endMonth } },
+          { dataDevolucao: { $gte: startMonth, $lte: endMonth } }
+        ];
+      }
+
+      if (busca) {
+        const escaped = busca.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, 'i');
+        const searchClause = {
+          $or: [
+            { equipamentoNome: regex },
+            { kitNome: regex },
+            { solicitante: regex },
+            { turmaOuSala: regex },
+            { observacoes: regex }
+          ]
+        };
+        if (filter.$or) {
+          const existingOr = filter.$or;
+          delete filter.$or;
+          filter.$and = [{ $or: existingOr }, searchClause];
+        } else {
+          Object.assign(filter, searchClause);
+        }
+      }
+
+      const sortSpec: Record<string, 1 | -1> =
+        modo === 'historico'
+          ? { dataDevolucaoReal: -1, updatedAt: -1 }
+          : { dataRetirada: 1, dataDevolucao: 1, createdAt: -1 };
+
+      const docs = await col.find(filter).sort(sortSpec).limit(limit).toArray();
+      const items = docs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      res.json({ items, total: items.length, hoje });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao listar empréstimos:', err);
+      res.status(500).json({ error: 'Erro ao carregar agendamentos e empréstimos.' });
+    }
+  });
+
+  app.post('/api/equipamentos/emprestimos', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureWritable(user, res)) return;
+
+      const body = req.body || {};
+      const tipoEmprestimo = body.tipoEmprestimo === 'kit' ? 'kit' : body.tipoEmprestimo === 'lote' ? 'lote' : 'individual';
+      const equipamentoId = cleanStr(body.equipamentoId || body.kitId, 128);
+      const dataRetirada = cleanDateIso(body.dataRetirada);
+      const dataDevolucao = cleanDateIso(body.dataDevolucao || body.dataRetirada);
+      const turno = cleanStr(body.turno || 'Manhã', 50) || 'Manhã';
+      const aulas = cleanAulasArray(body.aulas);
+      const turmaOuSala = cleanStr(body.turmaOuSala, 150);
+      const contato = cleanStr(body.contato, 100);
+      const observacoes = cleanStr(body.observacoes, 1000);
+      const isOperador = OPERADOR_ROLES.has(user.realRole);
+
+      const solicitante = isOperador
+        ? cleanStr(body.solicitante || user.nome || user.email, 200)
+        : cleanStr(user.nome || user.email, 200);
+      const solicitanteEmail = isOperador
+        ? cleanStr(body.solicitanteEmail || '', 200).toLowerCase()
+        : user.email;
+
+      if (!equipamentoId || !solicitante || !dataRetirada || !dataDevolucao) {
+        return res.status(400).json({ error: 'Informe equipamento/kit, solicitante e datas do agendamento.' });
+      }
+      if (dataDevolucao < dataRetirada) {
+        return res.status(400).json({ error: 'A data de devolução não pode ser anterior à data de retirada.' });
+      }
+
+      const [itens, kits] = await Promise.all([loadAllItensCached(), loadAllKitsCached()]);
+      let equipamentoNome = cleanStr(body.equipamentoNome, 250);
+      let kitId = '';
+      let kitNome = '';
+
+      if (tipoEmprestimo === 'kit') {
+        const kit = kits.find((k) => k.id === equipamentoId);
+        if (!kit) return res.status(404).json({ error: 'Kit selecionado não foi encontrado.' });
+        if (kit.status === 'Inativo') {
+          return res.status(400).json({ error: 'Este kit está marcado como Inativo e não pode ser agendado.' });
+        }
+        kitId = kit.id;
+        kitNome = `${kit.nome} (${kit.totalItens} itens)`;
+        equipamentoNome = kitNome;
+      } else {
+        const item = itens.find((it) => it.id === equipamentoId);
+        if (!item) return res.status(404).json({ error: 'Equipamento selecionado não foi encontrado.' });
+        if (item.usoPermanente) {
+          return res.status(400).json({
+            error: `Este equipamento está em Uso Permanente (${item.localPermanente || item.localizacao || 'local fixo'}) e não pode ser emprestado.`
+          });
+        }
+        if (item.statusEquipamento !== 'Ativo') {
+          return res.status(400).json({
+            error: `Este equipamento está em status "${item.statusEquipamento}" e não está liberado para agendamento.`
+          });
+        }
+        equipamentoNome = item.patrimonio ? `${item.nome} [${item.patrimonio}]` : item.nome;
+      }
+
+      const recorrente = Boolean(body.recorrente);
+      const pularFeriados = body.pularFeriados !== false;
+      const dataFimRecorrencia = recorrente ? cleanDateIso(body.dataFimRecorrencia) : '';
+      const diasSemana: number[] = Array.isArray(body.diasSemana)
+        ? body.diasSemana.map((d: any) => Number(d)).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
+        : [];
+
+      let slots: Array<{ dataRetirada: string; dataDevolucao: string }> = [];
+      let skippedHolidays: Array<{ data: string; motivo: string }> = [];
+      let recorrenciaId = '';
+      let recorrenciaDescricao = '';
+
+      if (recorrente) {
+        if (!dataFimRecorrencia || dataFimRecorrencia < dataRetirada) {
+          return res.status(400).json({ error: 'Informe uma data final válida para o agendamento recorrente.' });
+        }
+        const naoLetivosMap = pularFeriados
+          ? await obterMapaDiasNaoLetivos(dataRetirada, dataFimRecorrencia)
+          : new Map<string, string>();
+        const generated = generateRecurringDates(
+          dataRetirada,
+          dataFimRecorrencia,
+          diasSemana,
+          naoLetivosMap,
+          pularFeriados,
+          60
+        );
+        skippedHolidays = generated.skippedHolidays;
+        if (generated.validDates.length === 0) {
+          return res.status(400).json({
+            error:
+              skippedHolidays.length > 0
+                ? 'Todas as datas selecionadas caem em feriados ou dias não letivos do calendário escolar.'
+                : 'Nenhuma data correspondente aos dias da semana selecionados nesse período.'
+          });
+        }
+        slots = generated.validDates.map((d) => ({ dataRetirada: d, dataDevolucao: d }));
+        recorrenciaId = `rec_${crypto.randomBytes(6).toString('hex')}`;
+        const DIAS_ABREV = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+        const diasLabel = diasSemana.sort((a, b) => a - b).map((d) => DIAS_ABREV[d]).join('/');
+        const [y, m, d] = dataFimRecorrencia.split('-');
+        recorrenciaDescricao = cleanStr(
+          body.recorrenciaDescricao || `Toda ${diasLabel || 'semana'} até ${d}/${m}/${y}`,
+          200
+        );
+      } else {
+        slots = [{ dataRetirada, dataDevolucao }];
+      }
+
+      const db = await getDatabase();
+      const empCol = db.collection(COL_EMPRESTIMOS);
+
+      // Verificação de conflito de agendamento no mesmo equipamento/kit
+      const minDate = slots[0].dataRetirada;
+      const maxDate = slots[slots.length - 1].dataDevolucao;
+      const existingPendingDocs = await empCol
+        .find({
+          equipamentoId,
+          status: 'Pendente',
+          dataRetirada: { $lte: maxDate },
+          dataDevolucao: { $gte: minDate }
+        })
+        .toArray();
+      const existingPending = existingPendingDocs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      const conflitos: string[] = [];
+      const slotsLivres: Array<{ dataRetirada: string; dataDevolucao: string }> = [];
+
+      for (const slot of slots) {
+        const hit = existingPending.find((ex) =>
+          hasScheduleOverlap(
+            { dataRetirada: slot.dataRetirada, dataDevolucao: slot.dataDevolucao, turno, aulas },
+            { dataRetirada: ex.dataRetirada, dataDevolucao: ex.dataDevolucao, turno: ex.turno, aulas: ex.aulas }
+          )
+        );
+        if (hit) {
+          const aulasHit = Array.isArray(hit.aulas) && hit.aulas.length ? ` · aulas ${hit.aulas.map((a) => `${a}ª`).join(',')}` : '';
+          conflitos.push(`${slot.dataRetirada} (${hit.solicitante}${aulasHit})`);
+        } else {
+          slotsLivres.push(slot);
+        }
+      }
+
+      if (!recorrente && conflitos.length > 0) {
+        return res.status(409).json({
+          error: `Conflito de horário: este item/kit já está reservado em ${conflitos[0]}. Selecione outro horário/aula ou outro equipamento livre.`
+        });
+      }
+
+      if (slotsLivres.length === 0) {
+        return res.status(409).json({
+          error: 'Todas as datas letivas desta série recorrente já possuem reserva conflitante.'
+        });
+      }
+
+      const now = new Date().toISOString();
+      const jaRetirado = Boolean(body.retirado) && isOperador && !recorrente;
+      const docsToInsert = slotsLivres.map((slot) => ({
+        equipamentoId,
+        equipamentoNome,
+        tipoEmprestimo,
+        kitId,
+        kitNome,
+        solicitante,
+        solicitanteEmail,
+        contato,
+        turmaOuSala,
+        dataRetirada: slot.dataRetirada,
+        dataDevolucao: slot.dataDevolucao,
+        dataRetiradaReal: jaRetirado ? getHojeIsoSP() : '',
+        dataDevolucaoReal: '',
+        retirado: jaRetirado,
+        turno,
+        aulas,
+        status: 'Pendente' as const,
+        observacoes,
+        avariaDevolucao: '',
+        recorrente,
+        recorrenciaId,
+        dataFimRecorrencia,
+        recorrenciaDescricao,
+        entreguePor: jaRetirado ? (user.nome || user.email) : '',
+        recebidoPor: '',
+        createdByEmail: user.email,
+        createdAt: now,
+        updatedAt: now
+      }));
+
+      const inserted = await empCol.insertMany(docsToInsert);
+      const createdItems = docsToInsert.map((doc, idx) => ({
+        ...doc,
+        id: inserted.insertedIds[idx].toHexString()
+      }));
+
+      res.status(201).json({
+        items: createdItems,
+        createdCount: createdItems.length,
+        skippedConflicts: conflitos,
+        skippedHolidays
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao criar empréstimo:', err);
+      res.status(500).json({ error: 'Erro ao registrar agendamento.' });
+    }
+  });
+
+  app.put('/api/equipamentos/emprestimos/:id', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureWritable(user, res)) return;
+
+      const empId = cleanStr(req.params.id, 128);
+      const db = await getDatabase();
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const existingRaw = await empCol.findOne(buildDocumentQuery(empId));
+      const existing = formatMongoDoc<EquipamentoEmprestimo>(existingRaw);
+
+      if (!existing) {
+        return res.status(404).json({ error: 'Agendamento não encontrado.' });
+      }
+
+      const isOperador = OPERADOR_ROLES.has(user.realRole);
+      const isOwner =
+        existing.createdByEmail === user.email ||
+        existing.solicitanteEmail === user.email;
+
+      if (!isOperador && !isOwner) {
+        return res.status(403).json({ error: 'Você só pode alterar seus próprios agendamentos.' });
+      }
+
+      const body = req.body || {};
+      const acao = cleanStr(body.acao, 40);
+      const now = new Date().toISOString();
+      const hoje = getHojeIsoSP();
+
+      const updateFields: Record<string, any> = { updatedAt: now };
+
+      if (acao === 'confirmar_retirada') {
+        if (!isOperador) {
+          return res.status(403).json({ error: 'Apenas operadores/gestão podem confirmar retirada física.' });
+        }
+        updateFields.retirado = true;
+        updateFields.dataRetiradaReal = hoje;
+        updateFields.entreguePor = user.nome || user.email;
+      } else if (acao === 'registrar_devolucao') {
+        if (!isOperador) {
+          return res.status(403).json({ error: 'Apenas operadores/gestão podem registrar devolução.' });
+        }
+        const avaria = cleanStr(body.avariaDevolucao, 600);
+        updateFields.status = 'Devolvido';
+        updateFields.retirado = true;
+        if (!existing.dataRetiradaReal) updateFields.dataRetiradaReal = existing.dataRetirada || hoje;
+        updateFields.dataDevolucaoReal = hoje;
+        updateFields.recebidoPor = user.nome || user.email;
+        updateFields.avariaDevolucao = avaria;
+
+        if (avaria && existing.tipoEmprestimo === 'individual' && existing.equipamentoId) {
+          const [y, m, d] = hoje.split('-');
+          const notaAvaria = `Avaria registrada na devolução em ${d}/${m}/${y}: ${avaria}`;
+          await db.collection(COL_ITENS).updateOne(
+            buildDocumentQuery(existing.equipamentoId),
+            {
+              $set: {
+                statusEquipamento: 'Manutenção',
+                estadoConservacao: 'Precisa de Reparo',
+                avaliacaoTecnica: notaAvaria,
+                updatedAt: now
+              },
+              $push: {
+                historicoManutencao: {
+                  $each: [
+                    {
+                      data: hoje,
+                      tipo: 'avaria_devolucao',
+                      descricao: avaria,
+                      responsavel: user.nome || user.email
+                    }
+                  ],
+                  $slice: -20
+                }
+              } as any
+            }
+          );
+          invalidateItensCache();
+        }
+
+        // Integração automática com Rotina PDCA quando há avaria na devolução
+        if (avaria && body.criarTarefaPdca !== false) {
+          try {
+            const nomeRec =
+              existing.tipoEmprestimo === 'kit'
+                ? `[KIT] ${existing.kitNome || existing.equipamentoNome}`
+                : existing.equipamentoNome;
+            const dPrazo = new Date(`${hoje}T12:00:00Z`);
+            dPrazo.setUTCDate(dPrazo.getUTCDate() + 3);
+            const prazoIso = dPrazo.toISOString().slice(0, 10);
+            const pdcaCol = db.collection(resolveCollectionName('rotina_equipe'));
+            await pdcaCol.insertOne({
+              titulo: `Manutenção de equipamento: ${nomeRec}`,
+              descricao: `Avaria reportada na devolução (${existing.solicitante || 'Solicitante'} · ${existing.turmaOuSala || 'Sala'}): ${avaria}`,
+              frequencia: 'Ação Pontual (Prazo Fixo)',
+              atribuirA: 'VICE_DIRETOR',
+              atribuidoA: 'VICE_DIRETOR',
+              dataInicio: hoje,
+              dataFim: prazoIso,
+              dataLimite: prazoIso,
+              concluidoPor: [],
+              concluidaPor: [],
+              concluido: false,
+              ultimaConclusao: null,
+              origemTipo: 'equipamentos_avaria',
+              origemEquipamentoId: existing.equipamentoId || '',
+              criadoEm: now,
+              criadoPor: `${user.nome || user.email} (Equipamentos)`
+            });
+          } catch (pdcaErr: any) {
+            console.warn('[Equipamentos] Aviso ao criar tarefa PDCA de avaria:', pdcaErr?.message || pdcaErr);
+          }
+        }
+      } else if (acao === 'transferir_substituto') {
+        if (!isOperador) {
+          return res.status(403).json({ error: 'Apenas operadores/gestão podem transferir reservas em substituição.' });
+        }
+        const novoSolicitante = cleanStr(body.novoSolicitante, 200);
+        if (!novoSolicitante) {
+          return res.status(400).json({ error: 'Informe o nome do professor substituto.' });
+        }
+        const nota = `Transferido em substituição de ${existing.solicitante} para ${novoSolicitante} (${user.nome || user.email})`;
+        updateFields.solicitante = novoSolicitante;
+        updateFields.solicitanteEmail = '';
+        updateFields.observacoes = existing.observacoes
+          ? cleanStr(`${existing.observacoes} | ${nota}`, 1000)
+          : cleanStr(nota, 1000);
+      } else if (acao === 'reabrir') {
+        if (!GESTAO_ROLES.has(user.realRole)) {
+          return res.status(403).json({ error: 'Apenas a Gestão pode reabrir uma devolução.' });
+        }
+        updateFields.status = 'Pendente';
+        updateFields.dataDevolucaoReal = '';
+      } else {
+        if (!isOperador && existing.retirado) {
+          return res.status(403).json({ error: 'Não é possível editar um empréstimo que já foi retirado.' });
+        }
+        if (body.solicitante !== undefined && isOperador) {
+          updateFields.solicitante = cleanStr(body.solicitante, 200);
+        }
+        if (body.turmaOuSala !== undefined) updateFields.turmaOuSala = cleanStr(body.turmaOuSala, 150);
+        if (body.contato !== undefined) updateFields.contato = cleanStr(body.contato, 100);
+        if (body.turno !== undefined) updateFields.turno = cleanStr(body.turno, 50);
+        if (body.aulas !== undefined) updateFields.aulas = cleanAulasArray(body.aulas);
+        if (body.dataRetirada !== undefined) {
+          const d = cleanDateIso(body.dataRetirada);
+          if (d) updateFields.dataRetirada = d;
+        }
+        if (body.dataDevolucao !== undefined) {
+          const d = cleanDateIso(body.dataDevolucao);
+          if (d) updateFields.dataDevolucao = d;
+        }
+        if (body.observacoes !== undefined) updateFields.observacoes = cleanStr(body.observacoes, 1000);
+      }
+
+      const updated = await empCol.findOneAndUpdate(
+        buildDocumentQuery(empId),
+        { $set: updateFields },
+        { returnDocument: 'after' }
+      );
+
+      res.json({ item: formatMongoDoc<EquipamentoEmprestimo>(updated) });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao atualizar empréstimo:', err);
+      res.status(500).json({ error: 'Erro ao atualizar agendamento.' });
+    }
+  });
+
+  app.delete('/api/equipamentos/emprestimos/:id', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureWritable(user, res)) return;
+
+      const empId = cleanStr(req.params.id, 128);
+      const apagarSerie = req.query.serie === 'true';
+
+      const db = await getDatabase();
+      const empCol = db.collection(COL_EMPRESTIMOS);
+      const existingRaw = await empCol.findOne(buildDocumentQuery(empId));
+      const existing = formatMongoDoc<EquipamentoEmprestimo>(existingRaw);
+
+      if (!existing) return res.status(404).json({ error: 'Agendamento não encontrado.' });
+
+      const isOperador = OPERADOR_ROLES.has(user.realRole);
+      const isOwner =
+        existing.createdByEmail === user.email ||
+        existing.solicitanteEmail === user.email;
+
+      if (!isOperador && (!isOwner || existing.retirado || existing.status === 'Devolvido')) {
+        return res.status(403).json({ error: 'Você só pode cancelar seus próprios agendamentos ainda pendentes.' });
+      }
+
+      if (apagarSerie && existing.recorrenciaId) {
+        const r = await empCol.deleteMany({
+          recorrenciaId: existing.recorrenciaId,
+          status: 'Pendente',
+          retirado: false
+        });
+        return res.json({ ok: true, deletedCount: r.deletedCount });
+      }
+
+      await empCol.deleteOne(buildDocumentQuery(empId));
+      res.json({ ok: true, deletedCount: 1 });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao excluir empréstimo:', err);
+      res.status(500).json({ error: 'Erro ao excluir agendamento.' });
+    }
+  });
+
+  // =========================================================
+  // 5. IMPORTAÇÃO (CSV / JSON / PLANILHA BASE) & BACKUP EXPORT
+  // =========================================================
+  async function executeBulkImport(
+    rawItems: Array<Record<string, any>>,
+    modo: 'acrescentar' | 'substituir',
+    kitsToImport?: Array<Record<string, any>>
+  ) {
+    const db = await getDatabase();
+    const col = db.collection(COL_ITENS);
+    const now = new Date().toISOString();
+
+    const sanitized = rawItems
+      .slice(0, 3000)
+      .map((raw) => sanitizeEquipamentoPayload(raw))
+      .filter((it) => Boolean(it.nome));
+
+    if (sanitized.length === 0) {
+      return { inserted: 0, skippedDuplicates: 0, totalAfter: (await loadAllItensCached()).length };
+    }
+
+    if (modo === 'substituir') {
+      await col.deleteMany({});
+      const docs = sanitized.map((it) => ({ ...it, createdAt: now, updatedAt: now }));
+      await col.insertMany(docs);
+      invalidateItensCache();
+
+      let kitsInserted = 0;
+      if (Array.isArray(kitsToImport) && kitsToImport.length > 0) {
+        const kitsCol = db.collection(COL_KITS);
+        await kitsCol.deleteMany({});
+        const kDocs = kitsToImport
+          .slice(0, 200)
+          .map((k) => ({ ...sanitizeKitPayload(k), createdAt: now, updatedAt: now }))
+          .filter((k) => Boolean(k.nome));
+        if (kDocs.length > 0) {
+          await kitsCol.insertMany(kDocs);
+          kitsInserted = kDocs.length;
+        }
+        invalidateKitsCache();
+      }
+
+      return { inserted: docs.length, skippedDuplicates: 0, kitsInserted, totalAfter: docs.length };
+    }
+
+    const existing = await loadAllItensCached();
+    const existingKeys = new Set(existing.map((it) => buildDedupeKey(it)));
+    const newDocs: Array<Record<string, any>> = [];
+    let skippedDuplicates = 0;
+
+    for (const it of sanitized) {
+      const key = buildDedupeKey(it);
+      if (existingKeys.has(key)) {
+        skippedDuplicates++;
+        continue;
+      }
+      existingKeys.add(key);
+      newDocs.push({ ...it, createdAt: now, updatedAt: now });
+    }
+
+    if (newDocs.length > 0) {
+      await col.insertMany(newDocs);
+      invalidateItensCache();
+    }
+
+    let kitsInserted = 0;
+    if (Array.isArray(kitsToImport) && kitsToImport.length > 0) {
+      const existingKits = await loadAllKitsCached();
+      const existingKitNames = new Set(existingKits.map((k) => k.nome.trim().toLowerCase()));
+      const kDocs = kitsToImport
+        .slice(0, 200)
+        .map((k) => ({ ...sanitizeKitPayload(k), createdAt: now, updatedAt: now }))
+        .filter((k) => k.nome && !existingKitNames.has(k.nome.trim().toLowerCase()));
+      if (kDocs.length > 0) {
+        await db.collection(COL_KITS).insertMany(kDocs);
+        kitsInserted = kDocs.length;
+        invalidateKitsCache();
+      }
+    }
+
+    return {
+      inserted: newDocs.length,
+      skippedDuplicates,
+      kitsInserted,
+      totalAfter: existing.length + newDocs.length
+    };
+  }
+
+  app.post('/api/equipamentos/importar', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+
+      const modo = req.body?.modo === 'substituir' ? 'substituir' : 'acrescentar';
+      let items: Array<Record<string, any>> = [];
+      let kitsToImport: Array<Record<string, any>> | undefined;
+
+      if (typeof req.body?.csvText === 'string' && req.body.csvText.trim()) {
+        items = parseEquipamentosCsvText(req.body.csvText);
+      } else if (Array.isArray(req.body?.items)) {
+        items = req.body.items;
+        if (Array.isArray(req.body?.kits)) {
+          kitsToImport = req.body.kits;
+        }
+      } else {
+        return res.status(400).json({ error: 'Envie um arquivo CSV ou JSON válido com equipamentos.' });
+      }
+
+      if (items.length === 0) {
+        return res.status(400).json({ error: 'Nenhum equipamento válido encontrado no arquivo enviado.' });
+      }
+
+      const summary = await executeBulkImport(items, modo, kitsToImport);
+      res.json({ ok: true, ...summary });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro na importação:', err);
+      res.status(500).json({ error: 'Erro ao importar equipamentos.' });
+    }
+  });
+
+  app.post('/api/equipamentos/importar-base-escola', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+
+      const modo = req.body?.modo === 'substituir' ? 'substituir' : 'acrescentar';
+      const baseDir = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
+      const targetFile = path.resolve(baseDir, 'backup_equipamentos_2026-12-21_54494948.csv');
+
+      if (!targetFile.startsWith(baseDir + path.sep) || !fs.existsSync(targetFile)) {
+        return res.status(404).json({ error: 'Planilha base do inventário não localizada no servidor.' });
+      }
+
+      const csvText = fs.readFileSync(targetFile, 'utf8');
+      const items = parseEquipamentosCsvText(csvText);
+      const summary = await executeBulkImport(items, modo);
+      res.json({ ok: true, ...summary });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao carregar planilha base:', err);
+      res.status(500).json({ error: 'Erro ao carregar planilha base do inventário.' });
+    }
+  });
+
+  app.get('/api/equipamentos/exportar', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const [equipamentos, kits, db] = await Promise.all([
+        loadAllItensCached(),
+        loadAllKitsCached(),
+        getDatabase()
+      ]);
+
+      const empDocs = await db
+        .collection(COL_EMPRESTIMOS)
+        .find({})
+        .sort({ dataRetirada: -1 })
+        .limit(5000)
+        .toArray();
+      const emprestimos = empDocs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      res.json({
+        exportadoEm: new Date().toISOString(),
+        escola: 'EE Prof. Clóvis de Lucca',
+        totais: {
+          equipamentos: equipamentos.length,
+          kits: kits.length,
+          emprestimos: emprestimos.length
+        },
+        equipamentos,
+        kits,
+        emprestimos
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao exportar backup:', err);
+      res.status(500).json({ error: 'Erro ao gerar backup consolidado.' });
+    }
+  });
+
+  // =========================================================
+  // 6. FASE 3: INDICADORES GERENCIAIS, MANUTENÇÃO & MURAL
+  // =========================================================
+  app.get('/api/equipamentos/indicadores', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+      if (!OPERADOR_ROLES.has(user.realRole) && user.realRole !== 'SUPERVISOR_ENSINO') {
+        return res.status(403).json({ error: 'Indicadores gerenciais restritos à Gestão, PAAC, Secretaria e Supervisão.' });
+      }
+
+      const periodo = cleanStr(req.query.periodo || '90', 20);
+      const hoje = getHojeIsoSP();
+
+      let dataCorte = '';
+      if (periodo === '30' || periodo === '90' || periodo === '365') {
+        const dias = Number(periodo);
+        const dt = new Date(`${hoje}T12:00:00Z`);
+        dt.setUTCDate(dt.getUTCDate() - dias);
+        dataCorte = dt.toISOString().slice(0, 10);
+      }
+
+      const [itens, db] = await Promise.all([loadAllItensCached(), getDatabase()]);
+      const queryEmp: Record<string, any> = {};
+      if (dataCorte) {
+        queryEmp.dataRetirada = { $gte: dataCorte };
+      }
+
+      const empDocs = await db
+        .collection(COL_EMPRESTIMOS)
+        .find(queryEmp)
+        .sort({ dataRetirada: -1 })
+        .limit(4000)
+        .toArray();
+
+      const emprestimos = empDocs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      // 1. Saúde por Categoria
+      const catMap = new Map<
+        string,
+        { categoria: string; totalItens: number; ativos: number; usoPermanente: number; manutencao: number; inativos: number }
+      >();
+
+      for (const it of itens) {
+        const cat = it.categoria || 'Outros';
+        const q = Number(it.quantidade || 1);
+        const row = catMap.get(cat) || {
+          categoria: cat,
+          totalItens: 0,
+          ativos: 0,
+          usoPermanente: 0,
+          manutencao: 0,
+          inativos: 0
+        };
+        row.totalItens += q;
+        if (it.usoPermanente) row.usoPermanente += q;
+        else if (it.statusEquipamento === 'Manutenção') row.manutencao += q;
+        else if (it.statusEquipamento === 'Inativo') row.inativos += q;
+        else row.ativos += q;
+        catMap.set(cat, row);
+      }
+
+      const porCategoria = Array.from(catMap.values())
+        .map((c) => {
+          const operacionais = c.ativos + c.usoPermanente;
+          const taxaDisponibilidade = c.totalItens > 0 ? Math.round((operacionais / c.totalItens) * 100) : 0;
+          return { ...c, taxaDisponibilidade };
+        })
+        .sort((a, b) => b.totalItens - a.totalItens);
+
+      // 2. Indicadores de Empréstimos
+      let devolvidos = 0;
+      let devolvidosNoPrazo = 0;
+      let pendentes = 0;
+      let atrasados = 0;
+      let comAvaria = 0;
+
+      const recMap = new Map<string, { nome: string; tipo: string; total: number; avarias: number }>();
+      const profMap = new Map<string, { nome: string; total: number; atrasos: number }>();
+      const turmaMap = new Map<string, number>();
+      const turnoMap = new Map<string, number>();
+      const mesMap = new Map<string, { total: number; avarias: number }>();
+      const avariasRecentes: Array<{
+        id: string;
+        data: string;
+        equipamentoNome: string;
+        solicitante: string;
+        turmaOuSala: string;
+        avariaDevolucao: string;
+      }> = [];
+
+      for (const e of emprestimos) {
+        const hasAvaria = Boolean(e.avariaDevolucao && e.avariaDevolucao.trim());
+        if (hasAvaria) {
+          comAvaria++;
+          if (avariasRecentes.length < 15) {
+            avariasRecentes.push({
+              id: e.id,
+              data: e.dataDevolucaoReal || e.dataDevolucao || e.dataRetirada,
+              equipamentoNome:
+                e.tipoEmprestimo === 'kit' ? `[KIT] ${e.kitNome || e.equipamentoNome}` : e.equipamentoNome,
+              solicitante: e.solicitante,
+              turmaOuSala: e.turmaOuSala || '—',
+              avariaDevolucao: e.avariaDevolucao || ''
+            });
+          }
+        }
+
+        let atrasou = false;
+        if (e.status === 'Devolvido') {
+          devolvidos++;
+          if (!e.dataDevolucao || !e.dataDevolucaoReal || e.dataDevolucaoReal <= e.dataDevolucao) {
+            devolvidosNoPrazo++;
+          } else {
+            atrasou = true;
+          }
+        } else {
+          pendentes++;
+          if (e.dataDevolucao && e.dataDevolucao < hoje) {
+            atrasados++;
+            atrasou = true;
+          }
+        }
+
+        const recNome = e.tipoEmprestimo === 'kit' ? `[KIT] ${e.kitNome || e.equipamentoNome}` : e.equipamentoNome;
+        const recRow = recMap.get(recNome) || { nome: recNome, tipo: e.tipoEmprestimo || 'individual', total: 0, avarias: 0 };
+        recRow.total++;
+        if (hasAvaria) recRow.avarias++;
+        recMap.set(recNome, recRow);
+
+        const profNome = (e.solicitante || 'Não informado').trim();
+        const profRow = profMap.get(profNome) || { nome: profNome, total: 0, atrasos: 0 };
+        profRow.total++;
+        if (atrasou) profRow.atrasos++;
+        profMap.set(profNome, profRow);
+
+        const turmaRaw = (e.turmaOuSala || '').trim();
+        if (turmaRaw) {
+          turmaMap.set(turmaRaw, (turmaMap.get(turmaRaw) || 0) + 1);
+        }
+
+        const turnoKey = (e.turno || 'Manhã').trim();
+        turnoMap.set(turnoKey, (turnoMap.get(turnoKey) || 0) + 1);
+
+        const mesKey = (e.dataRetirada || '').slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(mesKey)) {
+          const mRow = mesMap.get(mesKey) || { total: 0, avarias: 0 };
+          mRow.total++;
+          if (hasAvaria) mRow.avarias++;
+          mesMap.set(mesKey, mRow);
+        }
+      }
+
+      // Últimos 6 meses ordenados
+      const MESES_CURTOS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+      const [anoHoje, mesHoje] = hoje.split('-').map(Number);
+      const porMes: Array<{ mes: string; label: string; total: number; avarias: number }> = [];
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(Date.UTC(anoHoje || 2026, (mesHoje || 1) - 1 - i, 1));
+        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        const found = mesMap.get(key) || { total: 0, avarias: 0 };
+        porMes.push({
+          mes: key,
+          label: `${MESES_CURTOS[d.getUTCMonth()]}/${String(d.getUTCFullYear()).slice(2)}`,
+          total: found.total,
+          avarias: found.avarias
+        });
+      }
+
+      const taxaDevolucaoNoPrazo = devolvidos > 0 ? Math.round((devolvidosNoPrazo / devolvidos) * 100) : 100;
+
+      res.json({
+        periodo,
+        hoje,
+        totais: {
+          totalEmprestimos: emprestimos.length,
+          devolvidos,
+          pendentes,
+          atrasados,
+          comAvaria,
+          taxaDevolucaoNoPrazo
+        },
+        porCategoria,
+        topRecursos: Array.from(recMap.values())
+          .sort((a, b) => b.total - a.total)
+          .slice(0, 8),
+        topProfessores: Array.from(profMap.values())
+          .sort((a, b) => b.total - a.total)
+          .slice(0, 8),
+        topTurmas: Array.from(turmaMap.entries())
+          .map(([turma, total]) => ({ turma, total }))
+          .sort((a, b) => b.total - a.total)
+          .slice(0, 8),
+        porMes,
+        porTurno: Array.from(turnoMap.entries())
+          .map(([turno, total]) => ({ turno, total }))
+          .sort((a, b) => b.total - a.total),
+        avariasRecentes
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro em indicadores:', err);
+      res.status(500).json({ error: 'Erro ao calcular indicadores gerenciais de equipamentos.' });
+    }
+  });
+
+  // Concluir reparo / manutenção ou dar baixa definitiva em item
+  app.post('/api/equipamentos/itens/:id/concluir-manutencao', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const itemId = cleanStr(req.params.id, 128);
+      const destino = req.body?.destino === 'Inativo' ? 'Inativo' : 'Ativo';
+      const estadoConservacao = cleanStr(
+        req.body?.estadoConservacao || (destino === 'Inativo' ? 'Inoperante' : 'Bom'),
+        100
+      );
+      const parecer = cleanStr(req.body?.parecer, 600);
+      if (!parecer) {
+        return res.status(400).json({ error: 'Descreva o reparo realizado ou o motivo da baixa.' });
+      }
+
+      const hoje = getHojeIsoSP();
+      const now = new Date().toISOString();
+      const [y, m, d] = hoje.split('-');
+      const db = await getDatabase();
+      const col = db.collection(COL_ITENS);
+
+      const updated = await col.findOneAndUpdate(
+        buildDocumentQuery(itemId),
+        {
+          $set: {
+            statusEquipamento: destino,
+            estadoConservacao,
+            avaliacaoTecnica:
+              destino === 'Ativo'
+                ? `Reparo concluído em ${d}/${m}/${y}: ${parecer}`
+                : `Baixa para Inativo em ${d}/${m}/${y}: ${parecer}`,
+            updatedAt: now
+          },
+          $push: {
+            historicoManutencao: {
+              $each: [
+                {
+                  data: hoje,
+                  tipo: destino === 'Ativo' ? 'reparo_concluido' : 'baixa_inativo',
+                  descricao: parecer,
+                  responsavel: user.nome || user.email
+                }
+              ],
+              $slice: -20
+            }
+          } as any
+        },
+        { returnDocument: 'after' }
+      );
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Equipamento não encontrado.' });
+      }
+
+      invalidateItensCache();
+      res.json({ item: formatMongoDoc<EquipamentoItem>(updated) });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao concluir manutenção:', err);
+      res.status(500).json({ error: 'Erro ao atualizar status de manutenção.' });
+    }
+  });
+
+  // Publica lembrete institucional de devolução no Mural para equipamentos atrasados (Gestão)
+  app.post('/api/equipamentos/notificar-atrasos-mural', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureGestao(user, res)) return;
+
+      const hoje = getHojeIsoSP();
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+      const empIdEspecifico = cleanStr(req.body?.emprestimoId, 128);
+
+      let atrasados: EquipamentoEmprestimo[] = [];
+      if (empIdEspecifico) {
+        const raw = await db.collection(COL_EMPRESTIMOS).findOne(buildDocumentQuery(empIdEspecifico));
+        const fmt = formatMongoDoc<EquipamentoEmprestimo>(raw);
+        if (fmt && fmt.status === 'Pendente') atrasados = [fmt];
+      } else {
+        const docs = await db
+          .collection(COL_EMPRESTIMOS)
+          .find({ status: 'Pendente', dataDevolucao: { $lt: hoje } })
+          .sort({ dataDevolucao: 1 })
+          .limit(20)
+          .toArray();
+        atrasados = docs
+          .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+          .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+      }
+
+      if (atrasados.length === 0) {
+        return res.status(400).json({ error: 'Não há equipamentos atrasados pendentes para notificar.' });
+      }
+
+      const linhas = atrasados.slice(0, 12).map((e) => {
+        const nomeRec = e.tipoEmprestimo === 'kit' ? `[KIT] ${e.kitNome || e.equipamentoNome}` : e.equipamentoNome;
+        const [y, m, d] = (e.dataDevolucao || hoje).split('-');
+        return `• ${nomeRec} — ${e.solicitante} (${e.turmaOuSala || 'Sala'}) · Previsto para ${d}/${m}/${y}`;
+      });
+      if (atrasados.length > 12) {
+        linhas.push(`• ... e mais ${atrasados.length - 12} pendência(s) no Painel de Equipamentos.`);
+      }
+
+      const titulo =
+        atrasados.length === 1
+          ? `Lembrete de Devolução de Equipamento (${atrasados[0].solicitante})`
+          : `Lembrete de Devolução de Equipamentos (${atrasados.length} pendentes)`;
+
+      const conteudo = [
+        'Solicitamos a gentileza de conferir e regularizar a devolução dos equipamentos abaixo junto à Sala TI / PAAC para liberar os próximos agendamentos das turmas:',
+        '',
+        ...linhas
+      ].join('\n');
+
+      const muralCol = db.collection(resolveCollectionName('mural_recados'));
+      const insertRes = await muralCol.insertOne({
+        titulo,
+        categoria: 'Avisos Gerais',
+        prioridade: 'Importante',
+        destinatarios: 'professores',
+        conteudo,
+        fixado: false,
+        arquivado: false,
+        data_criacao: now,
+        autor_nome: user.nome || 'Gestão Escolar',
+        autor_cargo: user.realRole,
+        origemTipo: 'EQUIPAMENTOS_ATRASOS',
+        cientes: []
+      });
+
+      res.status(201).json({
+        ok: true,
+        recadoId: String(insertRes.insertedId),
+        totalNotificados: atrasados.length
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao publicar aviso no Mural:', err);
+      res.status(500).json({ error: 'Erro ao publicar lembrete no Mural.' });
+    }
+  });
+}

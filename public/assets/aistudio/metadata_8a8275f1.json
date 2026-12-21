@@ -1,0 +1,8 @@
+{
+  "name": "Gestão de equipamentos 2.0 Clóvis de Lucca",
+  "description": "Sistema de gestão escolar para a escola Clóvis de Lucca com autenticação Firebase e abas de Dashboard, Alunos, Registros, Secretaria e Admin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

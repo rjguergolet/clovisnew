@@ -21,6 +21,7 @@ import {
 } from '../utils';
 import { registrarLogAuditoria } from '../modules/auditLogger';
 import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
+import { getAuthHeaders } from '../lib/auth';
 
 // Opções de Áreas de Conhecimento PEI Padronizadas
 export const OPCOES_AREAS_PEI = [
@@ -218,6 +219,100 @@ export default function SubstituicaoPEI() {
   const [filtroStatus, setFiltroStatus] = useState('TODOS');
   const [termoBusca, setTermoBusca] = useState('');
   const [tipoOrdenacao, setTipoOrdenacao] = useState('dia-aula'); // 'dia-aula' | 'docente'
+
+  // Integração com Equipamentos: reservas pendentes no dia para alertar quando o professor ausente reservou kit/item
+  const [equipamentosDoDia, setEquipamentosDoDia] = useState([]);
+  const [equipAcaoId, setEquipAcaoId] = useState(null);
+  const [confirmLiberarEquipId, setConfirmLiberarEquipId] = useState(null);
+
+  const carregarEquipamentosDoDia = useCallback(async (dataAlvo) => {
+    if (typeof window !== 'undefined' && !localStorage.getItem('clovis_auth_token')) return;
+    const d = dataAlvo && /^\d{4}-\d{2}-\d{2}$/.test(dataAlvo) ? dataAlvo : getHojeLocalStr();
+    try {
+      const resp = await fetch(`/api/equipamentos/por-dia?data=${encodeURIComponent(d)}`, {
+        headers: getAuthHeaders(),
+        cache: 'no-store'
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        setEquipamentosDoDia(Array.isArray(json.items) ? json.items : []);
+      }
+    } catch {
+      // silencioso
+    }
+  }, []);
+
+  useEffect(() => {
+    carregarEquipamentosDoDia(filtroData);
+  }, [filtroData, carregarEquipamentosDoDia]);
+
+  const getEquipamentosDaSubstituicao = useCallback(
+    (subItem) => {
+      if (!subItem || !subItem.professorAusente || equipamentosDoDia.length === 0) return [];
+      const dataSub = subItem.data || subItem.data_referencia || '';
+      const aulaNum = getPeriodoOrder(subItem.periodoId);
+      return equipamentosDoDia.filter((emp) => {
+        if (!emp || emp.status !== 'Pendente') return false;
+        if (dataSub && emp.dataRetirada && emp.dataDevolucao) {
+          if (dataSub < emp.dataRetirada || dataSub > emp.dataDevolucao) return false;
+        }
+        if (!isSameProfessor(emp.solicitante, subItem.professorAusente)) return false;
+        const aulasEmp = Array.isArray(emp.aulas) ? emp.aulas : [];
+        if (aulasEmp.length > 0 && Number.isFinite(aulaNum) && aulaNum >= 1 && aulaNum <= 14) {
+          return aulasEmp.includes(aulaNum);
+        }
+        return true;
+      });
+    },
+    [equipamentosDoDia]
+  );
+
+  const handleTransferirEquipamentoSubstituto = async (emp, novoSolicitante) => {
+    const dest = String(novoSolicitante || '').trim();
+    if (!emp?.id || !dest) return;
+    setEquipAcaoId(emp.id);
+    try {
+      const resp = await fetch(`/api/equipamentos/emprestimos/${emp.id}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ acao: 'transferir_substituto', novoSolicitante: dest })
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showFeedback(json.error || 'Não foi possível transferir a reserva de equipamento.', 'error');
+        return;
+      }
+      showFeedback(`Reserva transferida para ${dest} com sucesso!`, 'success');
+      carregarEquipamentosDoDia(filtroData);
+    } catch {
+      showFeedback('Erro de conexão ao transferir equipamento.', 'error');
+    } finally {
+      setEquipAcaoId(null);
+    }
+  };
+
+  const handleLiberarReservaEquipamento = async (emp) => {
+    if (!emp?.id) return;
+    setEquipAcaoId(emp.id);
+    try {
+      const resp = await fetch(`/api/equipamentos/emprestimos/${emp.id}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showFeedback(json.error || 'Não foi possível liberar a reserva de equipamento.', 'error');
+        return;
+      }
+      setConfirmLiberarEquipId(null);
+      showFeedback('Reserva liberada no módulo de Equipamentos.', 'success');
+      carregarEquipamentosDoDia(filtroData);
+    } catch {
+      showFeedback('Erro de conexão ao liberar reserva.', 'error');
+    } finally {
+      setEquipAcaoId(null);
+    }
+  };
 
   // Escutar doc 'config_escola/periodos_aula'
   useEffect(() => {
@@ -2392,6 +2487,25 @@ export default function SubstituicaoPEI() {
           {/* CONTEÚDO SUB-ABA 1: PAINEL DE SUBSTITUIÇÕES */}
           {subAba === 'painel' && (
             <section className="bg-white rounded-3xl border border-slate-200/80 shadow-[0_2px_15px_-3px_rgba(15,23,42,0.04)] overflow-hidden">
+              {(() => {
+                const alertasUnicos = new Map();
+                listagemFiltrada.forEach((sub) => {
+                  getEquipamentosDaSubstituicao(sub).forEach((emp) => {
+                    if (!alertasUnicos.has(emp.id)) alertasUnicos.set(emp.id, { emp, sub });
+                  });
+                });
+                if (alertasUnicos.size === 0) return null;
+                return (
+                  <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 print:hidden">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <i className="fa-solid fa-laptop text-amber-600"></i>
+                      <span>
+                        <strong>{alertasUnicos.size} reserva(s) de equipamento</strong> vinculada(s) a professor(es) ausente(s) nesta lista. Você pode transferir para o substituto ou liberar a reserva diretamente abaixo.
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
               {loading ? (
                 <div className="p-12 text-center text-slate-500 text-xs font-medium">
                   <i className="fa-solid fa-spinner fa-spin text-2xl text-indigo-600 mb-2 block"></i>
@@ -2456,6 +2570,75 @@ export default function SubstituicaoPEI() {
                               </div>
                             )}
                           </div>
+
+                          {/* Aviso de equipamento reservado pelo docente ausente (Mobile) */}
+                          {(() => {
+                            const equips = getEquipamentosDaSubstituicao(item);
+                            if (equips.length === 0) return null;
+                            const temSubValido = Boolean(
+                              item.professorSubstituto &&
+                              !String(item.professorSubstituto).toUpperCase().includes('PENDENTE') &&
+                              !String(item.professorSubstituto).toUpperCase().includes('SEM SUBST')
+                            );
+                            return (
+                              <div className="space-y-1.5 print:hidden">
+                                {equips.map((emp) => {
+                                  const nomeRec = emp.tipoEmprestimo === 'kit' ? `[KIT] ${emp.kitNome || emp.equipamentoNome}` : emp.equipamentoNome;
+                                  const busy = equipAcaoId === emp.id;
+                                  return (
+                                    <div key={emp.id} className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-2">
+                                      <div className="font-bold flex items-center gap-1.5">
+                                        <i className="fa-solid fa-laptop text-amber-600"></i>
+                                        <span>Ausente reservou: {nomeRec}</span>
+                                      </div>
+                                      {podeEditar && (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {temSubValido && (
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => handleTransferirEquipamentoSubstituto(emp, item.professorSubstituto)}
+                                              className="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                                            >
+                                              Transferir p/ Substituto
+                                            </button>
+                                          )}
+                                          {confirmLiberarEquipId === emp.id ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                disabled={busy}
+                                                onClick={() => handleLiberarReservaEquipamento(emp)}
+                                                className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                                              >
+                                                Confirmar Liberação
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmLiberarEquipId(null)}
+                                                className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 font-semibold cursor-pointer"
+                                              >
+                                                Cancelar
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => setConfirmLiberarEquipId(emp.id)}
+                                              className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-rose-50 hover:text-rose-700 text-amber-900 font-semibold cursor-pointer"
+                                            >
+                                              Liberar Reserva
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
 
                           {podeEditar && (
                             <div className="flex items-center justify-end gap-2">
@@ -2545,6 +2728,73 @@ export default function SubstituicaoPEI() {
                               <td className="p-3.5">
                                 <div className="font-semibold text-slate-900">{item.professorAusente}</div>
                                 <div className="text-[11px] font-medium text-slate-500">{item.turma}</div>
+                                {(() => {
+                                  const equips = getEquipamentosDaSubstituicao(item);
+                                  if (equips.length === 0) return null;
+                                  const temSubValido = Boolean(
+                                    item.professorSubstituto &&
+                                    !String(item.professorSubstituto).toUpperCase().includes('PENDENTE') &&
+                                    !String(item.professorSubstituto).toUpperCase().includes('SEM SUBST')
+                                  );
+                                  return (
+                                    <div className="mt-1.5 space-y-1 print:hidden">
+                                      {equips.map((emp) => {
+                                        const nomeRec = emp.tipoEmprestimo === 'kit' ? `[KIT] ${emp.kitNome || emp.equipamentoNome}` : emp.equipamentoNome;
+                                        const busy = equipAcaoId === emp.id;
+                                        return (
+                                          <div key={emp.id} className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-950 space-y-1">
+                                            <div className="font-bold flex items-center gap-1">
+                                              <i className="fa-solid fa-laptop text-amber-600"></i>
+                                              <span className="truncate max-w-[200px]" title={nomeRec}>Reservou: {nomeRec}</span>
+                                            </div>
+                                            {podeEditar && (
+                                              <div className="flex flex-wrap items-center gap-1">
+                                                {temSubValido && (
+                                                  <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    onClick={() => handleTransferirEquipamentoSubstituto(emp, item.professorSubstituto)}
+                                                    className="px-2 py-0.5 rounded bg-cyan-600 hover:bg-cyan-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                                                  >
+                                                    Transferir
+                                                  </button>
+                                                )}
+                                                {confirmLiberarEquipId === emp.id ? (
+                                                  <>
+                                                    <button
+                                                      type="button"
+                                                      disabled={busy}
+                                                      onClick={() => handleLiberarReservaEquipamento(emp)}
+                                                      className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold cursor-pointer"
+                                                    >
+                                                      Sim, liberar
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setConfirmLiberarEquipId(null)}
+                                                      className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 font-semibold cursor-pointer"
+                                                    >
+                                                      Não
+                                                    </button>
+                                                  </>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    onClick={() => setConfirmLiberarEquipId(emp.id)}
+                                                    className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-rose-50 hover:text-rose-700 text-amber-900 font-bold cursor-pointer"
+                                                  >
+                                                    Liberar
+                                                  </button>
+                                                )}
+                                              </div>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  );
+                                })()}
                               </td>
 
                               <td className="p-3.5">

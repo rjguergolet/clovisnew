@@ -35,6 +35,7 @@ const loadAlunosPage = () => import('./components/AlunosPage');
 const loadRegistrosPage = () => import('./components/RegistrosPage');
 const loadSecretariaPage = () => import('./components/SecretariaPage');
 const loadAdminPage = () => import('./components/AdminPage');
+const loadEquipamentosPage = () => import('./components/EquipamentosPage');
 
 const PAGE_LOADERS: Record<string, () => Promise<any>> = {
   inicio: loadPaginaInicial,
@@ -54,7 +55,8 @@ const PAGE_LOADERS: Record<string, () => Promise<any>> = {
   'conselho-especial': loadConselhoBimestreEspecial,
   'gerador-horario-direcao': loadGeradorHorarioDirecao,
   aee: loadModuloAEE,
-  documentos: loadModuloDocumentos
+  documentos: loadModuloDocumentos,
+  equipamentos: loadEquipamentosPage
 };
 
 const PaginaInicial = lazy(loadPaginaInicial);
@@ -76,6 +78,7 @@ const ConselhoBimestreEspecial = lazy(loadConselhoBimestreEspecial);
 const GeradorHorarioDirecao = lazy(loadGeradorHorarioDirecao);
 const ModuloAEE = lazy(loadModuloAEE);
 const ModuloDocumentos = lazy(loadModuloDocumentos);
+const EquipamentosPage = lazy(loadEquipamentosPage);
 const ManutencaoBancoModal = lazy(loadManutencaoBancoModal);
 
 function hasValidLocalSession(): boolean {
@@ -360,6 +363,8 @@ export default function App() {
             Acesso Restrito: O módulo Documentos é destinado a docentes e equipe pedagógica.
           </div>
         );
+      case 'equipamentos':
+        return <EquipamentosPage />;
       case 'aee': {
         const ok =
           isSupervisorReadOnly ||
