@@ -1027,9 +1027,29 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
     });
 
     raStatus.forEach((s) => {
-      if (s === 'P' || s === 'PRESENTE' || s === 'ATRASADO' || s === 'A') presentes++;
-      else if (s === 'F' || s === 'FALTA' || s === 'AUSENTE') faltas++;
-      else if (s === 'J' || s === 'JUSTIFICADA' || s === 'LICENCA' || s === 'LICENÇA' || s === 'ATESTADO') justificadas++;
+      if (
+        s === 'P' ||
+        s === 'PRESENTE' ||
+        s === 'ATRASADO' ||
+        s === 'A' ||
+        s === 'SAIDA_ANTECIPADA' ||
+        s === 'SAIDA' ||
+        s === 'S'
+      ) {
+        presentes++;
+      } else if (s === 'F' || s === 'FALTA' || s === 'AUSENTE') {
+        faltas++;
+      } else if (
+        s === 'J' ||
+        s === 'JUSTIFICADA' ||
+        s === 'LICENCA' ||
+        s === 'LICENÇA' ||
+        s === 'ATESTADO' ||
+        s === 'ATESTADO_MEDICO' ||
+        s === 'ISENTO'
+      ) {
+        justificadas++;
+      }
     });
 
     return { registrosHoje: raStatus.size, presentes, faltas, justificadas, turmasComChamada: turmasSet.size };
@@ -1103,6 +1123,44 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
     const hojeStr = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
     return ocorrenciasAtrasos.filter((o) => toIsoDate(o.data || o.criadoEm) === hojeStr);
   }, [ocorrenciasAtrasos]);
+
+  const saidasHoje = useMemo(() => {
+    const dt = new Date();
+    const hojeStr = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    return ocorrencias.filter((o) => {
+      if (!o || o.isAtestado === true) return false;
+      const tipo = String(o.tipo || '').trim().toUpperCase();
+      const cat = String(o.categoria || '').trim().toUpperCase();
+      const isSaida =
+        o.isSaidaAntecipada === true ||
+        tipo.includes('SAIDA_ANTECIPADA') ||
+        tipo.includes('SAÍDA ANTECIPADA') ||
+        tipo.includes('SAIDA ANTECIPADA') ||
+        cat.includes('SAÍDA ANTECIPADA') ||
+        cat.includes('SAIDA ANTECIPADA');
+      return isSaida && toIsoDate(o.data || o.criadoEm) === hojeStr;
+    });
+  }, [ocorrencias]);
+
+  const atestadosAtivosHoje = useMemo(() => {
+    const dt = new Date();
+    const hojeStr = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    return ocorrencias.filter((o) => {
+      if (!o || (o.isSaidaAntecipada === true && o.isAtestado !== true)) return false;
+      const tipo = String(o.tipo || o.categoria || '').toUpperCase();
+      const isAtest =
+        o.isAtestado === true ||
+        o.isDispensa === true ||
+        tipo.includes('ATESTADO') ||
+        tipo.includes('LICENÇA') ||
+        tipo.includes('LICENCA') ||
+        tipo.includes('AFASTAMENTO');
+      if (!isAtest) return false;
+      const ini = toIsoDate(o.dataInicio || o.data || o.criadoEm);
+      const fim = toIsoDate(o.dataFim || o.dataInicio || o.data || o.criadoEm);
+      return Boolean(ini && fim && hojeStr >= ini && hojeStr <= fim);
+    });
+  }, [ocorrencias]);
 
   const atrasosMes = useMemo(() => {
     const dt = new Date();
@@ -2341,6 +2399,8 @@ export default function PaginaInicial({ onNavigate }: PaginaInicialProps) {
               <SecretariaWorkspace
                 alunos={alunosAtivos}
                 atrasosHoje={atrasosHoje}
+                saidasHoje={saidasHoje}
+                atestadosAtivosHoje={atestadosAtivosHoje}
                 turmasMaisAtrasos={turmasMaisAtrasos}
                 chamadaHojeStats={chamadaHojeStats}
                 currentUser={{ nome: currentUser.nome, email: currentUser.email, cargo: activeRole }}

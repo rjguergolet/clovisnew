@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { db, collection, getDocs, setDoc, doc, onSnapshot } from '../lib/database';
+import { db, collection, getDocs, setDoc, addDoc, doc, onSnapshot } from '../lib/database';
 import { getAuthHeaders } from '../lib/auth';
 import { notifyCollectionChanged } from '../lib/mongoDatabaseBridge';
 import { obterUsuarioAtivoCompleto, isPerfilSomenteLeitura } from '../modules/authHelper';
@@ -8,12 +8,15 @@ import { checkDayStatus, DayStatusResult } from './agendaConstants';
 import { obterAnoLetivoVigente, ehRegistroDoAnoVigente } from '../modules/anoLetivoHelper';
 import { inferirSegmento } from '../modules/inteligenciaDataEngine';
 
-type StatusPresenca = 'presente' | 'atrasado' | 'falta' | 'licenca';
-type OrigemRegistro = 'manual' | 'dispensa' | 'atraso_ocorrencia' | 'pendente';
+type StatusPresenca = 'presente' | 'atrasado' | 'saida_antecipada' | 'falta' | 'licenca';
+type OrigemRegistro = 'manual' | 'dispensa' | 'atraso_ocorrencia' | 'saida_ocorrencia' | 'pendente';
 
 interface RegistroPresencaItem {
   status: StatusPresenca;
   horarioAtraso?: string;
+  horarioSaida?: string;
+  motivoSaida?: string;
+  responsavelSaida?: string;
   motivoLicenca?: string;
   verificado?: boolean;
   manualOverride?: boolean;
@@ -39,6 +42,14 @@ interface AtrasoDiaInfo {
   registradoPor?: string;
 }
 
+interface SaidaAntecipadaDiaInfo {
+  horario: string;
+  motivo?: string;
+  responsavel?: string;
+  descricao?: string;
+  registradoPor?: string;
+}
+
 interface AlunoPresenca {
   id: string;
   ra: string;
@@ -51,9 +62,13 @@ interface AlunoPresenca {
   verificado: boolean;
   origem: OrigemRegistro;
   horarioAtraso: string;
+  horarioSaida: string;
+  motivoSaida: string;
+  responsavelSaida: string;
   motivoLicenca: string;
   dispensaAtiva?: DispensaPeriodo | null;
   atrasoOcorrencia?: AtrasoDiaInfo | null;
+  saidaOcorrencia?: SaidaAntecipadaDiaInfo | null;
   faltasTotais: number;
   licencasAfastamentos: number;
   faltasEfetivas: number;
@@ -101,6 +116,17 @@ function normalizarStatusPresencaRegistro(raw: unknown): StatusPresenca {
   if (s === 'falta' || s === 'f' || s === 'ausente') return 'falta';
   if (s === 'atrasado' || s === 'atraso' || s === 'a') return 'atrasado';
   if (
+    s === 'saida_antecipada' ||
+    s === 'saída_antecipada' ||
+    s === 'saida antecipada' ||
+    s === 'saída antecipada' ||
+    s === 'saida' ||
+    s === 'saída' ||
+    s === 's'
+  ) {
+    return 'saida_antecipada';
+  }
+  if (
     s === 'licenca' ||
     s === 'licença' ||
     s === 'j' ||
@@ -108,7 +134,9 @@ function normalizarStatusPresencaRegistro(raw: unknown): StatusPresenca {
     s === 'd' ||
     s === 'justificada' ||
     s === 'dispensa' ||
-    s === 'atestado'
+    s === 'atestado' ||
+    s === 'atestado_medico' ||
+    s === 'isento'
   ) {
     return 'licenca';
   }
@@ -203,16 +231,65 @@ function compararTurmas(a: string, b: string): number {
   return sA.localeCompare(sB, 'pt-BR', { numeric: true, sensitivity: 'base' });
 }
 
+function extrairHoraSaida(oc: any): string {
+  const direto = oc?.horarioSaida || oc?.horaSaida || oc?.horario;
+  if (direto && /^\d{1,2}:\d{2}/.test(String(direto).trim())) {
+    return String(direto).trim().slice(0, 5);
+  }
+  const desc = String(oc?.descricao || '');
+  const match = desc.match(/(?:sa[ií]da(?:\s+antecipada)?(?:\s+às)?|às)\s*(\d{1,2}:\d{2})/i);
+  if (match?.[1]) {
+    return match[1].padStart(5, '0');
+  }
+  return '11:30';
+}
+
+function isOcorrenciaSaidaAntecipadaValid(oc: any): boolean {
+  if (!oc) return false;
+  if (String(oc.origem || '').toUpperCase() === 'ATA_ESCOLAR') return false;
+  if (oc.isAtestado === true) return false;
+  const tipo = String(oc.tipo || '').trim().toUpperCase();
+  const cat = String(oc.categoria || '').trim().toUpperCase();
+  if (tipo.includes('ATESTADO') || cat.includes('ATESTADO') || tipo.includes('AFASTAMENTO') || tipo.includes('LICENÇA') || tipo.includes('LICENCA')) {
+    return false;
+  }
+  if (oc.isSaidaAntecipada === true) return true;
+  return (
+    tipo.includes('SAÍDA ANTECIPADA') ||
+    tipo.includes('SAIDA ANTECIPADA') ||
+    tipo.includes('SAIDA_ANTECIPADA') ||
+    cat.includes('SAÍDA ANTECIPADA') ||
+    cat.includes('SAIDA ANTECIPADA')
+  );
+}
+
 function isOcorrenciaDispensaValid(oc: any): boolean {
   if (!oc) return false;
+  if (oc.isSaidaAntecipada === true && oc.isAtestado !== true) return false;
   const hasAnyDate = Boolean(oc.dataInicio || oc.dataFim || oc.data || oc.createdAt || oc.criadoEm);
-  if (oc.isDispensa === true && hasAnyDate) return true;
+  if ((oc.isAtestado === true || oc.isDispensa === true) && hasAnyDate) return true;
   const tipo = String(oc.tipo || oc.categoria || '').toUpperCase();
-  return (tipo.includes('DISPENSA') || tipo.includes('AFASTAMENTO')) && hasAnyDate;
+  if (
+    (tipo.includes('SAÍDA ANTECIPADA') || tipo.includes('SAIDA ANTECIPADA') || tipo.includes('SAIDA_ANTECIPADA')) &&
+    !tipo.includes('ATESTADO') &&
+    !tipo.includes('AFASTAMENTO') &&
+    !tipo.includes('LICENÇA') &&
+    !tipo.includes('LICENCA')
+  ) {
+    return false;
+  }
+  return (
+    (tipo.includes('ATESTADO') ||
+      tipo.includes('LICENÇA') ||
+      tipo.includes('LICENCA') ||
+      tipo.includes('DISPENSA') ||
+      tipo.includes('AFASTAMENTO')) &&
+    hasAnyDate
+  );
 }
 
 function isOcorrenciaAtrasoValid(oc: any): boolean {
-  if (!oc || isOcorrenciaDispensaValid(oc)) return false;
+  if (!oc || isOcorrenciaDispensaValid(oc) || isOcorrenciaSaidaAntecipadaValid(oc)) return false;
   if (String(oc.origem || '').toUpperCase() === 'ATA_ESCOLAR') return false;
   const tipo = String(oc.tipo || '').trim().toUpperCase();
   const cat = String(oc.categoria || '').trim().toUpperCase();
@@ -267,6 +344,29 @@ export default function PresencaDiariaIA() {
 
   const [historicoChamadas, setHistoricoChamadas] = useState<any[]>([]);
   const [licencasAjuste, setLicencasAjuste] = useState<Record<string, number>>({});
+
+  // Modais rápidos: Lançamento de Saída Antecipada e Atestado Médico direto na Presença Diária
+  const [modalSaidaAberto, setModalSaidaAberto] = useState(false);
+  const [buscaAlunoSaida, setBuscaAlunoSaida] = useState('');
+  const [alunoSaidaSel, setAlunoSaidaSel] = useState<any | null>(null);
+  const [horarioSaidaForm, setHorarioSaidaForm] = useState(() => {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
+  const [motivoSaidaForm, setMotivoSaidaForm] = useState('Responsável veio buscar');
+  const [responsavelSaidaForm, setResponsavelSaidaForm] = useState('');
+  const [obsSaidaForm, setObsSaidaForm] = useState('');
+  const [salvandoSaidaForm, setSalvandoSaidaForm] = useState(false);
+
+  const [modalAtestadoAberto, setModalAtestadoAberto] = useState(false);
+  const [buscaAlunoAtestado, setBuscaAlunoAtestado] = useState('');
+  const [alunoAtestadoSel, setAlunoAtestadoSel] = useState<any | null>(null);
+  const [dataInicioAtestado, setDataInicioAtestado] = useState(() => hojeIso);
+  const [dataFimAtestado, setDataFimAtestado] = useState(() => hojeIso);
+  const [motivoAtestadoForm, setMotivoAtestadoForm] = useState('Atestado Médico');
+  const [cidCrmAtestado, setCidCrmAtestado] = useState('');
+  const [obsAtestadoForm, setObsAtestadoForm] = useState('');
+  const [salvandoAtestadoForm, setSalvandoAtestadoForm] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [salvando, setSalvando] = useState(false);
@@ -605,7 +705,7 @@ export default function PresencaDiariaIA() {
     return () => unsubscribe();
   }, [ANO_LETIVO_OPERACAO]);
 
-  // 9. Indexar Dispensas com Datas e Atrasos do Dia/Histórico a partir de 'ocorrencias' + 'alunos'
+  // 9. Indexar Atestados/Dispensas com Datas, Saídas Antecipadas e Atrasos do Dia/Histórico a partir de 'ocorrencias' + 'alunos'
   const integracaoCruzada = useMemo(() => {
     const anoNum = Number(ANO_LETIVO_OPERACAO);
     const dispensasPorRa: Record<string, DispensaPeriodo[]> = {};
@@ -613,8 +713,11 @@ export default function PresencaDiariaIA() {
     const atrasosPorRaData: Record<string, Record<string, AtrasoDiaInfo>> = {};
     const atrasosCountOcorrenciasPorRa: Record<string, number> = {};
     const atrasosPorDataGlobal: Record<string, number> = {};
+    const saidasDiaPorRa: Record<string, SaidaAntecipadaDiaInfo> = {};
+    const saidasPorRaData: Record<string, Record<string, SaidaAntecipadaDiaInfo>> = {};
     const seenSigDispensa = new Set<string>();
     const seenSigAtraso = new Set<string>();
+    const seenSigSaida = new Set<string>();
 
     const registrarDispensa = (raKey: string, d: DispensaPeriodo) => {
       if (!raKey || !d.dataInicio || !d.dataFim) return;
@@ -654,6 +757,32 @@ export default function PresencaDiariaIA() {
       }
     };
 
+    const registrarSaidaAntecipada = (raKey: string, oc: any) => {
+      if (!raKey) return;
+      const dtYmd = toLocalYmd(oc.data || oc.createdAt || oc.criadoEm);
+      const horario = extrairHoraSaida(oc);
+      const sig = `${raKey}|${dtYmd}|${horario}|${String(oc.motivo || oc.descricao || '').slice(0, 40)}`;
+      if (seenSigSaida.has(sig)) return;
+      seenSigSaida.add(sig);
+
+      const infoSaida: SaidaAntecipadaDiaInfo = {
+        horario,
+        motivo: oc.motivoSaida || oc.motivo || 'Saída Antecipada',
+        responsavel: oc.responsavelRetirada || oc.responsavelSaida || oc.responsavel || '',
+        descricao: oc.descricao || '',
+        registradoPor: oc.usuario || oc.autor || oc.autor_nome || ''
+      };
+
+      if (dtYmd) {
+        if (!saidasPorRaData[raKey]) saidasPorRaData[raKey] = {};
+        saidasPorRaData[raKey][dtYmd] = infoSaida;
+      }
+
+      if (dtYmd === dataSelecionada) {
+        saidasDiaPorRa[raKey] = infoSaida;
+      }
+    };
+
     // Fontes: coleção top-level 'ocorrencias' (filtrada pelo ano letivo vigente)
     ocorrenciasLista.forEach((oc) => {
       if (!ehRegistroDoAnoVigente(oc, anoNum)) return;
@@ -669,6 +798,8 @@ export default function PresencaDiariaIA() {
           descricao: oc.descricao || '',
           registradoPor: oc.usuario || oc.autor || ''
         });
+      } else if (isOcorrenciaSaidaAntecipadaValid(oc)) {
+        registrarSaidaAntecipada(raKey, oc);
       } else if (isOcorrenciaAtrasoValid(oc)) {
         registrarAtraso(raKey, oc);
       }
@@ -709,13 +840,15 @@ export default function PresencaDiariaIA() {
             descricao: oc.descricao || '',
             registradoPor: oc.usuario || oc.autor || ''
           });
+        } else if (isOcorrenciaSaidaAntecipadaValid(oc)) {
+          registrarSaidaAntecipada(raKey, oc);
         } else if (isOcorrenciaAtrasoValid(oc)) {
           registrarAtraso(raKey, oc);
         }
       });
     });
 
-    // Calcular dias letivos cobertos pelas dispensas de cada aluno até a data limite
+    // Calcular dias letivos cobertos pelas dispensas/atestados de cada aluno até a data limite
     const diasDispensaLetivosPorRa: Record<string, Set<string>> = {};
     const limiteRef = dataSelecionada > hojeIso ? dataSelecionada : hojeIso;
 
@@ -748,12 +881,16 @@ export default function PresencaDiariaIA() {
       atrasosPorRaData,
       atrasosCountOcorrenciasPorRa,
       atrasosPorDataGlobal,
+      saidasDiaPorRa,
+      saidasPorRaData,
       diasDispensaLetivosPorRa
     };
   }, [ocorrenciasLista, alunosBase, dataSelecionada, hojeIso, eventosAgenda, ANO_LETIVO_OPERACAO]);
 
-  // Sincronização automática: se atraso ou afastamento/dispensa for lançado para um aluno já marcado com falta,
-  // a falta perde e passa a constar o atraso ou afastamento (somente após o dia selecionado estar carregado).
+  // Sincronização automática de precedência:
+  // 1) Atestado Médico / Dispensa isenta o aluno de presença e falta (vence qualquer status)
+  // 2) Saída Antecipada vence falta ou presença
+  // 3) Atraso vence falta ou presença
   useEffect(() => {
     if (carregandoDia || registrosDataCarregada !== dataSelecionada) return;
 
@@ -761,16 +898,17 @@ export default function PresencaDiariaIA() {
     const alteracoes: Record<string, RegistroPresencaItem> = {};
 
     Object.entries(registrosPresenca).forEach(([raRaw, reg]) => {
-      if (!reg || reg.status !== 'falta') return;
+      if (!reg) return;
       const raKey = normalizarRaLookup(raRaw);
       if (!raKey) return;
 
       const dispensaAtiva = (integracaoCruzada.dispensasPorRa[raKey] || []).find(
         (d) => dataSelecionada >= d.dataInicio && dataSelecionada <= d.dataFim
       );
+      const saidaOcorrencia = integracaoCruzada.saidasDiaPorRa[raKey];
       const atrasoOcorrencia = integracaoCruzada.atrasosDiaPorRa[raKey];
 
-      if (dispensaAtiva) {
+      if (dispensaAtiva && reg.status !== 'licenca') {
         alteracoes[raRaw] = {
           status: 'licenca',
           motivoLicenca: dispensaAtiva.motivo,
@@ -780,7 +918,19 @@ export default function PresencaDiariaIA() {
           dataReferencia: dataSelecionada,
           atualizadoEm: agoraIso
         };
-      } else if (atrasoOcorrencia) {
+      } else if (!dispensaAtiva && saidaOcorrencia && (reg.status === 'falta' || reg.status === 'presente')) {
+        alteracoes[raRaw] = {
+          status: 'saida_antecipada',
+          horarioSaida: saidaOcorrencia.horario,
+          motivoSaida: saidaOcorrencia.motivo || 'Saída Antecipada',
+          responsavelSaida: saidaOcorrencia.responsavel || undefined,
+          verificado: true,
+          manualOverride: false,
+          origem: 'saida_ocorrencia',
+          dataReferencia: dataSelecionada,
+          atualizadoEm: agoraIso
+        };
+      } else if (!dispensaAtiva && !saidaOcorrencia && atrasoOcorrencia && (reg.status === 'falta' || reg.status === 'presente')) {
         alteracoes[raRaw] = {
           status: 'atrasado',
           horarioAtraso: atrasoOcorrencia.horario,
@@ -870,11 +1020,14 @@ export default function PresencaDiariaIA() {
 
     const resolverStatusDia = (raKey: string, dataIso: string, info?: RegistroPresencaItem): StatusPresenca => {
       const stBase: StatusPresenca = info?.status || 'presente';
-      if (stBase === 'falta' || !info?.manualOverride) {
-        const temDispensaNoDia = (integracaoCruzada.dispensasPorRa[raKey] || []).some(
-          (d) => dataIso >= d.dataInicio && dataIso <= d.dataFim
-        );
-        if (temDispensaNoDia) return 'licenca';
+      const temDispensaNoDia = (integracaoCruzada.dispensasPorRa[raKey] || []).some(
+        (d) => dataIso >= d.dataInicio && dataIso <= d.dataFim
+      );
+      if (temDispensaNoDia) return 'licenca';
+
+      if (stBase === 'falta' || stBase === 'presente' || !info?.manualOverride) {
+        const temSaidaNoDia = Boolean(integracaoCruzada.saidasPorRaData[raKey]?.[dataIso]);
+        if (temSaidaNoDia) return 'saida_antecipada';
 
         const temAtrasoNoDia = Boolean(integracaoCruzada.atrasosPorRaData[raKey]?.[dataIso]);
         if (temAtrasoNoDia) return 'atrasado';
@@ -988,7 +1141,7 @@ export default function PresencaDiariaIA() {
       if (dataIso > dataSelecionada || dataIso < limite30dConsecIso) return;
       const regs = sessoesPorData.get(dataIso);
       if (!regs) return;
-      if (Object.values(regs).some((r) => r && (r.status === 'presente' || r.status === 'falta' || r.status === 'atrasado'))) {
+      if (Object.values(regs).some((r) => r && (r.status === 'presente' || r.status === 'falta' || r.status === 'atrasado' || r.status === 'saida_antecipada'))) {
         datasConsecSet.add(dataIso);
       }
     });
@@ -1114,24 +1267,40 @@ export default function PresencaDiariaIA() {
         (d) => dataSelecionada >= d.dataInicio && dataSelecionada <= d.dataFim
       ) || null;
       const atrasoOcorrencia = integracaoCruzada.atrasosDiaPorRa[raLookup] || null;
+      const saidaOcorrencia = integracaoCruzada.saidasDiaPorRa[raLookup] || null;
 
       let statusEfetivo: StatusPresenca = 'presente';
       let origem: OrigemRegistro = 'pendente';
       let verificado = false;
       let horarioAtraso = '';
+      let horarioSaida = '';
+      let motivoSaida = '';
+      let responsavelSaida = '';
       let motivoLicenca = '';
 
       const podeSobrescreverPorOcorrencia =
         !regSalvo ||
         !regSalvo.manualOverride ||
-        regSalvo.status === 'falta';
+        regSalvo.status === 'falta' ||
+        regSalvo.status === 'presente';
 
-      if (podeSobrescreverPorOcorrencia) {
-        if (dispensaAtiva) {
-          statusEfetivo = 'licenca';
-          origem = 'dispensa';
+      // Precedência máxima: Atestado Médico / Dispensa isenta de presença ou falta
+      if (dispensaAtiva) {
+        statusEfetivo = 'licenca';
+        origem = 'dispensa';
+        verificado = true;
+        motivoLicenca = dispensaAtiva.motivo;
+        horarioAtraso = atrasoOcorrencia?.horario ?? '';
+        horarioSaida = saidaOcorrencia?.horario ?? '';
+      } else if (podeSobrescreverPorOcorrencia) {
+        if (saidaOcorrencia) {
+          statusEfetivo = 'saida_antecipada';
+          origem = 'saida_ocorrencia';
           verificado = true;
-          motivoLicenca = dispensaAtiva.motivo;
+          horarioSaida = saidaOcorrencia.horario;
+          motivoSaida = saidaOcorrencia.motivo || 'Saída Antecipada';
+          responsavelSaida = saidaOcorrencia.responsavel || '';
+          horarioAtraso = atrasoOcorrencia?.horario ?? '';
         } else if (atrasoOcorrencia) {
           statusEfetivo = 'atrasado';
           origem = 'atraso_ocorrencia';
@@ -1142,6 +1311,9 @@ export default function PresencaDiariaIA() {
           origem = regSalvo.origem || 'manual';
           verificado = Boolean(regSalvo.verificado);
           horarioAtraso = regSalvo.horarioAtraso || '';
+          horarioSaida = regSalvo.horarioSaida || '';
+          motivoSaida = regSalvo.motivoSaida || '';
+          responsavelSaida = regSalvo.responsavelSaida || '';
           motivoLicenca = regSalvo.motivoLicenca || '';
         }
       } else {
@@ -1149,7 +1321,10 @@ export default function PresencaDiariaIA() {
         origem = regSalvo.origem || 'manual';
         verificado = true;
         horarioAtraso = regSalvo.horarioAtraso || (atrasoOcorrencia?.horario ?? '');
-        motivoLicenca = regSalvo.motivoLicenca || (dispensaAtiva?.motivo ?? '');
+        horarioSaida = regSalvo.horarioSaida || (saidaOcorrencia?.horario ?? '');
+        motivoSaida = regSalvo.motivoSaida || (saidaOcorrencia?.motivo ?? '');
+        responsavelSaida = regSalvo.responsavelSaida || (saidaOcorrencia?.responsavel ?? '');
+        motivoLicenca = regSalvo.motivoLicenca || '';
       }
 
       const hist = historicoAgregado.mapaPorRa[raLookup] || {
@@ -1212,9 +1387,13 @@ export default function PresencaDiariaIA() {
         verificado,
         origem,
         horarioAtraso,
+        horarioSaida,
+        motivoSaida,
+        responsavelSaida,
         motivoLicenca,
         dispensaAtiva,
         atrasoOcorrencia,
+        saidaOcorrencia,
         faltasTotais,
         licencasAfastamentos,
         faltasEfetivas,
@@ -1345,6 +1524,7 @@ export default function PresencaDiariaIA() {
     const total = base.length;
     let presentes = 0;
     let atrasados = 0;
+    let saidasAntecipadas = 0;
     let faltosos = 0;
     let licencas = 0;
 
@@ -1358,6 +1538,7 @@ export default function PresencaDiariaIA() {
     base.forEach((a) => {
       if (a.status === 'presente') presentes++;
       else if (a.status === 'atrasado') atrasados++;
+      else if (a.status === 'saida_antecipada') saidasAntecipadas++;
       else if (a.status === 'falta') faltosos++;
       else if (a.status === 'licenca') licencas++;
 
@@ -1369,12 +1550,18 @@ export default function PresencaDiariaIA() {
       if (a.atrasosConsecutivos >= 2) atrasos2Seguidos++;
     });
 
-    const taxaPresenca = total > 0 ? (((presentes + atrasados) / total) * 100).toFixed(1) : '100.0';
+    // Atestado Médico / Licença isenta o aluno de presença e falta (sai do denominador da taxa)
+    const totalAvaliavel = Math.max(0, total - licencas);
+    const totalPresentesEfetivos = presentes + atrasados + saidasAntecipadas;
+    const taxaPresenca = totalAvaliavel > 0 ? ((totalPresentesEfetivos / totalAvaliavel) * 100).toFixed(1) : '100.0';
 
     return {
       total,
+      totalAvaliavel,
+      totalPresentesEfetivos,
       presentes,
       atrasados,
+      saidasAntecipadas,
       faltosos,
       licencas,
       taxaPresenca,
@@ -1409,7 +1596,7 @@ export default function PresencaDiariaIA() {
   const handleAlterarStatus = (
     ra: string,
     novoStatus: StatusPresenca,
-    extras?: { horarioAtraso?: string; motivoLicenca?: string }
+    extras?: { horarioAtraso?: string; horarioSaida?: string; motivoSaida?: string; responsavelSaida?: string; motivoLicenca?: string }
   ) => {
     if (isSupervisorReadOnly) {
       if (typeof (window as any).showToast === 'function') {
@@ -1436,12 +1623,23 @@ export default function PresencaDiariaIA() {
 
     const al = listaAlunosEnriquecida.find((x) => x.ra === ra);
 
-    // Regra de precedência: falta não prevalece quando há atraso ou afastamento/dispensa para o mesmo aluno
-    if (novoStatus === 'falta') {
-      if (al?.dispensaAtiva) {
+    // Regra 1: Atestado Médico / Dispensa isenta de presença e falta (vence de tudo)
+    if (al?.dispensaAtiva && novoStatus !== 'licenca') {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast(
+          `${al.nome} possui Atestado/Dispensa (${al.dispensaAtiva.motivo}) nesta data — fica isento de presença e falta.`,
+          'info'
+        );
+      }
+      return;
+    }
+
+    // Regra 2: Saída Antecipada e Atraso registrados na Portaria/Ocorrências vencem falta ou presença
+    if (novoStatus === 'falta' || novoStatus === 'presente') {
+      if (al?.saidaOcorrencia) {
         if (typeof (window as any).showToast === 'function') {
           (window as any).showToast(
-            `${al.nome} possui afastamento/dispensa (${al.dispensaAtiva.motivo}) nesta data. A falta perde e consta o afastamento.`,
+            `${al.nome} possui Saída Antecipada registrada (${al.saidaOcorrencia.horario}) nesta data. A Saída Antecipada prevalece sobre falta e presença.`,
             'info'
           );
         }
@@ -1450,7 +1648,7 @@ export default function PresencaDiariaIA() {
       if (al?.atrasoOcorrencia) {
         if (typeof (window as any).showToast === 'function') {
           (window as any).showToast(
-            `${al.nome} possui atraso registrado (${al.atrasoOcorrencia.horario}) nesta data. A falta perde e consta o atraso.`,
+            `${al.nome} possui Atraso registrado (${al.atrasoOcorrencia.horario}) nesta data. O Atraso prevalece sobre falta e presença.`,
             'info'
           );
         }
@@ -1472,6 +1670,18 @@ export default function PresencaDiariaIA() {
           novoStatus === 'atrasado'
             ? extras?.horarioAtraso ?? prev[ra]?.horarioAtraso ?? al?.horarioAtraso ?? '07:15'
             : undefined,
+        horarioSaida:
+          novoStatus === 'saida_antecipada'
+            ? extras?.horarioSaida ?? prev[ra]?.horarioSaida ?? al?.horarioSaida ?? '11:30'
+            : undefined,
+        motivoSaida:
+          novoStatus === 'saida_antecipada'
+            ? extras?.motivoSaida ?? prev[ra]?.motivoSaida ?? al?.motivoSaida ?? 'Responsável veio buscar'
+            : undefined,
+        responsavelSaida:
+          novoStatus === 'saida_antecipada'
+            ? extras?.responsavelSaida ?? prev[ra]?.responsavelSaida ?? al?.responsavelSaida ?? ''
+            : undefined,
         motivoLicenca:
           novoStatus === 'licenca'
             ? extras?.motivoLicenca ?? prev[ra]?.motivoLicenca ?? al?.motivoLicenca ?? 'Atestado Médico'
@@ -1485,7 +1695,180 @@ export default function PresencaDiariaIA() {
     }));
   };
 
-  // Ação: Confirmar estudantes restantes de UMA turma específica como Presentes (mantendo Dispensas e Atrasos)
+  // Ação rápida: Registrar Saída Antecipada diretamente pela Presença Diária (grava em ocorrencias e vence falta/presença)
+  const handleSalvarSaidaRapida = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alunoSaidaSel) {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Selecione um estudante para registrar a saída antecipada.', 'warning');
+      }
+      return;
+    }
+    setSalvandoSaidaForm(true);
+    try {
+      const user = obterUsuarioAtivoCompleto();
+      const agoraIso = new Date().toISOString();
+      const descCompleta = `Saída antecipada registrada às ${horarioSaidaForm}. Motivo: ${motivoSaidaForm}.${
+        responsavelSaidaForm.trim() ? ` Responsável: ${responsavelSaidaForm.trim()}.` : ''
+      }${obsSaidaForm.trim() ? ` Observações: ${obsSaidaForm.trim()}` : ''}`;
+
+      // REGRA CRÍTICA: Sem id ou _id no payload enviado ao banco
+      const payload = {
+        ra: alunoSaidaSel.ra,
+        nomeAluno: alunoSaidaSel.nome,
+        turma: alunoSaidaSel.turma,
+        tipo: 'SAIDA_ANTECIPADA',
+        categoria: 'Saída Antecipada',
+        descricao: descCompleta,
+        isSaidaAntecipada: true,
+        horarioSaida: horarioSaidaForm,
+        motivo: motivoSaidaForm,
+        motivoSaida: motivoSaidaForm,
+        responsavelRetirada: responsavelSaidaForm.trim(),
+        data: dataSelecionada,
+        anoLetivo: Number(ANO_LETIVO_OPERACAO),
+        autor: `${user.nome || user.email} (${user.cargo || 'Gestão'})`,
+        autor_nome: user.nome || user.email,
+        autor_cargo: user.cargo || '',
+        autor_email: user.email || '',
+        criadoEm: agoraIso,
+        atualizadoEm: agoraIso
+      };
+
+      const docRef = await addDoc(collection(db, 'ocorrencias'), payload);
+      notifyCollectionChanged('ocorrencias', docRef.id);
+
+      // Atualiza imediatamente o registro do dia (vence falta ou presença, salvo se houver Atestado Médico ativo)
+      const raChave = normalizarRaChave(alunoSaidaSel.ra) || String(alunoSaidaSel.ra);
+      const alunoEnriq = listaAlunosEnriquecida.find((x) => normalizarRaLookup(x.ra) === normalizarRaLookup(raChave));
+      if (!alunoEnriq?.dispensaAtiva && podeEditarAgora) {
+        dirtyTargetRef.current = { data: dataSelecionada, ano: ANO_LETIVO_OPERACAO };
+        dirtyRasRef.current.add(raChave);
+        setQtdAlteracoesPendentes(dirtyRasRef.current.size);
+        setEstadoAutoSave('aguardando');
+        setRegistrosPresenca((prev) => ({
+          ...prev,
+          [raChave]: {
+            status: 'saida_antecipada',
+            horarioSaida: horarioSaidaForm,
+            motivoSaida: motivoSaidaForm,
+            responsavelSaida: responsavelSaidaForm.trim() || undefined,
+            verificado: true,
+            manualOverride: false,
+            origem: 'saida_ocorrencia',
+            dataReferencia: dataSelecionada,
+            atualizadoEm: agoraIso
+          }
+        }));
+      }
+
+      setModalSaidaAberto(false);
+      setAlunoSaidaSel(null);
+      setBuscaAlunoSaida('');
+      setResponsavelSaidaForm('');
+      setObsSaidaForm('');
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Saída antecipada registrada! O status prevalece sobre falta e presença.', 'success');
+      }
+    } catch (err: any) {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Erro ao registrar saída antecipada: ' + (err?.message || err), 'error');
+      }
+    } finally {
+      setSalvandoSaidaForm(false);
+    }
+  };
+
+  // Ação rápida: Lançar Atestado Médico (1 dia ou período) direto pela Presença Diária — isenta de presença e falta
+  const handleSalvarAtestadoRapido = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alunoAtestadoSel) {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Selecione um estudante para lançar o atestado médico.', 'warning');
+      }
+      return;
+    }
+    const ini = dataInicioAtestado || dataSelecionada;
+    const fim = dataFimAtestado && dataFimAtestado >= ini ? dataFimAtestado : ini;
+
+    setSalvandoAtestadoForm(true);
+    try {
+      const user = obterUsuarioAtivoCompleto();
+      const agoraIso = new Date().toISOString();
+      const descCompleta = `${motivoAtestadoForm} válido de ${formatarDataBr(ini)} até ${formatarDataBr(fim)} (isenta presença e falta).${
+        cidCrmAtestado.trim() ? ` Ref./CRM/CID: ${cidCrmAtestado.trim()}.` : ''
+      }${obsAtestadoForm.trim() ? ` Observações: ${obsAtestadoForm.trim()}` : ''}`;
+
+      // REGRA CRÍTICA: Sem id ou _id no payload enviado ao banco
+      const payload = {
+        ra: alunoAtestadoSel.ra,
+        nomeAluno: alunoAtestadoSel.nome,
+        turma: alunoAtestadoSel.turma,
+        tipo: 'ATESTADO_MEDICO',
+        categoria: motivoAtestadoForm,
+        descricao: descCompleta,
+        isAtestado: true,
+        isDispensa: true,
+        motivo: motivoAtestadoForm,
+        motivoDispensa: motivoAtestadoForm,
+        cidCrm: cidCrmAtestado.trim(),
+        data: ini,
+        dataInicio: ini,
+        dataFim: fim,
+        anoLetivo: Number(ANO_LETIVO_OPERACAO),
+        autor: `${user.nome || user.email} (${user.cargo || 'Gestão'})`,
+        autor_nome: user.nome || user.email,
+        autor_cargo: user.cargo || '',
+        autor_email: user.email || '',
+        criadoEm: agoraIso,
+        atualizadoEm: agoraIso
+      };
+
+      const docRef = await addDoc(collection(db, 'ocorrencias'), payload);
+      notifyCollectionChanged('ocorrencias', docRef.id);
+
+      // Se a data selecionada estiver dentro do período do atestado, isenta imediatamente na chamada
+      if (dataSelecionada >= ini && dataSelecionada <= fim && podeEditarAgora) {
+        const raChave = normalizarRaChave(alunoAtestadoSel.ra) || String(alunoAtestadoSel.ra);
+        dirtyTargetRef.current = { data: dataSelecionada, ano: ANO_LETIVO_OPERACAO };
+        dirtyRasRef.current.add(raChave);
+        setQtdAlteracoesPendentes(dirtyRasRef.current.size);
+        setEstadoAutoSave('aguardando');
+        setRegistrosPresenca((prev) => ({
+          ...prev,
+          [raChave]: {
+            status: 'licenca',
+            motivoLicenca: motivoAtestadoForm,
+            verificado: true,
+            manualOverride: false,
+            origem: 'dispensa',
+            dataReferencia: dataSelecionada,
+            atualizadoEm: agoraIso
+          }
+        }));
+      }
+
+      setModalAtestadoAberto(false);
+      setAlunoAtestadoSel(null);
+      setBuscaAlunoAtestado('');
+      setCidCrmAtestado('');
+      setObsAtestadoForm('');
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast(
+          `Atestado registrado (${formatarDataBr(ini)} a ${formatarDataBr(fim)})! O estudante fica isento de presença e falta no período.`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Erro ao registrar atestado: ' + (err?.message || err), 'error');
+      }
+    } finally {
+      setSalvandoAtestadoForm(false);
+    }
+  };
+
+  // Ação: Confirmar estudantes restantes de UMA turma específica como Presentes (mantendo Atestados, Saídas Antecipadas e Atrasos)
   const handleConfirmarTurmaPresentes = (turmaAlvo: string) => {
     if (!podeEditarAgora) return;
 
@@ -1502,6 +1885,20 @@ export default function PresencaDiariaIA() {
           verificado: true,
           manualOverride: false,
           origem: 'dispensa',
+          dataReferencia: dataSelecionada,
+          atualizadoEm: agoraIso
+        };
+        return;
+      }
+      if (a.saidaOcorrencia) {
+        alteracoesTurma[a.ra] = {
+          status: 'saida_antecipada',
+          horarioSaida: a.saidaOcorrencia.horario,
+          motivoSaida: a.saidaOcorrencia.motivo || 'Saída Antecipada',
+          responsavelSaida: a.saidaOcorrencia.responsavel || undefined,
+          verificado: true,
+          manualOverride: false,
+          origem: 'saida_ocorrencia',
           dataReferencia: dataSelecionada,
           atualizadoEm: agoraIso
         };
@@ -1543,13 +1940,13 @@ export default function PresencaDiariaIA() {
 
     if (typeof (window as any).showToast === 'function') {
       (window as any).showToast(
-        `Turma ${turmaAlvo} confirmada! (${qtdConfirmados} marcados como presentes; dispensas e atrasos preservados)`,
+        `Turma ${turmaAlvo} confirmada! (${qtdConfirmados} presentes; atestados, saídas antecipadas e atrasos preservados)`,
         'success'
       );
     }
   };
 
-  // Ação: Confirmar todos visíveis como presentes (preservando Dispensas do Dossiê e Atrasos da Portaria/Ocorrências)
+  // Ação: Confirmar todos visíveis como presentes (preservando Atestados, Saídas Antecipadas e Atrasos)
   const handleMarcarTodosPresentes = () => {
     if (carregandoDia || registrosDataCarregada !== dataSelecionada) {
       if (typeof (window as any).showToast === 'function') {
@@ -1578,6 +1975,20 @@ export default function PresencaDiariaIA() {
           verificado: true,
           manualOverride: false,
           origem: 'dispensa',
+          dataReferencia: dataSelecionada,
+          atualizadoEm: agoraIso
+        };
+        rasModificados.push(a.ra);
+        contPreservados++;
+      } else if (a.saidaOcorrencia) {
+        atualizados[a.ra] = {
+          status: 'saida_antecipada',
+          horarioSaida: a.saidaOcorrencia.horario,
+          motivoSaida: a.saidaOcorrencia.motivo || 'Saída Antecipada',
+          responsavelSaida: a.saidaOcorrencia.responsavel || undefined,
+          verificado: true,
+          manualOverride: false,
+          origem: 'saida_ocorrencia',
           dataReferencia: dataSelecionada,
           atualizadoEm: agoraIso
         };
@@ -1708,15 +2119,20 @@ export default function PresencaDiariaIA() {
         });
       }
 
-      // 2. No salvamento manual (ou quando já há alterações reais), consolida dispensas/atrasos automáticos DO DIA selecionado
+      // 2. No salvamento manual (ou quando já há alterações reais), consolida atestados, saídas antecipadas e atrasos DO DIA selecionado
       if (modo !== 'auto' || Object.keys(registrosDelta).length > 0) {
         ctx.listaAlunosEnriquecida.forEach((a) => {
           const regAtual = ctx.registrosPresenca[a.ra];
-          const faltaSobrescrita = regAtual?.status === 'falta' && (a.dispensaAtiva || a.atrasoOcorrencia);
-          if ((!regAtual && (a.dispensaAtiva || a.atrasoOcorrencia)) || faltaSobrescrita) {
+          const precisaSobrescrever =
+            (a.dispensaAtiva && regAtual?.status !== 'licenca') ||
+            ((a.saidaOcorrencia || a.atrasoOcorrencia) && (regAtual?.status === 'falta' || regAtual?.status === 'presente'));
+          if ((!regAtual && (a.dispensaAtiva || a.saidaOcorrencia || a.atrasoOcorrencia)) || precisaSobrescrever) {
             registrosDelta[a.ra] = {
               status: a.status,
               horarioAtraso: a.horarioAtraso || undefined,
+              horarioSaida: a.horarioSaida || undefined,
+              motivoSaida: a.motivoSaida || undefined,
+              responsavelSaida: a.responsavelSaida || undefined,
               motivoLicenca: a.motivoLicenca || undefined,
               verificado: true,
               manualOverride: false,
@@ -2077,9 +2493,16 @@ export default function PresencaDiariaIA() {
     if (aluno.faltasConsecutivas >= 3) {
       return `Olá! Sou da coordenação da EE Prof. Clóvis de Lucca. Notamos que o(a) estudante ${aluno.nome} (${aluno.turma}) completou ${aluno.faltasConsecutivas} dias seguidos de ausência sem justificativa (${aluno.faltasEfetivas} faltas efetivas). Aconteceu alguma coisa? Por favor, nos dê um retorno ou informe se há atestado médico.`;
     }
+    if (aluno.status === 'saida_antecipada') {
+      const horaTxt = aluno.horarioSaida ? ` às ${aluno.horarioSaida}` : '';
+      return `Olá! Sou da coordenação da EE Prof. Clóvis de Lucca. Confirmamos o registro de saída antecipada do(a) estudante ${aluno.nome} (${aluno.turma}) hoje${horaTxt}${aluno.motivoSaida ? ` (${aluno.motivoSaida})` : ''}.`;
+    }
     if (aluno.status === 'atrasado') {
       const horaTxt = aluno.horarioAtraso ? ` às ${aluno.horarioAtraso}` : '';
       return `Olá! Sou da coordenação da EE Prof. Clóvis de Lucca. Registramos a entrada com atraso do(a) estudante ${aluno.nome} (${aluno.turma}) hoje${horaTxt} (${aluno.atrasosAcumulados} atraso(s) real(is) no período). Por favor, confirme o recebimento.`;
+    }
+    if (aluno.status === 'licenca') {
+      return `Olá! Sou da coordenação da EE Prof. Clóvis de Lucca. Confirmamos que o(a) estudante ${aluno.nome} (${aluno.turma}) está com ${aluno.motivoLicenca || 'Atestado Médico'} registrado hoje (isento de falta e presença).`;
     }
     return `Olá! Sou da coordenação da EE Prof. Clóvis de Lucca. Registramos a ausência do(a) estudante ${aluno.nome} (${aluno.turma}) hoje (${aluno.faltasEfetivas} falta(s) efetiva(s)). Aconteceu alguma coisa? Por favor, confirme o recebimento ou informe se há justificativa médica.`;
   };
@@ -2093,6 +2516,7 @@ export default function PresencaDiariaIA() {
 
     const faltososPorTurma: Record<string, string[]> = {};
     const atrasadosPorTurma: Record<string, string[]> = {};
+    const saidasPorTurma: Record<string, string[]> = {};
     const faltasConsecutivasAlerta: { turma: string; dias: number }[] = [];
     const atrasosConsecutivosAlerta: { turma: string; dias: number }[] = [];
 
@@ -2120,6 +2544,10 @@ export default function PresencaDiariaIA() {
         if (a.atrasosConsecutivos >= 2) {
           atrasosConsecutivosAlerta.push({ turma: t, dias: a.atrasosConsecutivos });
         }
+      } else if (a.status === 'saida_antecipada') {
+        saidasPorTurma[t] = saidasPorTurma[t] || [];
+        const hr = a.horarioSaida ? ` (${a.horarioSaida})` : '';
+        saidasPorTurma[t].push(`${formatarNomeLgpd(a.nome, t)}${hr}`);
       }
     });
 
@@ -2151,12 +2579,21 @@ export default function PresencaDiariaIA() {
         msg += `\n`;
       }
 
+      const turmasSaidas = Object.keys(saidasPorTurma).sort(compararTurmas);
+      if (turmasSaidas.length > 0) {
+        msg += `🚪 *SAÍDAS ANTECIPADAS*\n`;
+        turmasSaidas.forEach((t) => {
+          msg += `• *${t}*: ${saidasPorTurma[t].join(', ')}.\n`;
+        });
+        msg += `\n`;
+      }
+
       msg += `📊 *BALANÇO GERAL DO DIA*\n`;
-      msg += `• Total de Estudantes: ${estatisticas.total}\n`;
-      msg += `• Presentes em Aula: ${estatisticas.presentes + estatisticas.atrasados} (${estatisticas.taxaPresenca}% de presença)\n`;
+      msg += `• Total de Estudantes Avaliados: ${estatisticas.totalAvaliavel} (de ${estatisticas.total})\n`;
+      msg += `• Presentes em Aula (incl. atrasos e saídas antecipadas): ${estatisticas.totalPresentesEfetivos} (${estatisticas.taxaPresenca}% de presença)\n`;
       msg += `• Faltas Injustificadas: ${estatisticas.faltosos}\n`;
       if (estatisticas.licencas > 0) {
-        msg += `• Dispensas / Afastamentos Justificados: ${estatisticas.licencas}\n`;
+        msg += `• Atestados Médicos / Dispensas (isentos): ${estatisticas.licencas}\n`;
       }
       msg += `\n⚠️ *ORIENTAÇÃO AOS PAIS E RESPONSÁVEIS:*\n`;
       msg += `A frequência e pontualidade diárias no Programa Ensino Integral (PEI) são fundamentais para o aproveitamento pedagógico. Caso haja justificativa médica para a ausência, favor encaminhar o atestado à Secretaria Escolar.`;
@@ -2385,12 +2822,44 @@ export default function PresencaDiariaIA() {
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar xl:flex-wrap w-full xl:w-auto shrink-0 pb-0.5 xl:pb-0">
+          {!isSupervisorReadOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const now = new Date();
+                  setHorarioSaidaForm(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+                  setModalSaidaAberto(true);
+                }}
+                className="min-h-[42px] px-3.5 py-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200/80 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                title="Registrar Saída Antecipada (prevalece sobre falta ou presença)"
+              >
+                <i className="fa-solid fa-door-open text-xs text-sky-600"></i>
+                <span>Saída Antecipada</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDataInicioAtestado(dataSelecionada);
+                  setDataFimAtestado(dataSelecionada);
+                  setModalAtestadoAberto(true);
+                }}
+                className="min-h-[42px] px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200/80 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                title="Lançar Atestado Médico por dia ou período (isenta de presença e falta)"
+              >
+                <i className="fa-solid fa-file-medical text-xs text-indigo-600"></i>
+                <span>Atestado Médico</span>
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={handleMarcarTodosPresentes}
             disabled={!podeEditarAgora}
             className="min-h-[42px] px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 disabled:opacity-40 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            title="Confirma restantes como presentes preservando dispensas e atrasos já lançados"
+            title="Confirma restantes como presentes preservando atestados, saídas antecipadas e atrasos já lançados"
           >
             <i className="fa-solid fa-check-double text-xs text-emerald-600"></i>
             <span>Confirmar Restantes</span>
@@ -2547,7 +3016,7 @@ export default function PresencaDiariaIA() {
             <div className="flex items-baseline gap-2 tabular-nums">
               <span className="text-2xl sm:text-3xl font-bold text-slate-900">{estatisticas.taxaPresenca}%</span>
               <span className="text-xs font-medium text-slate-500">
-                ({estatisticas.presentes + estatisticas.atrasados}/{estatisticas.total})
+                ({estatisticas.totalPresentesEfetivos}/{estatisticas.totalAvaliavel})
               </span>
             </div>
             <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden mt-2.5">
@@ -2556,9 +3025,10 @@ export default function PresencaDiariaIA() {
                 style={{ width: `${Math.min(100, Math.max(0, Number(estatisticas.taxaPresenca)))}%` }}
               ></div>
             </div>
-            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 mt-2 tabular-nums">
-              <span>Presentes: {estatisticas.presentes}</span>
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium text-slate-500 mt-2 tabular-nums">
+              <span>Pres.: {estatisticas.presentes}</span>
               <span className="text-amber-700 font-semibold">Atrasos: {estatisticas.atrasados}</span>
+              <span className="text-sky-700 font-semibold">Saídas: {estatisticas.saidasAntecipadas}</span>
             </div>
             {(estatisticas.atrasos3Seguidos > 0 || estatisticas.atrasos2Seguidos > 0) && (
               <div className="mt-1.5 pt-1.5 border-t border-slate-100 text-[11px] tabular-nums">
@@ -2614,7 +3084,7 @@ export default function PresencaDiariaIA() {
 
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-[0_2px_15px_-3px_rgba(15,23,42,0.04)] flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-indigo-700">2ª Métrica · Dispensas</span>
+            <span className="text-xs font-medium text-indigo-700">2ª Métrica · Atestados</span>
             <div className="w-9 h-9 rounded-xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center text-sm shrink-0">
               <i className="fa-solid fa-notes-medical"></i>
             </div>
@@ -2622,10 +3092,10 @@ export default function PresencaDiariaIA() {
           <div className="mt-3">
             <div className="flex items-baseline gap-2 tabular-nums">
               <span className="text-2xl sm:text-3xl font-bold text-slate-900">{estatisticas.licencas}</span>
-              <span className="text-xs font-medium text-indigo-700">afastados hoje</span>
+              <span className="text-xs font-medium text-indigo-700">isentos hoje</span>
             </div>
             <p className="text-[11px] text-slate-500 mt-2 tabular-nums">
-              Justificados (Dossiê/Diário): <strong className="text-slate-700">{estatisticas.somaLicencas}</strong> dia(s)
+              Isentos de presença e falta · Total: <strong className="text-slate-700">{estatisticas.somaLicencas}</strong> dia(s)
             </p>
           </div>
         </div>
@@ -2839,8 +3309,9 @@ export default function PresencaDiariaIA() {
               <option value="PENDENTE">Pendentes de Conferência</option>
               <option value="presente">Presentes</option>
               <option value="atrasado">Atrasados</option>
+              <option value="saida_antecipada">Saídas Antecipadas ({estatisticas.saidasAntecipadas})</option>
               <option value="falta">Faltosos Injustificados</option>
-              <option value="licenca">Dispensas / Licenças</option>
+              <option value="licenca">Atestados Médicos / Isentos ({estatisticas.licencas})</option>
               <option value="ATRASO_CONSECUTIVO_3">3+ Atrasos Seguidos ({estatisticas.atrasos3Seguidos})</option>
               <option value="ATRASO_CONSECUTIVO_2">2+ Atrasos Seguidos ({estatisticas.atrasos2Seguidos})</option>
               <option value="FALTA_CONSECUTIVA_3">3+ Faltas Seguidas ({estatisticas.faltas3Seguidos})</option>
@@ -2882,6 +3353,7 @@ export default function PresencaDiariaIA() {
             const recolhida = Boolean(turmasRecolhidas[grupo.turma]);
             const dispensasNoGrupo = grupo.alunos.filter((a) => a.status === 'licenca').length;
             const atrasosNoGrupo = grupo.alunos.filter((a) => a.status === 'atrasado').length;
+            const saidasNoGrupo = grupo.alunos.filter((a) => a.status === 'saida_antecipada').length;
             const faltasNoGrupo = grupo.alunos.filter((a) => a.status === 'falta').length;
 
             return (
@@ -2925,7 +3397,8 @@ export default function PresencaDiariaIA() {
                       <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500 mt-0.5 tabular-nums">
                         <span>{grupo.alunos.length} estudante(s) em ordem alfabética</span>
                         {atrasosNoGrupo > 0 && <span className="text-amber-700 font-semibold">{atrasosNoGrupo} atraso(s)</span>}
-                        {dispensasNoGrupo > 0 && <span className="text-indigo-700 font-semibold">{dispensasNoGrupo} dispensado(s)</span>}
+                        {saidasNoGrupo > 0 && <span className="text-sky-700 font-semibold">{saidasNoGrupo} saída(s) antec.</span>}
+                        {dispensasNoGrupo > 0 && <span className="text-indigo-700 font-semibold">{dispensasNoGrupo} atestado(s)/isento(s)</span>}
                         {faltasNoGrupo > 0 && <span className="text-rose-700 font-semibold">{faltasNoGrupo} falta(s)</span>}
                       </div>
                     </div>
@@ -2966,6 +3439,8 @@ export default function PresencaDiariaIA() {
                                 ? 'bg-rose-50/40'
                                 : aluno.status === 'atrasado'
                                 ? 'bg-amber-50/40'
+                                : aluno.status === 'saida_antecipada'
+                                ? 'bg-sky-50/45'
                                 : aluno.status === 'licenca'
                                 ? 'bg-indigo-50/40'
                                 : 'bg-white'
@@ -2985,12 +3460,17 @@ export default function PresencaDiariaIA() {
                                 </div>
                                 {aluno.dispensaAtiva && (
                                   <div className="mt-1.5 inline-block px-2 py-0.5 rounded-md border border-indigo-200 bg-indigo-50/90 text-indigo-900 text-[11px] font-medium">
-                                    Dispensa ({aluno.dispensaAtiva.motivo}): {formatarDiaCurtoBr(aluno.dispensaAtiva.dataInicio)} a {formatarDiaCurtoBr(aluno.dispensaAtiva.dataFim)}
+                                    Isento · {aluno.dispensaAtiva.motivo}: {formatarDiaCurtoBr(aluno.dispensaAtiva.dataInicio)} a {formatarDiaCurtoBr(aluno.dispensaAtiva.dataFim)}
+                                  </div>
+                                )}
+                                {aluno.saidaOcorrencia && (
+                                  <div className="mt-1 inline-block px-2 py-0.5 rounded-md border border-sky-200 bg-sky-50/90 text-sky-900 text-[11px] font-medium">
+                                    Saída Antecipada às {aluno.saidaOcorrencia.horario}{aluno.saidaOcorrencia.responsavel ? ` (${aluno.saidaOcorrencia.responsavel})` : ''}
                                   </div>
                                 )}
                                 {aluno.atrasoOcorrencia && (
                                   <div className="mt-1 inline-block px-2 py-0.5 rounded-md border border-amber-200 bg-amber-50/90 text-amber-900 text-[11px] font-medium">
-                                    Atraso Ocorrências às {aluno.atrasoOcorrencia.horario}
+                                    Atraso Portaria às {aluno.atrasoOcorrencia.horario}
                                   </div>
                                 )}
                               </div>
@@ -3023,11 +3503,11 @@ export default function PresencaDiariaIA() {
                             </div>
 
                             {/* Botões Touch de Chamada */}
-                            <div className="grid grid-cols-4 gap-1.5">
+                            <div className="grid grid-cols-5 gap-1">
                               <button
                                 type="button"
                                 onClick={() => handleAlterarStatus(aluno.ra, 'presente')}
-                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[42px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                   aluno.status === 'presente' && aluno.verificado
                                     ? 'bg-emerald-600 text-white'
                                     : aluno.status === 'presente'
@@ -3044,7 +3524,7 @@ export default function PresencaDiariaIA() {
                                   const horaAtual = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
                                   handleAlterarStatus(aluno.ra, 'atrasado', { horarioAtraso: aluno.horarioAtraso || horaAtual });
                                 }}
-                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[42px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                   aluno.status === 'atrasado' ? 'bg-amber-500 text-slate-950' : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
@@ -3053,8 +3533,24 @@ export default function PresencaDiariaIA() {
                               </button>
                               <button
                                 type="button"
+                                onClick={() => {
+                                  const horaAtual = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                                  handleAlterarStatus(aluno.ra, 'saida_antecipada', {
+                                    horarioSaida: aluno.horarioSaida || horaAtual,
+                                    motivoSaida: aluno.motivoSaida || 'Responsável veio buscar'
+                                  });
+                                }}
+                                className={`min-h-[42px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                  aluno.status === 'saida_antecipada' ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                <i className="fa-solid fa-door-open text-[10px]"></i>
+                                <span>Saída</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleAlterarStatus(aluno.ra, 'falta')}
-                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[42px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                   aluno.status === 'falta' ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
@@ -3066,12 +3562,12 @@ export default function PresencaDiariaIA() {
                                 onClick={() =>
                                   handleAlterarStatus(aluno.ra, 'licenca', { motivoLicenca: aluno.motivoLicenca || 'Atestado Médico' })
                                 }
-                                className={`min-h-[44px] py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[42px] py-1.5 px-1 rounded-xl text-[11px] font-semibold transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                   aluno.status === 'licenca' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
                                 <i className="fa-solid fa-file-medical text-[10px]"></i>
-                                <span>Lic.</span>
+                                <span>Atest.</span>
                               </button>
                             </div>
 
@@ -3090,21 +3586,48 @@ export default function PresencaDiariaIA() {
                               </div>
                             )}
 
+                            {aluno.status === 'saida_antecipada' && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[11px] font-medium text-sky-800">Saída às:</span>
+                                <input
+                                  type="text"
+                                  value={aluno.horarioSaida || ''}
+                                  placeholder="11:30"
+                                  onChange={(e) =>
+                                    handleAlterarStatus(aluno.ra, 'saida_antecipada', { horarioSaida: e.target.value })
+                                  }
+                                  className="w-20 min-h-[36px] px-2 py-1 text-xs font-mono font-semibold text-center border border-sky-300 rounded-lg bg-white tabular-nums"
+                                />
+                                <input
+                                  type="text"
+                                  value={aluno.motivoSaida || ''}
+                                  placeholder="Motivo / Responsável"
+                                  onChange={(e) =>
+                                    handleAlterarStatus(aluno.ra, 'saida_antecipada', { motivoSaida: e.target.value })
+                                  }
+                                  className="flex-1 min-w-[140px] min-h-[36px] px-2.5 py-1 text-xs border border-sky-200 rounded-lg bg-white text-sky-950"
+                                />
+                              </div>
+                            )}
+
                             {aluno.status === 'licenca' && (
-                              <select
-                                value={aluno.motivoLicenca || 'Atestado Médico'}
-                                onChange={(e) =>
-                                  handleAlterarStatus(aluno.ra, 'licenca', { motivoLicenca: e.target.value })
-                                }
-                                className="w-full min-h-[40px] text-xs font-medium border border-indigo-200 rounded-xl px-2.5 py-1.5 bg-white text-indigo-900"
-                              >
-                                <option value="Atestado Médico">Atestado Médico</option>
-                                <option value="Licença Saúde / Internação">Licença Saúde / Internação</option>
-                                <option value="Afastamento Legal / Judicial">Afastamento Legal / Judicial</option>
-                                <option value="Dispensa Esportiva / Cultural">Dispensa Esportiva / Cultural</option>
-                                <option value="Óbito / Luto Familiar">Óbito / Luto Familiar</option>
-                                <option value="Outros Afastamentos Justificados">Outros Afastamentos Justificados</option>
-                              </select>
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-semibold text-indigo-700 block">Isento de presença e falta</span>
+                                <select
+                                  value={aluno.motivoLicenca || 'Atestado Médico'}
+                                  onChange={(e) =>
+                                    handleAlterarStatus(aluno.ra, 'licenca', { motivoLicenca: e.target.value })
+                                  }
+                                  className="w-full min-h-[40px] text-xs font-medium border border-indigo-200 rounded-xl px-2.5 py-1.5 bg-white text-indigo-900"
+                                >
+                                  <option value="Atestado Médico">Atestado Médico</option>
+                                  <option value="Licença Saúde / Internação">Licença Saúde / Internação</option>
+                                  <option value="Afastamento Legal / Judicial">Afastamento Legal / Judicial</option>
+                                  <option value="Dispensa Esportiva / Cultural">Dispensa Esportiva / Cultural</option>
+                                  <option value="Óbito / Luto Familiar">Óbito / Luto Familiar</option>
+                                  <option value="Outros Afastamentos Justificados">Outros Afastamentos Justificados</option>
+                                </select>
+                              </div>
                             )}
 
                             {/* Métricas Compactas Mobile */}
@@ -3212,6 +3735,8 @@ export default function PresencaDiariaIA() {
                                     ? 'bg-rose-50/35'
                                     : aluno.status === 'atrasado'
                                     ? 'bg-amber-50/35'
+                                    : aluno.status === 'saida_antecipada'
+                                    ? 'bg-sky-50/40'
                                     : aluno.status === 'licenca'
                                     ? 'bg-indigo-50/35'
                                     : ''
@@ -3233,13 +3758,19 @@ export default function PresencaDiariaIA() {
                                       <span>RA {aluno.ra}</span>
                                       {aluno.dispensaAtiva && (
                                         <span className="font-sans font-semibold text-indigo-700">
-                                          · Dispensa ({aluno.dispensaAtiva.motivo}): {formatarDiaCurtoBr(aluno.dispensaAtiva.dataInicio)} a{' '}
+                                          · Isento ({aluno.dispensaAtiva.motivo}): {formatarDiaCurtoBr(aluno.dispensaAtiva.dataInicio)} a{' '}
                                           {formatarDiaCurtoBr(aluno.dispensaAtiva.dataFim)}
+                                        </span>
+                                      )}
+                                      {aluno.saidaOcorrencia && (
+                                        <span className="font-sans font-semibold text-sky-700">
+                                          · Saída Antecipada às {aluno.saidaOcorrencia.horario}
+                                          {aluno.saidaOcorrencia.responsavel ? ` (${aluno.saidaOcorrencia.responsavel})` : ''}
                                         </span>
                                       )}
                                       {aluno.atrasoOcorrencia && (
                                         <span className="font-sans font-semibold text-amber-700">
-                                          · Atraso Ocorrências às {aluno.atrasoOcorrencia.horario}
+                                          · Atraso Portaria às {aluno.atrasoOcorrencia.horario}
                                         </span>
                                       )}
                                     </div>
@@ -3257,7 +3788,7 @@ export default function PresencaDiariaIA() {
                                     <button
                                       type="button"
                                       onClick={() => handleAlterarStatus(aluno.ra, 'presente')}
-                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
                                         aluno.status === 'presente' && aluno.verificado
                                           ? 'bg-emerald-600 text-white'
                                           : aluno.status === 'presente'
@@ -3281,12 +3812,12 @@ export default function PresencaDiariaIA() {
                                           horarioAtraso: aluno.horarioAtraso || horaAtual
                                         });
                                       }}
-                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
                                         aluno.status === 'atrasado'
                                           ? 'bg-amber-500 text-slate-950'
                                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                                       }`}
-                                      title="Atrasado"
+                                      title="Atrasado (conta como presença)"
                                     >
                                       <i className="fa-solid fa-clock text-[9px]"></i>
                                       <span>A</span>
@@ -3294,8 +3825,31 @@ export default function PresencaDiariaIA() {
 
                                     <button
                                       type="button"
+                                      onClick={() => {
+                                        const horaAtual = new Date().toLocaleTimeString('pt-BR', {
+                                          hour: '2-digit',
+                                          minute: '2-digit'
+                                        });
+                                        handleAlterarStatus(aluno.ra, 'saida_antecipada', {
+                                          horarioSaida: aluno.horarioSaida || horaAtual,
+                                          motivoSaida: aluno.motivoSaida || 'Responsável veio buscar'
+                                        });
+                                      }}
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
+                                        aluno.status === 'saida_antecipada'
+                                          ? 'bg-sky-600 text-white'
+                                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                      }`}
+                                      title="Saída Antecipada (vence falta ou presença)"
+                                    >
+                                      <i className="fa-solid fa-door-open text-[9px]"></i>
+                                      <span>S</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
                                       onClick={() => handleAlterarStatus(aluno.ra, 'falta')}
-                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
                                         aluno.status === 'falta'
                                           ? 'bg-rose-600 text-white'
                                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -3313,15 +3867,15 @@ export default function PresencaDiariaIA() {
                                           motivoLicenca: aluno.motivoLicenca || 'Atestado Médico'
                                         })
                                       }
-                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
                                         aluno.status === 'licenca'
                                           ? 'bg-indigo-600 text-white'
                                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                                       }`}
-                                      title="Licença / Dispensa Justificada"
+                                      title="Atestado Médico / Licença (isenta de presença e falta)"
                                     >
                                       <i className="fa-solid fa-file-medical text-[9px]"></i>
-                                      <span>L</span>
+                                      <span>AT</span>
                                     </button>
                                   </div>
 
@@ -3342,6 +3896,23 @@ export default function PresencaDiariaIA() {
                                     </div>
                                   )}
 
+                                  {aluno.status === 'saida_antecipada' && (
+                                    <div className="mt-1.5 flex items-center justify-center gap-1 flex-wrap">
+                                      <input
+                                        type="text"
+                                        value={aluno.horarioSaida || ''}
+                                        placeholder="11:30"
+                                        onChange={(e) =>
+                                          handleAlterarStatus(aluno.ra, 'saida_antecipada', { horarioSaida: e.target.value })
+                                        }
+                                        className="w-14 px-1 py-0.5 text-[10px] font-mono font-semibold text-center border border-sky-300 rounded-md bg-white tabular-nums"
+                                      />
+                                      <span className="text-[10px] font-semibold text-sky-800 truncate max-w-[115px]" title={aluno.motivoSaida || 'Saída Antecipada'}>
+                                        {aluno.motivoSaida || 'Saída Antec.'}
+                                      </span>
+                                    </div>
+                                  )}
+
                                   {aluno.status === 'licenca' && (
                                     <div className="mt-1.5 flex items-center justify-center gap-1">
                                       <select
@@ -3349,9 +3920,9 @@ export default function PresencaDiariaIA() {
                                         onChange={(e) =>
                                           handleAlterarStatus(aluno.ra, 'licenca', { motivoLicenca: e.target.value })
                                         }
-                                        className="text-[10px] font-medium border border-indigo-200 rounded-lg px-1.5 py-0.5 bg-white text-indigo-900 max-w-[160px]"
+                                        className="text-[10px] font-medium border border-indigo-200 rounded-lg px-1.5 py-0.5 bg-white text-indigo-900 max-w-[165px]"
                                       >
-                                        <option value="Atestado Médico">Atestado Médico</option>
+                                        <option value="Atestado Médico">Atestado Médico (Isento)</option>
                                         <option value="Licença Saúde / Internação">Licença Saúde / Internação</option>
                                         <option value="Afastamento Legal / Judicial">Afastamento Legal / Judicial</option>
                                         <option value="Dispensa Esportiva / Cultural">Dispensa Esportiva / Cultural</option>
@@ -3749,6 +4320,288 @@ export default function PresencaDiariaIA() {
                 Fechar Painel
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Rápido: Lançar Saída Antecipada */}
+      {modalSaidaAberto && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-sky-50/60">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Registrar Saída Antecipada</h3>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Data: {formatarDataBr(dataSelecionada)} · Prevalece sobre falta ou presença na chamada
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalSaidaAberto(false)}
+                className="w-8 h-8 rounded-lg hover:bg-slate-200/70 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+
+            <form onSubmit={handleSalvarSaidaRapida} className="p-5 space-y-3.5 overflow-y-auto">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Estudante (Nome ou RA)</label>
+                <input
+                  type="text"
+                  value={buscaAlunoSaida}
+                  onChange={(e) => {
+                    setBuscaAlunoSaida(e.target.value);
+                    if (alunoSaidaSel) setAlunoSaidaSel(null);
+                  }}
+                  placeholder="Digite o nome ou RA do estudante..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-sky-500/30"
+                />
+                {buscaAlunoSaida.trim().length >= 2 && !alunoSaidaSel && (
+                  <div className="max-h-40 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-sm divide-y divide-slate-100">
+                    {alunosBase
+                      .filter((a) => {
+                        const t = buscaAlunoSaida.toLowerCase();
+                        return String(a.nome || '').toLowerCase().includes(t) || String(a.ra || '').includes(t);
+                      })
+                      .slice(0, 8)
+                      .map((a) => (
+                        <div
+                          key={a.id || a.ra}
+                          onClick={() => {
+                            setAlunoSaidaSel(a);
+                            setBuscaAlunoSaida(`${a.nome} (${a.turma})`);
+                          }}
+                          className="px-3 py-2 text-xs hover:bg-sky-50 cursor-pointer flex items-center justify-between gap-2"
+                        >
+                          <span className="font-semibold text-slate-800 truncate">{a.nome}</span>
+                          <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">{a.turma}</span>
+                        </div>
+                      ))}
+                  </div>
+                )}
+                {alunoSaidaSel && (
+                  <p className="text-[11px] font-semibold text-sky-700">
+                    Selecionado: {alunoSaidaSel.nome} · RA {alunoSaidaSel.ra} ({alunoSaidaSel.turma})
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Horário da Saída</label>
+                  <input
+                    type="time"
+                    value={horarioSaidaForm}
+                    onChange={(e) => setHorarioSaidaForm(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl font-semibold tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Motivo</label>
+                  <select
+                    value={motivoSaidaForm}
+                    onChange={(e) => setMotivoSaidaForm(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl cursor-pointer"
+                  >
+                    <option value="Responsável veio buscar">Responsável veio buscar</option>
+                    <option value="Consulta Médica / Odontológica">Consulta Médica / Odontológica</option>
+                    <option value="Mal-estar / Saúde">Mal-estar / Saúde</option>
+                    <option value="Compromisso Familiar / Documentação">Compromisso Familiar / Documentação</option>
+                    <option value="Autorização por Escrito">Autorização por Escrito</option>
+                    <option value="Outro">Outro</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Responsável que retirou / autorizou</label>
+                <input
+                  type="text"
+                  value={responsavelSaidaForm}
+                  onChange={(e) => setResponsavelSaidaForm(e.target.value)}
+                  placeholder="Ex: Maria Silva (Mãe) ou Autorização por telefone"
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Observações (opcional)</label>
+                <textarea
+                  rows={2}
+                  value={obsSaidaForm}
+                  onChange={(e) => setObsSaidaForm(e.target.value)}
+                  placeholder="Detalhes adicionais..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setModalSaidaAberto(false)}
+                  className="px-4 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvandoSaidaForm}
+                  className="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {salvandoSaidaForm ? 'Salvando...' : 'Registrar Saída Antecipada'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Rápido: Lançar Atestado Médico (Isenta Presença e Falta) */}
+      {modalAtestadoAberto && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-indigo-50/70">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Lançar Atestado Médico / Afastamento</h3>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Isenta o estudante de presença e falta em todos os dias letivos do período
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalAtestadoAberto(false)}
+                className="w-8 h-8 rounded-lg hover:bg-slate-200/70 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+
+            <form onSubmit={handleSalvarAtestadoRapido} className="p-5 space-y-3.5 overflow-y-auto">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Estudante (Nome ou RA)</label>
+                <input
+                  type="text"
+                  value={buscaAlunoAtestado}
+                  onChange={(e) => {
+                    setBuscaAlunoAtestado(e.target.value);
+                    if (alunoAtestadoSel) setAlunoAtestadoSel(null);
+                  }}
+                  placeholder="Digite o nome ou RA do estudante..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+                {buscaAlunoAtestado.trim().length >= 2 && !alunoAtestadoSel && (
+                  <div className="max-h-40 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-sm divide-y divide-slate-100">
+                    {alunosBase
+                      .filter((a) => {
+                        const t = buscaAlunoAtestado.toLowerCase();
+                        return String(a.nome || '').toLowerCase().includes(t) || String(a.ra || '').includes(t);
+                      })
+                      .slice(0, 8)
+                      .map((a) => (
+                        <div
+                          key={a.id || a.ra}
+                          onClick={() => {
+                            setAlunoAtestadoSel(a);
+                            setBuscaAlunoAtestado(`${a.nome} (${a.turma})`);
+                          }}
+                          className="px-3 py-2 text-xs hover:bg-indigo-50 cursor-pointer flex items-center justify-between gap-2"
+                        >
+                          <span className="font-semibold text-slate-800 truncate">{a.nome}</span>
+                          <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">{a.turma}</span>
+                        </div>
+                      ))}
+                  </div>
+                )}
+                {alunoAtestadoSel && (
+                  <p className="text-[11px] font-semibold text-indigo-700">
+                    Selecionado: {alunoAtestadoSel.nome} · RA {alunoAtestadoSel.ra} ({alunoAtestadoSel.turma})
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Data Início</label>
+                  <input
+                    type="date"
+                    value={dataInicioAtestado}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setDataInicioAtestado(v);
+                      if (dataFimAtestado < v) setDataFimAtestado(v);
+                    }}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl font-semibold tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Data Fim</label>
+                  <input
+                    type="date"
+                    value={dataFimAtestado}
+                    min={dataInicioAtestado}
+                    onChange={(e) => setDataFimAtestado(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl font-semibold tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Tipo de Documento</label>
+                  <select
+                    value={motivoAtestadoForm}
+                    onChange={(e) => setMotivoAtestadoForm(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl cursor-pointer"
+                  >
+                    <option value="Atestado Médico">Atestado Médico</option>
+                    <option value="Licença Saúde / Internação">Licença Saúde / Internação</option>
+                    <option value="Afastamento Legal / Judicial">Afastamento Legal / Judicial</option>
+                    <option value="Dispensa Esportiva / Cultural">Dispensa Esportiva / Cultural</option>
+                    <option value="Óbito / Luto Familiar">Óbito / Luto Familiar</option>
+                    <option value="Outros Afastamentos Justificados">Outros Afastamentos Justificados</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">CRM / CID (opcional)</label>
+                  <input
+                    type="text"
+                    value={cidCrmAtestado}
+                    onChange={(e) => setCidCrmAtestado(e.target.value)}
+                    placeholder="Ex: CRM-SP 123456"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Observações (opcional)</label>
+                <textarea
+                  rows={2}
+                  value={obsAtestadoForm}
+                  onChange={(e) => setObsAtestadoForm(e.target.value)}
+                  placeholder="Ex: Entregue pela mãe na secretaria..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setModalAtestadoAberto(false)}
+                  className="px-4 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvandoAtestadoForm}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {salvandoAtestadoForm ? 'Salvando...' : 'Registrar Atestado (Isentar)'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

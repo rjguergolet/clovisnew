@@ -4,6 +4,8 @@ import { db, collection, addDoc } from '../../lib/database';
 export interface SecretariaWorkspaceProps {
   alunos: any[];
   atrasosHoje: any[];
+  saidasHoje?: any[];
+  atestadosAtivosHoje?: any[];
   turmasMaisAtrasos: [string, number][];
   chamadaHojeStats: {
     registrosHoje: number;
@@ -22,6 +24,8 @@ export interface SecretariaWorkspaceProps {
 export default function SecretariaWorkspace({
   alunos,
   atrasosHoje,
+  saidasHoje = [],
+  atestadosAtivosHoje = [],
   turmasMaisAtrasos,
   chamadaHojeStats,
   currentUser,
@@ -30,7 +34,12 @@ export default function SecretariaWorkspace({
   onAfterSave,
   onNavigate
 }: SecretariaWorkspaceProps) {
-  const [subTab, setSubTab] = useState<'atraso' | 'documentos' | 'chamada'>('atraso');
+  const [subTab, setSubTab] = useState<'atraso' | 'saida' | 'atestado' | 'documentos' | 'chamada'>('atraso');
+
+  const hojeLocalIso = (() => {
+    const dt = new Date();
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  })();
 
   // Registro de Atraso
   const [buscaAlunoAtraso, setBuscaAlunoAtraso] = useState('');
@@ -44,6 +53,30 @@ export default function SecretariaWorkspace({
   const [obsAtraso, setObsAtraso] = useState('');
   const [salvandoAtraso, setSalvandoAtraso] = useState(false);
   const [comprovanteAtraso, setComprovanteAtraso] = useState<any | null>(null);
+
+  // Registro de Saída Antecipada (prevalece sobre falta ou presença na Presença Diária)
+  const [buscaAlunoSaida, setBuscaAlunoSaida] = useState('');
+  const [alunoSelecionadoSaida, setAlunoSelecionadoSaida] = useState<any | null>(null);
+  const [horarioSaida, setHorarioSaida] = useState(() => {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
+  const [motivoSaida, setMotivoSaida] = useState('Responsável veio buscar');
+  const [responsavelRetirada, setResponsavelRetirada] = useState('');
+  const [obsSaida, setObsSaida] = useState('');
+  const [salvandoSaida, setSalvandoSaida] = useState(false);
+  const [comprovanteSaida, setComprovanteSaida] = useState<any | null>(null);
+
+  // Registro de Atestado Médico (isenta presença e falta no período)
+  const [buscaAlunoAtestado, setBuscaAlunoAtestado] = useState('');
+  const [alunoSelecionadoAtestado, setAlunoSelecionadoAtestado] = useState<any | null>(null);
+  const [dataInicioAtestado, setDataInicioAtestado] = useState(hojeLocalIso);
+  const [dataFimAtestado, setDataFimAtestado] = useState(hojeLocalIso);
+  const [motivoAtestado, setMotivoAtestado] = useState('Atestado Médico');
+  const [cidCrmAtestado, setCidCrmAtestado] = useState('');
+  const [obsAtestado, setObsAtestado] = useState('');
+  const [salvandoAtestado, setSalvandoAtestado] = useState(false);
+  const [comprovanteAtestado, setComprovanteAtestado] = useState<any | null>(null);
 
   // Emissão de Documentos
   const [tipoDocumento, setTipoDocumento] = useState<'matricula' | 'frequencia' | 'transferencia' | 'comparecimento'>('matricula');
@@ -127,6 +160,164 @@ export default function SecretariaWorkspace({
     }
   };
 
+  const handleRegistrarSaidaAntecipada = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alunoSelecionadoSaida) {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Selecione um estudante para registrar a saída antecipada', 'warning');
+      }
+      return;
+    }
+
+    setSalvandoSaida(true);
+    try {
+      const descCompleta = `Saída antecipada registrada pela Secretaria às ${horarioSaida}. Motivo: ${motivoSaida}.${
+        responsavelRetirada.trim() ? ` Responsável: ${responsavelRetirada.trim()}.` : ''
+      }${obsSaida.trim() ? ` Observações: ${obsSaida.trim()}` : ''}`;
+
+      // REGRA CRÍTICA: Sem id ou _id no payload enviado ao banco
+      const payloadOcorrencia = {
+        ra: alunoSelecionadoSaida.ra,
+        nomeAluno: alunoSelecionadoSaida.nome,
+        turma: alunoSelecionadoSaida.turma,
+        tipo: 'SAIDA_ANTECIPADA',
+        categoria: 'Saída Antecipada',
+        descricao: descCompleta,
+        isSaidaAntecipada: true,
+        horarioSaida,
+        motivo: motivoSaida,
+        motivoSaida,
+        responsavelRetirada: responsavelRetirada.trim(),
+        data: hojeLocalIso,
+        anoLetivo: Number(anoLetivo) || new Date().getFullYear(),
+        autor: `${currentUser.nome} (${currentUser.cargo})`,
+        autor_nome: currentUser.nome,
+        autor_cargo: currentUser.cargo,
+        autor_email: currentUser.email,
+        criadoEm: new Date().toISOString(),
+        atualizadoEm: new Date().toISOString()
+      };
+
+      const docRefSaida = await addDoc(collection(db, 'ocorrencias'), payloadOcorrencia);
+      if (typeof window !== 'undefined') {
+        if (!Array.isArray((window as any).ocorrenciasTopLevel)) (window as any).ocorrenciasTopLevel = [];
+        (window as any).ocorrenciasTopLevel.unshift({ ...payloadOcorrencia, id: docRefSaida.id });
+      }
+
+      setComprovanteSaida({
+        protocolo: `SAI-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
+        alunoNome: alunoSelecionadoSaida.nome,
+        alunoRa: alunoSelecionadoSaida.ra,
+        turma: alunoSelecionadoSaida.turma,
+        horario: horarioSaida,
+        data: new Date().toLocaleDateString('pt-BR'),
+        motivo: motivoSaida,
+        responsavel: responsavelRetirada.trim() || 'Autorização registrada na Secretaria',
+        atendente: currentUser.nome
+      });
+
+      setAlunoSelecionadoSaida(null);
+      setBuscaAlunoSaida('');
+      setResponsavelRetirada('');
+      setObsSaida('');
+      onAfterSave();
+
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Saída antecipada registrada! Prevalece sobre falta e presença na chamada.', 'success');
+      }
+    } catch (err: any) {
+      console.error(err);
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Erro ao registrar saída antecipada: ' + err.message, 'error');
+      }
+    } finally {
+      setSalvandoSaida(false);
+    }
+  };
+
+  const handleRegistrarAtestado = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alunoSelecionadoAtestado) {
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Selecione um estudante para lançar o atestado médico', 'warning');
+      }
+      return;
+    }
+
+    const ini = dataInicioAtestado || hojeLocalIso;
+    const fim = dataFimAtestado && dataFimAtestado >= ini ? dataFimAtestado : ini;
+    const fmtBr = (ymd: string) => {
+      const [y, m, d] = ymd.split('-');
+      return `${d}/${m}/${y}`;
+    };
+
+    setSalvandoAtestado(true);
+    try {
+      const descCompleta = `${motivoAtestado} entregue na Secretaria para o período de ${fmtBr(ini)} a ${fmtBr(fim)} (isenta o estudante de presença e falta).${
+        cidCrmAtestado.trim() ? ` CRM/CID: ${cidCrmAtestado.trim()}.` : ''
+      }${obsAtestado.trim() ? ` Observações: ${obsAtestado.trim()}` : ''}`;
+
+      // REGRA CRÍTICA: Sem id ou _id no payload enviado ao banco
+      const payloadOcorrencia = {
+        ra: alunoSelecionadoAtestado.ra,
+        nomeAluno: alunoSelecionadoAtestado.nome,
+        turma: alunoSelecionadoAtestado.turma,
+        tipo: 'ATESTADO_MEDICO',
+        categoria: motivoAtestado,
+        descricao: descCompleta,
+        isAtestado: true,
+        isDispensa: true,
+        motivo: motivoAtestado,
+        motivoDispensa: motivoAtestado,
+        cidCrm: cidCrmAtestado.trim(),
+        data: ini,
+        dataInicio: ini,
+        dataFim: fim,
+        anoLetivo: Number(anoLetivo) || new Date().getFullYear(),
+        autor: `${currentUser.nome} (${currentUser.cargo})`,
+        autor_nome: currentUser.nome,
+        autor_cargo: currentUser.cargo,
+        autor_email: currentUser.email,
+        criadoEm: new Date().toISOString(),
+        atualizadoEm: new Date().toISOString()
+      };
+
+      const docRefAtest = await addDoc(collection(db, 'ocorrencias'), payloadOcorrencia);
+      if (typeof window !== 'undefined') {
+        if (!Array.isArray((window as any).ocorrenciasTopLevel)) (window as any).ocorrenciasTopLevel = [];
+        (window as any).ocorrenciasTopLevel.unshift({ ...payloadOcorrencia, id: docRefAtest.id });
+      }
+
+      setComprovanteAtestado({
+        protocolo: `ATE-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
+        alunoNome: alunoSelecionadoAtestado.nome,
+        alunoRa: alunoSelecionadoAtestado.ra,
+        turma: alunoSelecionadoAtestado.turma,
+        periodo: ini === fim ? fmtBr(ini) : `${fmtBr(ini)} a ${fmtBr(fim)}`,
+        motivo: motivoAtestado,
+        cidCrm: cidCrmAtestado.trim() || 'Não informado',
+        atendente: currentUser.nome
+      });
+
+      setAlunoSelecionadoAtestado(null);
+      setBuscaAlunoAtestado('');
+      setCidCrmAtestado('');
+      setObsAtestado('');
+      onAfterSave();
+
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Atestado médico registrado! O estudante fica isento de presença e falta no período.', 'success');
+      }
+    } catch (err: any) {
+      console.error(err);
+      if (typeof (window as any).showToast === 'function') {
+        (window as any).showToast('Erro ao registrar atestado médico: ' + err.message, 'error');
+      }
+    } finally {
+      setSalvandoAtestado(false);
+    }
+  };
+
   const handleGerarDocumento = () => {
     if (!alunoSelecionadoDoc) {
       if (typeof (window as any).showToast === 'function') {
@@ -173,7 +364,7 @@ export default function SecretariaWorkspace({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
           <button
             type="button"
             onClick={() => setSubTab('atraso')}
@@ -181,7 +372,25 @@ export default function SecretariaWorkspace({
               subTab === 'atraso' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Registrar Atraso
+            Atraso
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('saida')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              subTab === 'saida' ? 'bg-white text-sky-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Saída Antecipada
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('atestado')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              subTab === 'atestado' ? 'bg-white text-indigo-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Atestado Médico
           </button>
           <button
             type="button"
@@ -308,6 +517,234 @@ export default function SecretariaWorkspace({
                 className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-lg transition cursor-pointer disabled:opacity-50"
               >
                 {salvandoAtraso ? 'Registrando...' : 'Registrar & Emitir Slip'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {subTab === 'saida' && (
+        <form onSubmit={handleRegistrarSaidaAntecipada} className="space-y-3">
+          <p className="text-[11px] text-sky-800 bg-sky-50 border border-sky-200/80 rounded-lg px-3 py-2 font-medium">
+            A Saída Antecipada prevalece automaticamente sobre falta ou presença na Chamada Diária (conta na frequência do dia).
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700">Estudante (Nome ou RA)</label>
+              <input
+                type="text"
+                value={buscaAlunoSaida}
+                onChange={(e) => {
+                  setBuscaAlunoSaida(e.target.value);
+                  if (alunoSelecionadoSaida) setAlunoSelecionadoSaida(null);
+                }}
+                placeholder="Digite para filtrar..."
+                className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-sky-500/20"
+              />
+              {buscaAlunoSaida.length >= 2 && !alunoSelecionadoSaida && (
+                <div className="max-h-36 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-sm divide-y divide-slate-100">
+                  {alunos
+                    .filter((a) => {
+                      const t = buscaAlunoSaida.toLowerCase();
+                      return String(a.nome || '').toLowerCase().includes(t) || String(a.ra || '').includes(t);
+                    })
+                    .slice(0, 6)
+                    .map((a) => (
+                      <div
+                        key={a.id || a.ra}
+                        onClick={() => {
+                          setAlunoSelecionadoSaida(a);
+                          setBuscaAlunoSaida(`${a.nome} (${a.turma})`);
+                        }}
+                        className="p-2 text-xs hover:bg-sky-50 cursor-pointer flex justify-between items-center"
+                      >
+                        <span className="font-semibold text-slate-800 truncate">{a.nome}</span>
+                        <span className="text-[11px] tabular-nums text-slate-500 shrink-0">{a.turma}</span>
+                      </div>
+                    ))}
+                </div>
+              )}
+              {alunoSelecionadoSaida && (
+                <p className="text-[11px] text-sky-700 font-medium pt-0.5">
+                  Selecionado: {alunoSelecionadoSaida.nome} · RA {alunoSelecionadoSaida.ra} ({alunoSelecionadoSaida.turma})
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Horário de Saída</label>
+                <input
+                  type="time"
+                  value={horarioSaida}
+                  onChange={(e) => setHorarioSaida(e.target.value)}
+                  className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none tabular-nums font-semibold"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Motivo</label>
+                <select
+                  value={motivoSaida}
+                  onChange={(e) => setMotivoSaida(e.target.value)}
+                  className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none cursor-pointer"
+                >
+                  <option value="Responsável veio buscar">Responsável veio buscar</option>
+                  <option value="Consulta Médica / Odontológica">Consulta Médica / Odontológica</option>
+                  <option value="Mal-estar / Saúde">Mal-estar / Saúde</option>
+                  <option value="Compromisso Familiar / Documentação">Compromisso Familiar / Documentação</option>
+                  <option value="Autorização por Escrito">Autorização por Escrito</option>
+                  <option value="Outro">Outro</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2 flex flex-col justify-between">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">Responsável que Retirou / Autorizou</label>
+                <input
+                  type="text"
+                  value={responsavelRetirada}
+                  onChange={(e) => setResponsavelRetirada(e.target.value)}
+                  placeholder="Nome e parentesco do responsável..."
+                  className="w-full p-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                />
+                <input
+                  type="text"
+                  value={obsSaida}
+                  onChange={(e) => setObsSaida(e.target.value)}
+                  placeholder="Observação opcional..."
+                  className="w-full p-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={salvandoSaida}
+                className="w-full py-2.5 px-4 bg-sky-700 hover:bg-sky-800 text-white font-semibold text-xs rounded-lg transition cursor-pointer disabled:opacity-50"
+              >
+                {salvandoSaida ? 'Registrando...' : 'Registrar Saída & Emitir Slip'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {subTab === 'atestado' && (
+        <form onSubmit={handleRegistrarAtestado} className="space-y-3">
+          <p className="text-[11px] text-indigo-900 bg-indigo-50 border border-indigo-200/80 rounded-lg px-3 py-2 font-medium">
+            O Atestado Médico isenta automaticamente o estudante de presença e de falta na Chamada Diária durante todos os dias letivos do período informado.
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700">Estudante (Nome ou RA)</label>
+              <input
+                type="text"
+                value={buscaAlunoAtestado}
+                onChange={(e) => {
+                  setBuscaAlunoAtestado(e.target.value);
+                  if (alunoSelecionadoAtestado) setAlunoSelecionadoAtestado(null);
+                }}
+                placeholder="Digite para filtrar..."
+                className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500/20"
+              />
+              {buscaAlunoAtestado.length >= 2 && !alunoSelecionadoAtestado && (
+                <div className="max-h-36 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-sm divide-y divide-slate-100">
+                  {alunos
+                    .filter((a) => {
+                      const t = buscaAlunoAtestado.toLowerCase();
+                      return String(a.nome || '').toLowerCase().includes(t) || String(a.ra || '').includes(t);
+                    })
+                    .slice(0, 6)
+                    .map((a) => (
+                      <div
+                        key={a.id || a.ra}
+                        onClick={() => {
+                          setAlunoSelecionadoAtestado(a);
+                          setBuscaAlunoAtestado(`${a.nome} (${a.turma})`);
+                        }}
+                        className="p-2 text-xs hover:bg-indigo-50 cursor-pointer flex justify-between items-center"
+                      >
+                        <span className="font-semibold text-slate-800 truncate">{a.nome}</span>
+                        <span className="text-[11px] tabular-nums text-slate-500 shrink-0">{a.turma}</span>
+                      </div>
+                    ))}
+                </div>
+              )}
+              {alunoSelecionadoAtestado && (
+                <p className="text-[11px] text-indigo-700 font-medium pt-0.5">
+                  Selecionado: {alunoSelecionadoAtestado.nome} · RA {alunoSelecionadoAtestado.ra} ({alunoSelecionadoAtestado.turma})
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Data Início</label>
+                  <input
+                    type="date"
+                    value={dataInicioAtestado}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setDataInicioAtestado(v);
+                      if (dataFimAtestado < v) setDataFimAtestado(v);
+                    }}
+                    className="w-full p-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none tabular-nums font-semibold"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700">Data Fim</label>
+                  <input
+                    type="date"
+                    value={dataFimAtestado}
+                    min={dataInicioAtestado}
+                    onChange={(e) => setDataFimAtestado(e.target.value)}
+                    className="w-full p-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none tabular-nums font-semibold"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Tipo / Motivo</label>
+                <select
+                  value={motivoAtestado}
+                  onChange={(e) => setMotivoAtestado(e.target.value)}
+                  className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none cursor-pointer"
+                >
+                  <option value="Atestado Médico">Atestado Médico</option>
+                  <option value="Licença Saúde / Internação">Licença Saúde / Internação</option>
+                  <option value="Afastamento Legal / Judicial">Afastamento Legal / Judicial</option>
+                  <option value="Dispensa Esportiva / Cultural">Dispensa Esportiva / Cultural</option>
+                  <option value="Óbito / Luto Familiar">Óbito / Luto Familiar</option>
+                  <option value="Outros Afastamentos Justificados">Outros Afastamentos Justificados</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2 flex flex-col justify-between">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">CRM / CID e Observação</label>
+                <input
+                  type="text"
+                  value={cidCrmAtestado}
+                  onChange={(e) => setCidCrmAtestado(e.target.value)}
+                  placeholder="Ex: CRM-SP 123456 (opcional)"
+                  className="w-full p-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                />
+                <input
+                  type="text"
+                  value={obsAtestado}
+                  onChange={(e) => setObsAtestado(e.target.value)}
+                  placeholder="Ex: Entregue pelo responsável..."
+                  className="w-full p-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={salvandoAtestado}
+                className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-lg transition cursor-pointer disabled:opacity-50"
+              >
+                {salvandoAtestado ? 'Salvando...' : 'Lançar Atestado (Isentar)'}
               </button>
             </div>
           </div>
@@ -459,23 +896,53 @@ export default function SecretariaWorkspace({
             </div>
 
             <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-800">
-                Turmas com Mais Atrasos no Mês
+              <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-semibold text-slate-800">
+                <span>Saídas Antecipadas ({saidasHoje.length}) &amp; Atestados ({atestadosAtivosHoje.length}) Hoje</span>
               </div>
-              {turmasMaisAtrasos.length === 0 ? (
-                <p className="p-4 text-xs text-slate-500 text-center">Sem dados no mês vigente.</p>
+              {saidasHoje.length === 0 && atestadosAtivosHoje.length === 0 ? (
+                <p className="p-4 text-xs text-slate-500 text-center">Nenhuma saída antecipada ou atestado ativo hoje.</p>
               ) : (
-                <div className="divide-y divide-slate-100">
-                  {turmasMaisAtrasos.map(([turma, count]) => (
-                    <div key={turma} className="px-3.5 py-2 flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-700">{turma}</span>
-                      <span className="tabular-nums font-bold text-slate-900">{count} registro(s)</span>
+                <div className="divide-y divide-slate-100 max-h-44 overflow-y-auto">
+                  {saidasHoje.slice(0, 4).map((o, idx) => (
+                    <div key={o.id || `s-${idx}`} className="px-3.5 py-2 flex items-center justify-between text-xs">
+                      <div className="min-w-0 pr-2">
+                        <p className="font-semibold text-sky-900 truncate">{o.nomeAluno || o.alunoNome || `RA ${o.ra}`}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{o.turma} · Saída Antecipada ({o.motivoSaida || o.motivo || 'Portaria'})</p>
+                      </div>
+                      <span className="tabular-nums font-semibold text-sky-700 shrink-0">
+                        {o.horarioSaida || '—'}
+                      </span>
+                    </div>
+                  ))}
+                  {atestadosAtivosHoje.slice(0, 4).map((o, idx) => (
+                    <div key={o.id || `a-${idx}`} className="px-3.5 py-2 flex items-center justify-between text-xs">
+                      <div className="min-w-0 pr-2">
+                        <p className="font-semibold text-indigo-900 truncate">{o.nomeAluno || o.alunoNome || `RA ${o.ra}`}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{o.turma} · {o.motivoDispensa || o.motivo || 'Atestado Médico'}</p>
+                      </div>
+                      <span className="font-semibold text-indigo-700 shrink-0 text-[11px]">Isento</span>
                     </div>
                   ))}
                 </div>
               )}
             </div>
           </div>
+
+          {turmasMaisAtrasos.length > 0 && (
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-800">
+                Turmas com Mais Atrasos no Mês
+              </div>
+              <div className="divide-y divide-slate-100">
+                {turmasMaisAtrasos.map(([turma, count]) => (
+                  <div key={turma} className="px-3.5 py-2 flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">{turma}</span>
+                    <span className="tabular-nums font-bold text-slate-900">{count} registro(s)</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -500,6 +967,58 @@ export default function SecretariaWorkspace({
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex gap-2.5">
               <button type="button" onClick={() => setComprovanteAtraso(null)} className="w-1/2 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer">Concluir</button>
               <button type="button" onClick={() => window.print()} className="w-1/2 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg cursor-pointer">Imprimir Slip</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {comprovanteSaida && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="text-center border-b border-slate-200 pb-3">
+                <p className="text-[11px] text-slate-400">Governo do Estado de São Paulo · SEDUC-SP</p>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">EE Clóvis de Lucca · PEI</h3>
+                <p className="text-xs font-semibold text-sky-700 mt-0.5">Autorização de Saída Antecipada</p>
+              </div>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl bg-slate-50 text-xs">
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Protocolo</span><span className="tabular-nums font-bold text-slate-900">{comprovanteSaida.protocolo}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Estudante</span><span className="font-semibold text-slate-900">{comprovanteSaida.alunoNome}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">RA / Turma</span><span className="tabular-nums text-slate-900">{comprovanteSaida.alunoRa} · {comprovanteSaida.turma}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Data / Hora</span><span className="tabular-nums font-semibold text-slate-900">{comprovanteSaida.data} às {comprovanteSaida.horario}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Motivo</span><span className="text-slate-900">{comprovanteSaida.motivo}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Responsável</span><span className="font-semibold text-sky-800">{comprovanteSaida.responsavel}</span></div>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex gap-2.5">
+              <button type="button" onClick={() => setComprovanteSaida(null)} className="w-1/2 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer">Concluir</button>
+              <button type="button" onClick={() => window.print()} className="w-1/2 py-2 bg-sky-700 text-white text-xs font-semibold rounded-lg cursor-pointer">Imprimir Slip</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {comprovanteAtestado && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="text-center border-b border-slate-200 pb-3">
+                <p className="text-[11px] text-slate-400">Governo do Estado de São Paulo · SEDUC-SP</p>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">EE Clóvis de Lucca · PEI</h3>
+                <p className="text-xs font-semibold text-indigo-700 mt-0.5">Protocolo de Atestado Médico (Isenção)</p>
+              </div>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl bg-slate-50 text-xs">
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Protocolo</span><span className="tabular-nums font-bold text-slate-900">{comprovanteAtestado.protocolo}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Estudante</span><span className="font-semibold text-slate-900">{comprovanteAtestado.alunoNome}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">RA / Turma</span><span className="tabular-nums text-slate-900">{comprovanteAtestado.alunoRa} · {comprovanteAtestado.turma}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Período Isento</span><span className="tabular-nums font-semibold text-indigo-800">{comprovanteAtestado.periodo}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">Tipo</span><span className="text-slate-900">{comprovanteAtestado.motivo}</span></div>
+                <div className="flex justify-between px-3.5 py-2"><span className="text-slate-500">CRM / CID</span><span className="text-slate-900">{comprovanteAtestado.cidCrm}</span></div>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex gap-2.5">
+              <button type="button" onClick={() => setComprovanteAtestado(null)} className="w-1/2 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer">Concluir</button>
+              <button type="button" onClick={() => window.print()} className="w-1/2 py-2 bg-indigo-600 text-white text-xs font-semibold rounded-lg cursor-pointer">Imprimir Protocolo</button>
             </div>
           </div>
         </div>
