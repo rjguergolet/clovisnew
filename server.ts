@@ -8,37 +8,92 @@ import compression from 'compression';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { ObjectId } from 'mongodb';
 
-import * as pdfParseModule from 'pdf-parse';
-const pdfParse = (pdfParseModule as any).default || pdfParseModule;
+let cachedPdfParseModule: any | null | undefined = undefined;
 
-const PDF_STANDARD_FONT_DATA_URL = (() => {
-  const dir = path.join(process.cwd(), 'node_modules', 'pdfjs-dist', 'standard_fonts');
-  return fs.existsSync(dir) ? `${dir}${path.sep}` : undefined;
-})();
+async function loadPdfParseModule(): Promise<any | null> {
+  if (cachedPdfParseModule !== undefined) {
+    return cachedPdfParseModule;
+  }
+  try {
+    // Evita falha de pdfjs-dist ao procurar @napi-rs/canvas em ambientes Serverless (Vercel)
+    const g = globalThis as any;
+    if (typeof g.DOMMatrix === 'undefined') {
+      g.DOMMatrix = class DOMMatrixPolyfill {
+        a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
+        constructor(init?: number[]) {
+          if (Array.isArray(init) && init.length >= 6) {
+            [this.a, this.b, this.c, this.d, this.e, this.f] = init;
+          }
+        }
+      };
+    }
+    if (typeof g.ImageData === 'undefined') {
+      g.ImageData = class ImageDataPolyfill {
+        width: number;
+        height: number;
+        data: Uint8ClampedArray;
+        constructor(width = 0, height = 0) {
+          this.width = width;
+          this.height = height;
+          this.data = new Uint8ClampedArray(width * height * 4);
+        }
+      };
+    }
+    if (typeof g.Path2D === 'undefined') {
+      g.Path2D = class Path2DPolyfill {};
+    }
+
+    cachedPdfParseModule = await import('pdf-parse');
+    return cachedPdfParseModule;
+  } catch (err: any) {
+    console.warn('[PDF Parser] Módulo pdf-parse/pdfjs-dist indisponível neste ambiente:', err?.message || err);
+    cachedPdfParseModule = null;
+    return null;
+  }
+}
 
 async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
-  const uint8 = new Uint8Array(buffer);
+  const pdfParseModule = await loadPdfParseModule();
+  if (!pdfParseModule) {
+    return '';
+  }
+
+  const pdfParse = (pdfParseModule as any).default || pdfParseModule;
   const PDFClass = (pdfParseModule as any).PDFParse || (pdfParseModule as any).default?.PDFParse;
+
   if (PDFClass) {
+    const standardFontDir = path.join(process.cwd(), 'node_modules', 'pdfjs-dist', 'standard_fonts');
+    const standardFontDataUrl = fs.existsSync(standardFontDir) ? `${standardFontDir}${path.sep}` : undefined;
+    const uint8 = new Uint8Array(buffer);
     const parser = new PDFClass({
       data: uint8,
-      ...(PDF_STANDARD_FONT_DATA_URL ? { standardFontDataUrl: PDF_STANDARD_FONT_DATA_URL } : {}),
+      ...(standardFontDataUrl ? { standardFontDataUrl } : {}),
       useSystemFonts: true
     });
     try {
       await parser.load();
       const pdfData = await parser.getText();
       return typeof pdfData === 'string' ? pdfData : (pdfData?.text || '');
+    } catch (err: any) {
+      console.warn('[PDF Parser] Falha ao extrair texto com PDFParse:', err?.message || err);
+      return '';
     } finally {
       if (typeof parser.destroy === 'function') {
         await parser.destroy().catch(() => {});
       }
     }
   }
+
   if (typeof pdfParse === 'function') {
-    const pdfData = await pdfParse(buffer);
-    return pdfData?.text || '';
+    try {
+      const pdfData = await pdfParse(buffer);
+      return pdfData?.text || '';
+    } catch (err: any) {
+      console.warn('[PDF Parser] Falha ao extrair texto com pdf-parse:', err?.message || err);
+      return '';
+    }
   }
+
   return '';
 }
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -2773,9 +2828,11 @@ export function createApp(): express.Express {
     try {
       const emailLower = String(email).trim().toLowerCase();
       let users: any[] = [];
+      let dbUnavailable = false;
       try {
         users = await getDocs<any>('usuarios');
       } catch (dbErr: any) {
+        dbUnavailable = true;
         console.warn('[API Auth] Falha temporária ao consultar coleção usuarios, verificando contas fallback:', dbErr?.message);
       }
 
@@ -2792,6 +2849,11 @@ export function createApp(): express.Express {
       }
 
       if (!user) {
+        if (dbUnavailable) {
+          return res.status(503).json({
+            error: 'Não foi possível conectar ao banco de dados MongoDB Atlas (falha de autenticação ou rede). Verifique a variável MONGODB_URI.'
+          });
+        }
         return res.status(401).json({ error: 'Credenciais inválidas' });
       }
 
