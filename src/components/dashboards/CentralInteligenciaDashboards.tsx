@@ -24,7 +24,7 @@ const Dashboard3Pontualidade = lazy(() => import('./Dashboard3Pontualidade'));
 const Dashboard4Convivencia = lazy(() => import('./Dashboard4Convivencia'));
 const Dashboard5PEI = lazy(() => import('./Dashboard5PEI'));
 const Dashboard6Docente = lazy(() => import('./Dashboard6Docente'));
-const Dashboard7Governanca = lazy(() => import('./Dashboard7Governanca'));
+const Dashboard7RadarComportamentalIA = lazy(() => import('./Dashboard7RadarComportamentalIA'));
 const Dashboard8AprovacaoSP = lazy(() => import('./Dashboard8AprovacaoSP'));
 
 interface CentralInteligenciaDashboardsProps {
@@ -93,9 +93,9 @@ const DASHBOARD_TABS: TabMeta[] = [
   {
     id: 'dash-governanca',
     numero: '7',
-    titulo: 'Governança da Gestão',
-    subtitulo: 'PDCA, Agenda & Saúde da Base',
-    icon: 'fa-solid fa-list-check',
+    titulo: 'Radar Comportamental IA',
+    subtitulo: 'Padrões, Histórico & Risco de Escalada',
+    icon: 'fa-solid fa-brain',
     rolesPermitidos: ['DIRETOR', 'SENIOR_GOE', 'VICE_DIRETOR', 'CGPG', 'CGPCG', 'PAAC', 'PROFESSOR_PAAC', 'SUPERVISOR_ENSINO']
   },
   {
@@ -729,12 +729,19 @@ export default function CentralInteligenciaDashboards({
       )}
 
       {tabAtivaValida === 'dash-governanca' && (
-        <Dashboard7Governanca
+        <Dashboard7RadarComportamentalIA
           alunos={alunosFiltrados}
-          ocorrenciasUnificadas={ocorrenciasUnificadas}
-          rotinaPdca={rotinaPdca}
-          tarefas={tarefas}
-          eventosAgenda={eventosAgenda}
+          filtros={filtros}
+          userRoleNorm={roleNorm}
+          onAbrirBuscaAtiva={(al) => {
+            if (roleNorm === 'SUPERVISOR_ENSINO') {
+              if (typeof (window as any).showToast === 'function') {
+                (window as any).showToast('Modo Somente Leitura (Supervisor de Ensino): não é permitido registrar ações de Busca Ativa.', 'warning');
+              }
+              return;
+            }
+            setAlunoBuscaAtivaModal(al);
+          }}
         />
       )}
 

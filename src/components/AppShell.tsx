@@ -8,6 +8,7 @@ import {
 } from '../routes/routeConfig';
 import { normalizarCargo, obterUsuarioAtivoCompleto, isDiretorReal } from '../modules/authHelper';
 import { obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
+import { getAuthHeaders } from '../lib/mongoAuthBridge';
 
 interface AppShellProps {
   activeTab: string;
@@ -53,7 +54,7 @@ export default function AppShell({
   useEffect(() => {
     if (customLogo) return;
     let active = true;
-    fetch('/api/db/configuracoes/identidade_visual')
+    fetch('/api/db/configuracoes/identidade_visual', { headers: getAuthHeaders() })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data) return;

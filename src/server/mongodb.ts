@@ -1,11 +1,14 @@
+import 'dotenv/config';
 import { MongoClient, Db, ObjectId, Document, Filter, UpdateFilter } from 'mongodb';
 
 // Configurações de Conexão com MongoDB Atlas
-const DEFAULT_MONGODB_URI = "mongodb+srv://rjguergolet_db_user:VOhSALVz8CcLe4qc@cluster0.isl7e97.mongodb.net/";
 const DEFAULT_DB_NAME = "escola_clovis";
 
-const uri = process.env.MONGODB_URI || DEFAULT_MONGODB_URI;
-const dbName = process.env.MONGODB_DB_NAME || DEFAULT_DB_NAME;
+const uri = String(process.env.MONGODB_URI || '').trim();
+if (!uri) {
+  throw new Error('[Configuração] Variável de ambiente obrigatória MONGODB_URI não definida. Configure MONGODB_URI antes de iniciar o servidor.');
+}
+const dbName = String(process.env.MONGODB_DB_NAME || DEFAULT_DB_NAME).trim() || DEFAULT_DB_NAME;
 
 let client: MongoClient | null = null;
 let dbInstance: Db | null = null;

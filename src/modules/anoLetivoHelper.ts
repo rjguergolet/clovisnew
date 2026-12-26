@@ -5,6 +5,8 @@
  * não sejam considerados no ano letivo atual.
  */
 
+import { getAuthHeaders, getAuthToken } from '../lib/mongoAuthBridge';
+
 export function obterAnoLetivoVigente(): number {
   if (typeof window !== 'undefined') {
     const winAno = Number((window as any).anoLetivoAtual);
@@ -101,8 +103,14 @@ export function obterUltimaViradaEm(): string {
 }
 
 export async function sincronizarAnoLetivoComServidor(): Promise<number> {
+  if (!getAuthToken()) {
+    return obterAnoLetivoVigente();
+  }
   try {
-    const res = await fetch('/api/config/ano-letivo', { cache: 'no-store' });
+    const res = await fetch('/api/config/ano-letivo', {
+      headers: getAuthHeaders(),
+      cache: 'no-store'
+    });
     if (res.ok) {
       const data = await res.json();
       const ano = Number(data?.anoLetivo);

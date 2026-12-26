@@ -301,7 +301,7 @@ export async function ensureEquipamentosBaseSeeded(): Promise<void> {
       return;
     }
 
-    const baseDir = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
+    const baseDir = path.resolve(process.cwd(), 'private_data');
     const targetFile = path.resolve(baseDir, 'backup_equipamentos_2026-12-21_54494948.csv');
     if (!targetFile.startsWith(baseDir + path.sep) || !fs.existsSync(targetFile)) {
       return;
@@ -1525,7 +1525,7 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
       if (!user || !ensureGestao(user, res)) return;
 
       const modo = req.body?.modo === 'substituir' ? 'substituir' : 'acrescentar';
-      const baseDir = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
+      const baseDir = path.resolve(process.cwd(), 'private_data');
       const targetFile = path.resolve(baseDir, 'backup_equipamentos_2026-12-21_54494948.csv');
 
       if (!targetFile.startsWith(baseDir + path.sep) || !fs.existsSync(targetFile)) {

@@ -301,7 +301,7 @@ export default function Professores({ userRole }) {
       console.warn('Carregamento de equipe/professores operando em modo local resiliente.');
     }
 
-    // Fallback gracioso com cache e equipe escolar padrão
+    // Fallback gracioso com cache local
     let localList = [];
     try {
       const raw = localStorage.getItem('usuarios_cadastrados_cache');
@@ -311,20 +311,6 @@ export default function Professores({ userRole }) {
     if (!localList || localList.length === 0) {
       if (Array.isArray(window.usuariosCache) && window.usuariosCache.length > 0) {
         localList = [...window.usuariosCache];
-      } else {
-        localList = [
-          { id: 'usr-diretor', nome: 'Diretor Escolar', email: 'diretor@clovis.com', senha: 'Clovis@2026', cargo: 'DIRETOR', nivel: 'DIRETOR', disciplina: 'Gestão Geral', ativo: true },
-          { id: 'usr-vice', nome: 'Vice-Diretor Escolar', email: 'vice@clovis.com', senha: 'Clovis@2026', cargo: 'VICE_DIRETOR', nivel: 'VICE_DIRETOR', disciplina: 'Gestão de Turno', ativo: true },
-          { id: 'usr-cgpg', nome: 'Coordenador CGPG', email: 'cgpg@clovis.com', senha: 'Clovis@2026', cargo: 'CGPG', nivel: 'CGPG', disciplina: 'Coordenação Pedagógica Geral', ativo: true },
-          { id: 'usr-paac', nome: 'Professor PAAC', email: 'paac@clovis.com', senha: 'Clovis@2026', cargo: 'PAAC', nivel: 'PAAC', disciplina: 'Apoio e Acompanhamento Curricular', ativo: true },
-          { id: 'usr-sec', nome: 'Secretaria Escolar', email: 'secretaria@clovis.com', senha: 'Clovis@2026', cargo: 'SECRETARIA', nivel: 'SECRETARIA', disciplina: 'Administração', ativo: true },
-          { id: 'usr-prof-1', nome: 'Prof. Carlos Silva', email: 'carlos.silva@clovis.com', senha: 'Clovis@2026', cargo: 'PROFESSOR', nivel: 'PROFESSOR', disciplina: 'Matemática', ativo: true },
-          { id: 'usr-prof-2', nome: 'Profa. Beatriz Costa', email: 'beatriz.costa@clovis.com', senha: 'Clovis@2026', cargo: 'PROFESSOR', nivel: 'PROFESSOR', disciplina: 'Língua Portuguesa', ativo: true },
-          { id: 'usr-prof-3', nome: 'Prof. Marcos Oliveira', email: 'marcos.oliveira@clovis.com', senha: 'Clovis@2026', cargo: 'PROFESSOR', nivel: 'PROFESSOR', disciplina: 'História', ativo: true }
-        ];
-        try {
-          (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('usuarios_cadastrados_cache', localList) : localStorage.setItem('usuarios_cadastrados_cache', JSON.stringify(localList)));
-        } catch (e) {}
       }
     }
 
@@ -1277,6 +1263,13 @@ export default function Professores({ userRole }) {
       return;
     }
 
+    if (!formCadastro.id && formCadastro.habilitarLogin && !formCadastro.senha.trim()) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Defina uma senha para habilitar o login do novo usuário.', 'warning');
+      }
+      return;
+    }
+
     const existingUser = formCadastro.id
       ? professores.find(u => String(u.id || '') === String(formCadastro.id))
       : null;
@@ -1319,9 +1312,6 @@ export default function Professores({ userRole }) {
         await updateDoc(doc(db, 'usuarios', formCadastro.id), payload);
       } else {
         payload.dataCriacao = new Date().toISOString();
-        if (!payload.senha && formCadastro.habilitarLogin) {
-          payload.senha = 'escola123';
-        }
         const docRef = await addDoc(collection(db, 'usuarios'), payload);
         docId = docRef.id;
       }
@@ -2847,7 +2837,7 @@ export default function Professores({ userRole }) {
                       type="text"
                       value={formCadastro.senha}
                       onChange={e => setFormCadastro({ ...formCadastro, senha: e.target.value })}
-                      placeholder={formCadastro.id ? 'Deixe em branco para manter a senha atual' : 'Ex: escola123'}
+                      placeholder={formCadastro.id ? 'Deixe em branco para manter a senha atual' : 'Digite uma senha para o usuário'}
                       className="w-full p-2.5 bg-white border border-slate-200/80 rounded-xl text-xs font-mono font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500/20"
                     />
                     <span className="text-[11px] text-slate-400 mt-1 block">

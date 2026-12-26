@@ -2396,13 +2396,10 @@
       };
 
       window.obterListaTodosUsuariosMural = function() {
-        let lista = [];
         if (Array.isArray(window.usuariosCache) && window.usuariosCache.length > 0) {
-          lista = window.usuariosCache;
-        } else if (typeof MOCK_AUTH_USERS !== "undefined") {
-          lista = Object.values(MOCK_AUTH_USERS);
+          return window.usuariosCache;
         }
-        return lista;
+        return [];
       };
 
       window.renderizarListaDocentesEspecificosRecado = function(filtroTexto = "") {
@@ -3129,8 +3126,6 @@
         let todosUsuarios = [];
         if (Array.isArray(window.usuariosCache) && window.usuariosCache.length > 0) {
           todosUsuarios = window.usuariosCache;
-        } else if (typeof MOCK_AUTH_USERS !== "undefined") {
-          todosUsuarios = Object.values(MOCK_AUTH_USERS);
         }
 
         // Filtra os usuários que pertencem ao público-alvo deste recado
@@ -14662,7 +14657,7 @@ Yasmin Seline`;
           console.warn("Equipe/usuários operando em modo local resiliente:", errSnap?.message || errSnap);
         }
 
-        // Se a lista estiver vazia no Banco de Dados ou ocorrer restrição, buscar do cache ou equipe padrão
+        // Se a lista estiver vazia no Banco de Dados ou ocorrer restrição, buscar do cache local
         if (usuariosList.length === 0) {
           let localList = [];
           try {
@@ -14670,23 +14665,7 @@ Yasmin Seline`;
             if (raw) localList = JSON.parse(raw);
           } catch (e) {}
 
-          if (!localList || localList.length === 0) {
-            localList = [
-              { id: "usr-diretor", nome: "Diretor Escolar", email: "diretor@clovis.com", senha: "Clovis@2026", cargo: "DIRETOR", nivel: "DIRETOR", disciplina: "Gestão Geral", acesso_total: true, ativo: true },
-              { id: "usr-vice", nome: "Vice-Diretor Escolar", email: "vice@clovis.com", senha: "Clovis@2026", cargo: "VICE_DIRETOR", nivel: "VICE_DIRETOR", disciplina: "Gestão de Turno", acesso_total: true, ativo: true },
-              { id: "usr-cgpg", nome: "Coordenador CGPG", email: "cgpg@clovis.com", senha: "Clovis@2026", cargo: "CGPG", nivel: "CGPG", disciplina: "Coordenação Pedagógica Geral", acesso_total: false, ativo: true },
-              { id: "usr-paac", nome: "Professor PAAC", email: "paac@clovis.com", senha: "Clovis@2026", cargo: "PAAC", nivel: "PAAC", disciplina: "Apoio e Acompanhamento Curricular", acesso_total: false, ativo: true },
-              { id: "usr-sec", nome: "Secretaria Escolar", email: "secretaria@clovis.com", senha: "Clovis@2026", cargo: "SECRETARIA", nivel: "SECRETARIA", disciplina: "Administração", acesso_total: false, ativo: true },
-              { id: "usr-prof-1", nome: "Prof. Carlos Silva", email: "carlos.silva@clovis.com", senha: "Clovis@2026", cargo: "PROFESSOR", nivel: "PROFESSOR", disciplina: "Matemática", acesso_total: false, ativo: true },
-              { id: "usr-prof-2", nome: "Profa. Beatriz Costa", email: "beatriz.costa@clovis.com", senha: "Clovis@2026", cargo: "PROFESSOR", nivel: "PROFESSOR", disciplina: "Língua Portuguesa", acesso_total: false, ativo: true },
-              { id: "usr-prof-3", nome: "Prof. Marcos Oliveira", email: "marcos.oliveira@clovis.com", senha: "Clovis@2026", cargo: "PROFESSOR", nivel: "PROFESSOR", disciplina: "História", acesso_total: false, ativo: true }
-            ];
-            try {
-              localStorage.setItem("usuarios_cadastrados_cache", JSON.stringify(localList));
-            } catch (e) {}
-          }
-
-          usuariosList = [...localList];
+          usuariosList = Array.isArray(localList) ? [...localList] : [];
           usuariosList.forEach(u => {
             usuariosCacheMap[u.id] = u;
           });
@@ -26565,63 +26544,6 @@ Yasmin Seline`;
         }
       };
 
-      // MAPA DE CONTAS PRÉ-DEFINIDAS (MOCK AUTH PARA TESTES DA EQUIPE)
-      const MOCK_AUTH_USERS = {
-        "diretor@clovis.com": {
-          id: "mock-diretor",
-          nome: "Diretor Escolar",
-          email: "diretor@clovis.com",
-          senha: "Clovis@2026",
-          nivelAcesso: "DIRETOR",
-          cargo: "DIRETOR",
-          acesso_total: true
-        },
-        "vice@clovis.com": {
-          id: "mock-vice",
-          nome: "Vice-Diretor Escolar",
-          email: "vice@clovis.com",
-          senha: "Clovis@2026",
-          nivelAcesso: "VICE_DIRETOR",
-          cargo: "VICE_DIRETOR",
-          acesso_total: true
-        },
-        "cgpg@clovis.com": {
-          id: "mock-cgpg",
-          nome: "Coordenador CGPG",
-          email: "cgpg@clovis.com",
-          senha: "Clovis@2026",
-          nivelAcesso: "CGPG",
-          cargo: "CGPG",
-          acesso_total: false
-        },
-        "paac@clovis.com": {
-          id: "mock-paac",
-          nome: "PAAC (Apoio ao Currículo)",
-          email: "paac@clovis.com",
-          senha: "Clovis@2026",
-          nivelAcesso: "PAAC",
-          cargo: "PAAC",
-          acesso_total: false
-        },
-        "secretaria@clovis.com": {
-          id: "mock-secretaria",
-          nome: "Secretaria Escolar",
-          email: "secretaria@clovis.com",
-          senha: "Clovis@2026",
-          nivelAcesso: "SECRETARIA",
-          cargo: "SECRETARIA",
-          acesso_total: false
-        },
-        "professor@clovis.com": {
-          id: "mock-professor",
-          nome: "Professor Docente",
-          email: "professor@clovis.com",
-          senha: "Clovis@2026",
-          nivelAcesso: "PROFESSOR",
-          cargo: "PROFESSOR",
-          acesso_total: false
-        }
-      };
 
       // Logins rápidos removidos por segurança (Acesso estritamente autenticado)
       if (window.preencherLoginMock) {
@@ -27080,7 +27002,7 @@ Yasmin Seline`;
           "dash-convivencia": "Central BI · 4. Clima Escolar & Conviva SP",
           "dash-pei": "Central BI · 5. Gestão Pedagógica PEI",
           "dash-docente": "Central BI · 6. Operacional Docente & Janelas",
-          "dash-governanca": "Central BI · 7. Governança da Gestão",
+          "dash-governanca": "Central BI · 7. Radar Comportamental IA & Risco de Escalada",
           "dash-aprovacao": "Central BI · 8. Critérios de Aprovação SP & Risco de Retenção",
           registros: "Registros Acadêmicos & Ocorrências",
           secretaria: "Secretaria & Documentação",
@@ -27120,7 +27042,7 @@ Yasmin Seline`;
           "dash-convivencia": "Central BI · Conviva SP",
           "dash-pei": "Central BI · PEI",
           "dash-docente": "Central BI · Docente",
-          "dash-governanca": "Central BI · Governança",
+          "dash-governanca": "Central BI · Radar IA",
           "dash-aprovacao": "Central BI · Aprovação SP"
         };
         if (pageTitle && titles[tabName]) {

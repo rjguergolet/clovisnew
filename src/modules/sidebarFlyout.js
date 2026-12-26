@@ -26,7 +26,7 @@ export function initSidebarFlyout() {
     'dash-convivencia': '4. Clima & Conviva SP',
     'dash-pei': '5. Gestão PEI',
     'dash-docente': '6. Operacional Docente',
-    'dash-governanca': '7. Governança da Gestão',
+    'dash-governanca': '7. Radar Comportamental IA',
     'dash-aprovacao': '8. Critérios de Aprovação',
     alunos: 'Alunos & Busca Ativa',
     registros: 'Registros & Ocorrências',

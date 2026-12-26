@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+server.js
 coverage/
 .DS_Store
 *.log
@@ -10,3 +11,4 @@ public/**/*.pdf
 public/**/*.xlsx
 public/*.pdf
 public/*.xlsx
+.aistudio/

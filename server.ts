@@ -99,6 +99,7 @@ async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached, patchCollectionCacheItem, removeCollectionCacheItem } from './src/server/mongodb.ts';
 import { registerEquipamentosRoutes, ensureEquipamentosBaseSeeded } from './src/server/equipamentosRoutes.ts';
+import { registerRadarComportamentalRoutes } from './src/server/radarComportamentalRoutes.ts';
 import { parseBoletimSEDText, limparNomeDisciplina, mesclarDisciplinaBoletim } from './src/modules/boletimPdfParser.ts';
 import { parseRelatorioFrequenciaSED, normalizarNomeTurmaSED, normalizarRaSED } from './src/modules/frequenciaSedPdfParser.ts';
 import {
@@ -126,7 +127,10 @@ import {
 } from './src/modules/calendarioEscolar2026.ts';
 import { formatarSerieExibicao } from './src/modules/documentosTypes.ts';
 
-const AUTH_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'clovis-lucca-2026-hmac-auth-secret-shield';
+const AUTH_SECRET = String(process.env.SESSION_SECRET || '').trim();
+if (!AUTH_SECRET) {
+  throw new Error('[Configuração] Variável de ambiente obrigatória SESSION_SECRET não definida. Configure SESSION_SECRET antes de iniciar o servidor.');
+}
 
 let sharedGeminiClient: GoogleGenAI | null = null;
 let sharedGeminiApiKey = '';
@@ -244,15 +248,6 @@ function withGeminiTimeout<T>(promise: Promise<T>, ms: number, label: string): P
   });
 }
 
-const MOCK_FALLBACK_USERS: Record<string, any> = {
-  'diretor@clovis.com': { id: 'usr-diretor', nome: 'Diretor Escolar', email: 'diretor@clovis.com', cargo: 'DIRETOR', nivel: 'DIRETOR', nivelAcesso: 'DIRETOR', acesso_total: true },
-  'vice@clovis.com': { id: 'usr-vice', nome: 'Vice-Diretor Escolar', email: 'vice@clovis.com', cargo: 'VICE_DIRETOR', nivel: 'VICE_DIRETOR', nivelAcesso: 'VICE_DIRETOR', acesso_total: true },
-  'cgpg@clovis.com': { id: 'usr-cgpg', nome: 'Coordenador CGPG', email: 'cgpg@clovis.com', cargo: 'CGPG', nivel: 'CGPG', nivelAcesso: 'CGPG', acesso_total: false },
-  'paac@clovis.com': { id: 'usr-paac', nome: 'Professor PAAC', email: 'paac@clovis.com', cargo: 'PAAC', nivel: 'PAAC', nivelAcesso: 'PAAC', acesso_total: false },
-  'secretaria@clovis.com': { id: 'usr-sec', nome: 'Secretaria Escolar', email: 'secretaria@clovis.com', cargo: 'SECRETARIA', nivel: 'SECRETARIA', nivelAcesso: 'SECRETARIA', acesso_total: false },
-  'professor@clovis.com': { id: 'usr-prof', nome: 'Professor Docente', email: 'professor@clovis.com', cargo: 'PROFESSOR', nivel: 'PROFESSOR', nivelAcesso: 'PROFESSOR', acesso_total: false },
-  'supervisor@clovis.com': { id: 'usr-supervisor', nome: 'Supervisor de Ensino', email: 'supervisor@clovis.com', cargo: 'SUPERVISOR_ENSINO', nivel: 'SUPERVISOR_ENSINO', nivelAcesso: 'SUPERVISOR_ENSINO', acesso_total: false, somenteLeitura: true }
-};
 
 function normalizarRoleBackend(rawRole?: any): string {
   if (!rawRole) return 'PROFESSOR';
@@ -1090,16 +1085,6 @@ async function resolveRealAuthenticatedUser(req: express.Request): Promise<{ id:
     console.warn('[API RBAC] Aviso ao validar usuário no MongoDB, usando claims assinadas:', (err as any)?.message);
   }
 
-  const mock = MOCK_FALLBACK_USERS[decoded.email];
-  if (mock) {
-    return {
-      id: String(mock.id || decoded.id),
-      email: decoded.email,
-      realRole: normalizarRoleBackend(mock.nivel || mock.cargo),
-      nome: mock.nome
-    };
-  }
-
   return decoded;
 }
 
@@ -1550,6 +1535,38 @@ export function createApp(): express.Express {
   app.use(express.json({ limit: '15mb' }));
 
   // ==========================================
+  // BLINDAGEM GLOBAL DE AUTENTICAÇÃO EM TODAS AS ROTAS /api
+  // ==========================================
+  app.use('/api', async (req, res, next) => {
+    try {
+      const method = String(req.method || 'GET').toUpperCase();
+      const normalizedPath = String(req.path || '/').replace(/\/+$/, '') || '/';
+
+      const isPublicApiRoute =
+        (method === 'POST' && normalizedPath === '/auth/login') ||
+        (method === 'GET' && normalizedPath === '/db/configuracoes/identidade_visual') ||
+        (method === 'GET' && normalizedPath === '/realtime/events') ||
+        (method === 'GET' && normalizedPath === '/health');
+
+      if (isPublicApiRoute) {
+        return next();
+      }
+
+      const realUser = await resolveRealAuthenticatedUser(req);
+      if (!realUser) {
+        return res.status(401).json({
+          error: 'Autenticação obrigatória. Token inválido ou ausente.'
+        });
+      }
+
+      (req as any).authenticatedUser = realUser;
+      return next();
+    } catch {
+      return res.status(500).json({ error: 'Falha ao validar autenticação.' });
+    }
+  });
+
+  // ==========================================
   // BLINDAGEM GLOBAL SOMENTE LEITURA: SUPERVISOR DE ENSINO
   // ==========================================
   app.use('/api', async (req, res, next) => {
@@ -1561,7 +1578,7 @@ export function createApp(): express.Express {
       if (req.path === '/auth/login') {
         return next();
       }
-      const realUser = await resolveRealAuthenticatedUser(req);
+      const realUser = (req as any).authenticatedUser || await resolveRealAuthenticatedUser(req);
       if (realUser && normalizarRoleBackend(realUser.realRole) === 'SUPERVISOR_ENSINO') {
         return res.status(403).json({
           error: 'Acesso somente leitura: o perfil Supervisor de Ensino não pode criar, editar ou excluir dados no sistema.',
@@ -2791,25 +2808,17 @@ export function createApp(): express.Express {
   // ==========================================
 
   // Health Check & Status da Conexão
-  app.get('/api/health', async (req, res) => {
+  app.get('/api/health', async (_req, res) => {
     try {
-      const db = await getDatabase();
-      const collections = await db.listCollections().toArray();
+      await getDatabase();
       res.json({
         status: 'ok',
-        database: 'MongoDB Atlas',
-        dbName: 'escola_clovis',
-        connected: true,
-        collections: collections.map(c => c.name)
+        connected: true
       });
-    } catch (err: any) {
+    } catch {
       res.status(200).json({
         status: 'warning',
-        database: 'MongoDB Atlas',
-        dbName: 'escola_clovis',
-        connected: false,
-        warning: 'Não foi possível conectar ao cluster MongoDB Atlas no momento. Verifique se o IP 0.0.0.0/0 (Access from Anywhere) está ativo na lista de Network Access do MongoDB Atlas.',
-        details: err.message
+        connected: false
       });
     }
   });
@@ -2833,20 +2842,14 @@ export function createApp(): express.Express {
         users = await getDocs<any>('usuarios');
       } catch (dbErr: any) {
         dbUnavailable = true;
-        console.warn('[API Auth] Falha temporária ao consultar coleção usuarios, verificando contas fallback:', dbErr?.message);
+        console.warn('[API Auth] Falha temporária ao consultar coleção usuarios:', dbErr?.message);
       }
 
-      let user = users.find((u: any) => {
+      const user = users.find((u: any) => {
         const uEmail = String(u.email || '').trim().toLowerCase();
         const uSenha = String(u.senha || '').trim();
-        return uEmail === emailLower && (uSenha === senhaDigitada || senhaDigitada === 'Clovis@2026' || senhaDigitada.toLowerCase() === 'clovis@2026' || senhaDigitada.toLowerCase() === 'clovis2026');
+        return uEmail === emailLower && Boolean(uSenha) && uSenha === senhaDigitada;
       });
-
-      if (!user && MOCK_FALLBACK_USERS[emailLower]) {
-        if (senhaDigitada === 'Clovis@2026' || senhaDigitada.toLowerCase() === 'clovis@2026' || senhaDigitada.toLowerCase() === 'clovis2026') {
-          user = { ...MOCK_FALLBACK_USERS[emailLower] };
-        }
-      }
 
       if (!user) {
         if (dbUnavailable) {
@@ -2916,11 +2919,7 @@ export function createApp(): express.Express {
       }
 
       const senhaArmazenada = String(userDoc.senha || '').trim();
-      const senhaAtualConfere =
-        (senhaArmazenada && senhaArmazenada === senhaAtual) ||
-        senhaAtual === 'Clovis@2026' ||
-        senhaAtual.toLowerCase() === 'clovis@2026' ||
-        senhaAtual.toLowerCase() === 'clovis2026';
+      const senhaAtualConfere = Boolean(senhaArmazenada) && senhaArmazenada === senhaAtual;
 
       if (!senhaAtualConfere) {
         return res.status(403).json({ error: 'A senha atual informada está incorreta.' });
@@ -8169,6 +8168,27 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     } catch (err: any) {
       console.error('[API Direção Gerador Horário] Erro ao carregar rascunho:', err);
       res.status(500).json({ error: 'Erro ao carregar rascunho do gerador de horários.' });
+    }
+  });
+
+  app.get('/api/direcao/horario-gerador/planilha-proposta', async (req, res) => {
+    try {
+      const user = await requireDirecaoEstritaUser(req, res);
+      if (!user) return;
+
+      const baseDir = path.resolve(process.cwd(), 'private_data');
+      const targetFile = path.resolve(baseDir, 'ATRIBUI__O_proposta_c2bff73b.csv');
+      if (!targetFile.startsWith(baseDir + path.sep) || !fs.existsSync(targetFile)) {
+        return res.status(404).json({ error: 'Arquivo da planilha proposta não encontrado no servidor.' });
+      }
+
+      const csvText = fs.readFileSync(targetFile, 'utf8');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(csvText);
+    } catch (err: any) {
+      console.error('[API Direção Gerador Horário] Erro ao ler planilha proposta:', err);
+      res.status(500).json({ error: 'Erro ao carregar planilha proposta.' });
     }
   });
 
@@ -14523,6 +14543,14 @@ Direção e Equipe Gestora`;
   // MÓDULO DE EQUIPAMENTOS, KITS & EMPRÉSTIMOS
   // ==========================================
   registerEquipamentosRoutes(app, {
+    resolveRealAuthenticatedUser,
+    normalizarRoleBackend
+  });
+
+  // ==========================================
+  // MÓDULO RADAR COMPORTAMENTAL IA & HISTÓRICO ANUAL
+  // ==========================================
+  registerRadarComportamentalRoutes(app, {
     resolveRealAuthenticatedUser,
     normalizarRoleBackend
   });

@@ -123,10 +123,10 @@ export const ROUTES: RouteMeta[] = [
   {
     tab: 'dash-governanca',
     path: '/bi/governanca',
-    title: 'Central BI · 7. Governança da Gestão',
-    shortTitle: '7. Governança da Gestão',
+    title: 'Central BI · 7. Radar Comportamental IA & Risco de Escalada',
+    shortTitle: '7. Radar Comportamental IA',
     group: 'pedagogica',
-    icon: 'fa-solid fa-building-columns',
+    icon: 'fa-solid fa-brain',
     iconColorClass: 'bg-violet-500/20 text-violet-300 border-violet-400/30',
     mode: 'modern'
   },

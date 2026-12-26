@@ -112,7 +112,7 @@ interface IntegrationPreviewResponse extends HorarioIntegracaoBundle {
   };
 }
 
-const ATTACHED_CSV_PATH = '/assets/aistudio/ATRIBUI__O_proposta_c2bff73b.csv';
+const ATTACHED_CSV_PATH = '/api/direcao/horario-gerador/planilha-proposta';
 
 const AREA_CELL_STYLE: Record<KnowledgeAreaId, string> = {
   LGG: 'bg-amber-50/90 border-amber-200 text-amber-950',
@@ -466,7 +466,8 @@ export default function GeradorHorarioDirecao() {
   const handleLoadAttachedSpreadsheet = async () => {
     try {
       setStatusBanner(null);
-      const resp = await fetch(ATTACHED_CSV_PATH);
+      const headers = await getAuthHeaders();
+      const resp = await fetch(ATTACHED_CSV_PATH, { headers });
       if (!resp.ok) throw new Error('Arquivo da planilha proposta não encontrado no servidor.');
       const text = await resp.text();
       const parsed = parseAtribuicaoCsv(text);
