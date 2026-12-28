@@ -85,7 +85,7 @@ export default function InventarioTab({
 }: InventarioTabProps) {
   const [busca, setBusca] = useState('');
   const [ordenar, setOrdenar] = useState<'nome' | 'categoria' | 'status' | 'local'>('nome');
-  const [filtroStatus, setFiltroStatus] = useState<string>(statusInicial?.status || 'TODOS');
+  const [filtroStatus, setFiltroStatus] = useState<string>(statusInicial?.status || 'ATIVO_LIBERADO');
   const [filtroCategoria, setFiltroCategoria] = useState<string>('TODAS');
   const [filtroCondicao, setFiltroCondicao] = useState<string>('TODAS');
   const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
@@ -195,6 +195,7 @@ export default function InventarioTab({
     const filtered = itens.filter((it) => {
       if (filtroStatus === 'USO_PERMANENTE' && !it.usoPermanente) return false;
       if (filtroStatus === 'ATIVO_LIBERADO' && (it.usoPermanente || it.statusEquipamento !== 'Ativo')) return false;
+      if (filtroStatus === 'TODOS_ATIVOS' && it.statusEquipamento !== 'Ativo') return false;
       if (filtroStatus === 'Manutenção' && (it.usoPermanente || it.statusEquipamento !== 'Manutenção')) return false;
       if (filtroStatus === 'Inativo' && (it.usoPermanente || it.statusEquipamento !== 'Inativo')) return false;
       if (filtroCategoria !== 'TODAS' && it.categoria !== filtroCategoria) return false;
@@ -553,15 +554,25 @@ export default function InventarioTab({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {itensFiltrados.length > 0 && (
+            {(selecionados.size > 0 || itensFiltrados.length > 0) && (
               <button
                 type="button"
-                onClick={() => gerarEtiquetasPatrimonioPDF(itensFiltrados)}
-                title="Gerar folha A4 de etiquetas patrimoniais (até 84 itens filtrados)"
-                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                onClick={() =>
+                  gerarEtiquetasPatrimonioPDF(
+                    selecionados.size > 0 ? itensSelecionadosLista : itensFiltrados
+                  )
+                }
+                title={
+                  selecionados.size > 0
+                    ? `Gerar PDF A4 com etiquetas dos ${selecionados.size} itens selecionados`
+                    : `Gerar PDF A4 com etiquetas dos ${itensFiltrados.length} itens filtrados`
+                }
+                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Printer className="w-4 h-4 text-slate-600" />
-                Etiquetas PDF
+                {selecionados.size > 0
+                  ? `Etiquetas PDF (${selecionados.size})`
+                  : `Etiquetas PDF (${itensFiltrados.length})`}
               </button>
             )}
             <button
@@ -626,7 +637,7 @@ export default function InventarioTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
           <div className="relative lg:col-span-2">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -642,14 +653,19 @@ export default function InventarioTab({
           </div>
 
           <select
-            value={ordenar}
-            onChange={(e) => setOrdenar(e.target.value as any)}
+            value={filtroStatus}
+            onChange={(e) => {
+              setFiltroStatus(e.target.value);
+              setPaginaVisivel(80);
+            }}
             className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
           >
-            <option value="nome">Ordenar: Nome (A → Z)</option>
-            <option value="categoria">Ordenar: Categoria</option>
-            <option value="status">Ordenar: Status</option>
-            <option value="local">Ordenar: Localização</option>
+            <option value="ATIVO_LIBERADO">Status: Ativos (Liberados)</option>
+            <option value="TODOS_ATIVOS">Status: Todos os Ativos</option>
+            <option value="USO_PERMANENTE">Status: Uso Permanente</option>
+            <option value="Manutenção">Status: Manutenção</option>
+            <option value="Inativo">Status: Inativos</option>
+            <option value="TODOS">Status: Todos</option>
           </select>
 
           <select
@@ -678,6 +694,17 @@ export default function InventarioTab({
             {condicoesDisponiveis.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
+          </select>
+
+          <select
+            value={ordenar}
+            onChange={(e) => setOrdenar(e.target.value as any)}
+            className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+          >
+            <option value="nome">Ordenar: Nome (A → Z)</option>
+            <option value="categoria">Ordenar: Categoria</option>
+            <option value="status">Ordenar: Status</option>
+            <option value="local">Ordenar: Localização</option>
           </select>
         </div>
 
@@ -709,11 +736,11 @@ export default function InventarioTab({
               </button>
               <button
                 type="button"
-                onClick={() => gerarEtiquetasPatrimonioPDF(itens.filter((it) => selecionados.has(it.id)))}
+                onClick={() => gerarEtiquetasPatrimonioPDF(itensSelecionadosLista)}
                 className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Etiquetas
+                Etiquetas ({selecionados.size})
               </button>
               <button
                 type="button"

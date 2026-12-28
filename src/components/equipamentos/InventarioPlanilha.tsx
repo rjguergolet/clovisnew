@@ -3,6 +3,7 @@ import {
   ArrowDown,
   Check,
   CopyCheck,
+  Printer,
   RotateCcw,
   Save,
   Table2,
@@ -14,6 +15,7 @@ import {
   STATUS_EQUIPAMENTO_LIST,
   StatusEquipamento
 } from '../../modules/equipamentosTypes';
+import { gerarEtiquetasPatrimonioPDF } from '../../modules/equipamentosPdf';
 
 type PlanilhaColKey =
   | 'nome'
@@ -460,6 +462,24 @@ export default function InventarioPlanilha({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {(linhasSelecionadas.size > 0 || itensFiltrados.length > 0) && (
+            <button
+              type="button"
+              onClick={() =>
+                gerarEtiquetasPatrimonioPDF(
+                  linhasSelecionadas.size > 0
+                    ? itensFiltrados.filter((it) => linhasSelecionadas.has(it.id))
+                    : itensFiltrados
+                )
+              }
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5 text-cyan-300" />
+              {linhasSelecionadas.size > 0
+                ? `Etiquetas (${linhasSelecionadas.size})`
+                : `Etiquetas (${itensFiltrados.length})`}
+            </button>
+          )}
           {dirtyRowIds.length > 0 && (
             <button
               type="button"

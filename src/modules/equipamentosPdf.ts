@@ -384,7 +384,7 @@ function drawVisualBarcode(doc: jsPDF, code: string, x: number, y: number, w: nu
 }
 
 export function gerarEtiquetasPatrimonioPDF(itens: EquipamentoItem[]) {
-  const lista = itens.slice(0, 84); // até 4 folhas A4 (21 por folha)
+  if (!Array.isArray(itens) || itens.length === 0) return;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   const cols = 3;
@@ -396,7 +396,7 @@ export function gerarEtiquetasPatrimonioPDF(itens: EquipamentoItem[]) {
   const cardW = (210 - marginX * 2 - gapX * (cols - 1)) / cols; // ~62mm
   const cardH = (297 - marginY * 2 - gapY * (rows - 1)) / rows; // ~36.5mm
 
-  lista.forEach((it, idx) => {
+  itens.forEach((it, idx) => {
     const posInPage = idx % (cols * rows);
     if (idx > 0 && posInPage === 0) {
       doc.addPage();
