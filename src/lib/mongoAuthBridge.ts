@@ -89,9 +89,21 @@ export async function signInWithEmailAndPassword(_auth: any, email: string, pass
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const error: any = new Error(err.error || 'Credenciais inválidas');
-    error.code = 'auth/invalid-credential';
+    const rawText = await res.text().catch(() => '');
+    let err: any = {};
+    try {
+      err = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      err = {};
+    }
+    const fallbackMsg =
+      res.status === 401
+        ? 'Credenciais inválidas'
+        : res.status === 400
+        ? 'Preencha e-mail e senha.'
+        : `Falha ao autenticar no servidor (HTTP ${res.status}). Verifique se o deploy da API e as variáveis MONGODB_URI e SESSION_SECRET estão configurados.`;
+    const error: any = new Error(err?.error || fallbackMsg);
+    error.code = res.status === 401 ? 'auth/invalid-credential' : `http/${res.status}`;
     throw error;
   }
 

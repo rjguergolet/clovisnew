@@ -4,9 +4,8 @@ import { MongoClient, Db, ObjectId, Document, Filter, UpdateFilter } from 'mongo
 // Configurações de Conexão com MongoDB Atlas
 const DEFAULT_DB_NAME = "escola_clovis";
 
-const uri = String(process.env.MONGODB_URI || '').trim();
-if (!uri) {
-  throw new Error('[Configuração] Variável de ambiente obrigatória MONGODB_URI não definida. Configure MONGODB_URI antes de iniciar o servidor.');
+function getMongoUri(): string {
+  return String(process.env.MONGODB_URI || '').trim();
 }
 const dbName = String(process.env.MONGODB_DB_NAME || DEFAULT_DB_NAME).trim() || DEFAULT_DB_NAME;
 
@@ -34,6 +33,10 @@ export async function getDatabase(): Promise<Db> {
 
   connectionPromise = (async () => {
     try {
+      const uri = getMongoUri();
+      if (!uri) {
+        throw new Error('[Configuração] Variável de ambiente obrigatória MONGODB_URI não definida. Configure MONGODB_URI antes de iniciar o servidor.');
+      }
       if (!client) {
         const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
         client = new MongoClient(uri, {

@@ -127,9 +127,8 @@ import {
 } from './src/modules/calendarioEscolar2026.ts';
 import { formatarSerieExibicao } from './src/modules/documentosTypes.ts';
 
-const AUTH_SECRET = String(process.env.SESSION_SECRET || '').trim();
-if (!AUTH_SECRET) {
-  throw new Error('[Configuração] Variável de ambiente obrigatória SESSION_SECRET não definida. Configure SESSION_SECRET antes de iniciar o servidor.');
+function getAuthSecret(): string {
+  return String(process.env.SESSION_SECRET || '').trim();
 }
 
 let sharedGeminiClient: GoogleGenAI | null = null;
@@ -1017,22 +1016,27 @@ async function normalizarAnoFrequenciaDiariaNoBanco(): Promise<{
 }
 
 function signSessionToken(payload: { id: string; email: string; realRole: string }): string {
+  const secret = getAuthSecret();
+  if (!secret) {
+    throw new Error('[Configuração] Variável de ambiente obrigatória SESSION_SECRET não definida.');
+  }
   const data = {
     ...payload,
     iat: Date.now(),
     exp: Date.now() + 30 * 24 * 60 * 60 * 1000
   };
   const dataB64 = Buffer.from(JSON.stringify(data), 'utf8').toString('base64url');
-  const sigB64 = crypto.createHmac('sha256', AUTH_SECRET).update(dataB64).digest('base64url');
+  const sigB64 = crypto.createHmac('sha256', secret).update(dataB64).digest('base64url');
   return `${dataB64}.${sigB64}`;
 }
 
 function verifySessionToken(token?: string | null): { id: string; email: string; realRole: string } | null {
-  if (!token || typeof token !== 'string') return null;
+  const secret = getAuthSecret();
+  if (!secret || !token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [dataB64, sigB64] = parts;
-  const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(dataB64).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', secret).update(dataB64).digest('base64url');
   try {
     const a = Buffer.from(sigB64, 'utf8');
     const b = Buffer.from(expectedSig, 'utf8');
@@ -2809,22 +2813,37 @@ export function createApp(): express.Express {
 
   // Health Check & Status da Conexão (executa ping real no cluster sem expor detalhes internos)
   app.get('/api/health', async (_req, res) => {
+    const hasSessionSecret = Boolean(getAuthSecret());
+    const hasMongoUri = Boolean(String(process.env.MONGODB_URI || '').trim());
     try {
       await pingDatabase(3000);
       res.json({
-        status: 'ok',
-        connected: true
+        status: hasSessionSecret ? 'ok' : 'warning',
+        connected: true,
+        configured: {
+          mongodb: hasMongoUri,
+          sessionSecret: hasSessionSecret
+        }
       });
     } catch {
       res.status(200).json({
         status: 'warning',
-        connected: false
+        connected: false,
+        configured: {
+          mongodb: hasMongoUri,
+          sessionSecret: hasSessionSecret
+        }
       });
     }
   });
 
   // POST: Autenticação direta contra a coleção 'usuarios' do MongoDB Atlas (com Token HMAC)
   app.post('/api/auth/login', async (req, res) => {
+    if (!getAuthSecret()) {
+      return res.status(500).json({
+        error: 'Variável de ambiente SESSION_SECRET não configurada no servidor. Adicione SESSION_SECRET na hospedagem (ex.: Vercel) e faça um novo deploy.'
+      });
+    }
     const { email, password } = req.body || {};
     if (!email || !String(email).trim()) {
       return res.status(400).json({ error: 'E-mail é obrigatório' });
