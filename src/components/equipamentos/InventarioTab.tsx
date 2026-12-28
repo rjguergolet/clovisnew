@@ -8,12 +8,14 @@ import {
   FileText,
   Laptop,
   Layers,
+  List,
   Lock,
   MapPin,
   Package,
   Plus,
   Printer,
   Search,
+  Table2,
   Trash2,
   User,
   X,
@@ -30,6 +32,7 @@ import {
 } from '../../modules/equipamentosTypes';
 import { gerarEtiquetasPatrimonioPDF, gerarTermoUsoPermanentePDF } from '../../modules/equipamentosPdf';
 import { OcupacaoItemHoje } from './KitsTab';
+import InventarioPlanilha from './InventarioPlanilha';
 
 interface InventarioTabProps {
   itens: EquipamentoItem[];
@@ -87,6 +90,7 @@ export default function InventarioTab({
   const [filtroCondicao, setFiltroCondicao] = useState<string>('TODAS');
   const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
   const [paginaVisivel, setPaginaVisivel] = useState(80);
+  const [modoPlanilha, setModoPlanilha] = useState(false);
 
   useEffect(() => {
     if (statusInicial?.status) {
@@ -569,11 +573,39 @@ export default function InventarioTab({
               Kits de Equipamentos
               <span className="px-1.5 py-0.5 rounded-md bg-cyan-600 text-white text-[10px]">{totalKits}</span>
             </button>
-            {isOperador && !isSomenteLeitura && itensFiltrados.length > 0 && (
+            {isOperador && !isSomenteLeitura && (
+              <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setModoPlanilha(false)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    !modoPlanilha
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  Lista
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModoPlanilha(true)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    modoPlanilha
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5 text-cyan-500" />
+                  Modo Planilha
+                </button>
+              </div>
+            )}
+            {isOperador && !isSomenteLeitura && !modoPlanilha && itensFiltrados.length > 0 && (
               <button
                 type="button"
                 onClick={() => abrirModalEdicaoMassa(true)}
-                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Edit3 className="w-3.5 h-3.5 text-cyan-300" />
                 {selecionados.size > 0
@@ -585,7 +617,7 @@ export default function InventarioTab({
               <button
                 type="button"
                 onClick={abrirNovo}
-                className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 Novo Equipamento
@@ -650,7 +682,7 @@ export default function InventarioTab({
         </div>
 
         {/* Barra de ação em lote */}
-        {isOperador && !isSomenteLeitura && selecionados.size > 0 && (
+        {isOperador && !isSomenteLeitura && !modoPlanilha && selecionados.size > 0 && (
           <div className="p-3 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold">
@@ -719,7 +751,17 @@ export default function InventarioTab({
         )}
       </div>
 
-      {/* Tabela de Inventário */}
+      {/* Tabela de Inventário / Modo Planilha */}
+      {modoPlanilha && isOperador && !isSomenteLeitura ? (
+        <InventarioPlanilha
+          itensFiltrados={itensFiltrados}
+          categoriasDisponiveis={categoriasDisponiveis}
+          condicoesDisponiveis={condicoesDisponiveis}
+          localizacoesExistentes={localizacoesExistentes}
+          onSalvarSucesso={(msg) => onAtualizado(msg)}
+          onSair={() => setModoPlanilha(false)}
+        />
+      ) : (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         {carregando ? (
           <div className="py-12 text-center text-xs font-bold text-slate-500">Carregando inventário...</div>
@@ -980,6 +1022,7 @@ export default function InventarioTab({
           </>
         )}
       </div>
+      )}
 
       {/* Modal Criar / Editar Equipamento */}
       {modalAberto && (

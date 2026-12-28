@@ -1102,6 +1102,120 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
     }
   });
 
+  app.post('/api/equipamentos/itens/lote-planilha', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0 || rawItems.length > 1000) {
+        return res.status(400).json({ error: 'Envie entre 1 e 1000 linhas modificadas para salvar a planilha.' });
+      }
+
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+      const ops: any[] = [];
+      const seenIds = new Set<string>();
+
+      for (const row of rawItems) {
+        const id = cleanStr(row?.id, 128);
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+
+        const setFields: Record<string, any> = {};
+
+        if (row.nome !== undefined) {
+          const nome = cleanStr(row.nome, 250);
+          if (nome) setFields.nome = nome;
+        }
+        if (row.fabricante !== undefined) {
+          setFields.fabricante = cleanStr(row.fabricante, 120);
+        }
+        if (row.modelo !== undefined) {
+          setFields.modelo = cleanStr(row.modelo, 180);
+        }
+        if (row.patrimonio !== undefined) {
+          setFields.patrimonio = cleanStr(row.patrimonio, 120);
+        }
+        if (row.numeroSerie !== undefined) {
+          setFields.numeroSerie = cleanStr(row.numeroSerie, 120);
+        }
+        if (row.categoria !== undefined) {
+          const cat = cleanStr(row.categoria, 100);
+          if (cat) setFields.categoria = cat;
+        }
+        if (row.statusEquipamento !== undefined) {
+          setFields.statusEquipamento = normalizarStatusEquipamento(row.statusEquipamento);
+        }
+        if (row.estadoConservacao !== undefined) {
+          const cond = cleanStr(row.estadoConservacao, 200);
+          if (cond) setFields.estadoConservacao = cond;
+        }
+        if (row.localizacao !== undefined) {
+          setFields.localizacao = cleanStr(row.localizacao, 200);
+        }
+        if (row.quantidade !== undefined) {
+          const qtdParsed = Number.parseInt(String(row.quantidade), 10);
+          if (Number.isFinite(qtdParsed) && qtdParsed >= 0 && qtdParsed <= 10000) {
+            setFields.quantidade = qtdParsed;
+          }
+        }
+        if (row.observacoes !== undefined) {
+          setFields.observacoes = cleanStr(row.observacoes, 1500);
+        }
+        if (row.usoPermanente !== undefined) {
+          const perm = Boolean(row.usoPermanente);
+          setFields.usoPermanente = perm;
+          if (!perm) {
+            setFields.localPermanente = '';
+            setFields.responsavelPermanente = '';
+            setFields.motivoUsoPermanente = '';
+          }
+        }
+        if (row.localPermanente !== undefined && setFields.usoPermanente !== false) {
+          setFields.localPermanente = cleanStr(row.localPermanente, 200);
+        }
+        if (row.responsavelPermanente !== undefined && setFields.usoPermanente !== false) {
+          setFields.responsavelPermanente = cleanStr(row.responsavelPermanente, 200);
+        }
+        if (row.motivoUsoPermanente !== undefined && setFields.usoPermanente !== false) {
+          setFields.motivoUsoPermanente = cleanStr(row.motivoUsoPermanente, 500);
+        }
+
+        if (Object.keys(setFields).length === 0) continue;
+
+        ops.push({
+          updateOne: {
+            filter: buildDocumentQuery(id),
+            update: { $set: { ...setFields, updatedAt: now } }
+          }
+        });
+      }
+
+      if (ops.length === 0) {
+        return res.status(400).json({ error: 'Nenhuma alteração válida encontrada para salvar.' });
+      }
+
+      let modifiedTotal = 0;
+      for (let i = 0; i < ops.length; i += 500) {
+        const r = await db.collection(COL_ITENS).bulkWrite(ops.slice(i, i + 500), { ordered: false });
+        modifiedTotal += r.modifiedCount || r.matchedCount || 0;
+      }
+
+      invalidateItensCache();
+      invalidateKitsCache();
+
+      res.json({
+        ok: true,
+        totalSolicitados: ops.length,
+        modified: modifiedTotal || ops.length
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro no lote-planilha:', err);
+      res.status(500).json({ error: 'Erro ao salvar alterações da planilha.' });
+    }
+  });
+
   // =========================================================
   // 3. KITS DE EQUIPAMENTOS (CRUD COM COMPOSIÇÃO REAL)
   // =========================================================
