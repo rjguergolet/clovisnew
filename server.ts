@@ -2825,14 +2825,30 @@ export function createApp(): express.Express {
 
   // POST: Autenticação direta contra a coleção 'usuarios' do MongoDB Atlas (com Token HMAC)
   app.post('/api/auth/login', async (req, res) => {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
     if (!email || !String(email).trim()) {
       return res.status(400).json({ error: 'E-mail é obrigatório' });
     }
-    const senhaDigitada = String(password || '').trim();
+    const senhaBruta = String(password ?? '');
+    const senhaDigitada = senhaBruta.trim();
     if (!senhaDigitada) {
       return res.status(400).json({ error: 'Senha é obrigatória' });
     }
+
+    const normalizarEmail = (u: any) =>
+      String(u?.email || u?.login || u?.usuario || '').trim().toLowerCase();
+
+    const extrairSenhaArmazenada = (u: any) => {
+      const raw = u?.senha ?? u?.password ?? '';
+      return raw === null || raw === undefined ? '' : String(raw);
+    };
+
+    const senhaConfere = (u: any) => {
+      const armazenadaBruta = extrairSenhaArmazenada(u);
+      const armazenadaTrim = armazenadaBruta.trim();
+      if (!armazenadaTrim) return false;
+      return armazenadaBruta === senhaBruta || armazenadaTrim === senhaDigitada;
+    };
 
     try {
       const emailLower = String(email).trim().toLowerCase();
@@ -2842,14 +2858,44 @@ export function createApp(): express.Express {
         users = await getDocs<any>('usuarios');
       } catch (dbErr: any) {
         dbUnavailable = true;
-        console.warn('[API Auth] Falha temporária ao consultar coleção usuarios:', dbErr?.message);
+        console.warn('[API Auth] Falha temporária ao consultar coleção usuarios em cache:', dbErr?.message);
       }
 
-      const user = users.find((u: any) => {
-        const uEmail = String(u.email || '').trim().toLowerCase();
-        const uSenha = String(u.senha || '').trim();
-        return uEmail === emailLower && Boolean(uSenha) && uSenha === senhaDigitada;
-      });
+      let user = users.find((u: any) => normalizarEmail(u) === emailLower && senhaConfere(u));
+      let candidatesByEmail = users.filter((u: any) => normalizarEmail(u) === emailLower);
+
+      // Fallback direto no MongoDB Atlas (ignora cache em RAM) caso usuário ou senha tenham sido alterados no banco
+      if (!user) {
+        try {
+          const db = await getDatabase();
+          const emailEscaped = emailLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const emailRegex = new RegExp(`^\\s*${emailEscaped}\\s*$`, 'i');
+          const directDocs = await db
+            .collection('usuarios')
+            .find({
+              $or: [
+                { email: emailRegex },
+                { login: emailRegex },
+                { usuario: emailRegex }
+              ]
+            })
+            .toArray();
+          const formattedDirect = directDocs
+            .map((d) => formatMongoDoc<any>(d))
+            .filter(Boolean);
+          if (formattedDirect.length > 0) {
+            candidatesByEmail = formattedDirect;
+            user = formattedDirect.find((u: any) => senhaConfere(u));
+            if (user) {
+              invalidateCollectionCache('usuarios');
+            }
+          }
+          dbUnavailable = false;
+        } catch (directErr: any) {
+          if (users.length === 0) dbUnavailable = true;
+          console.warn('[API Auth] Falha ao consultar MongoDB direto no login:', directErr?.message || directErr);
+        }
+      }
 
       if (!user) {
         if (dbUnavailable) {
@@ -2857,10 +2903,17 @@ export function createApp(): express.Express {
             error: 'Não foi possível conectar ao banco de dados MongoDB Atlas (falha de autenticação ou rede). Verifique a variável MONGODB_URI.'
           });
         }
+        const reason =
+          candidatesByEmail.length === 0
+            ? 'usuário não encontrado na coleção usuarios'
+            : candidatesByEmail.every((u) => !extrairSenhaArmazenada(u).trim())
+            ? 'cadastro encontrado sem senha definida (campo senha/password vazio)'
+            : 'senha informada não confere com o cadastro';
+        console.warn(`[API Auth] Login recusado para "${emailLower}": ${reason}.`);
         return res.status(401).json({ error: 'Credenciais inválidas' });
       }
 
-      const { _id, senha, ...dadosLimpos } = user;
+      const { _id, senha, password: _ignPass, passwordHash: _ignHash, salt: _ignSalt, ...dadosLimpos } = user;
       const userId = String(user.id || _id?.toString() || `usr_${emailLower}`);
       const realRole = normalizarRoleBackend(user.nivelAcesso || user.nivel || user.cargo);
       const token = signSessionToken({
@@ -2894,7 +2947,8 @@ export function createApp(): express.Express {
         return res.status(401).json({ error: 'Autenticação obrigatória. Faça login novamente para alterar sua senha.' });
       }
 
-      const senhaAtual = String(req.body?.senhaAtual || '').trim();
+      const senhaAtualBruta = String(req.body?.senhaAtual ?? '');
+      const senhaAtual = senhaAtualBruta.trim();
       const novaSenha = String(req.body?.novaSenha || '').trim();
 
       if (!senhaAtual) {
@@ -2908,18 +2962,31 @@ export function createApp(): express.Express {
       }
 
       const users = await getDocs<any>('usuarios');
-      const userDoc = users.find((u: any) => {
+      let userDoc = users.find((u: any) => {
         const uEmail = String(u?.email || '').trim().toLowerCase();
         const uId = String(u?.id || '').trim();
         return (uEmail && uEmail === realUser.email) || (uId && uId === realUser.id);
       });
 
+      if (!userDoc) {
+        const db = await getDatabase();
+        const rawDoc = await db.collection('usuarios').findOne(
+          realUser.email
+            ? { email: { $regex: new RegExp(`^\\s*${realUser.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i') } }
+            : buildDocumentQuery(realUser.id)
+        );
+        userDoc = formatMongoDoc<any>(rawDoc) || undefined;
+      }
+
       if (!userDoc || !userDoc.id) {
         return res.status(404).json({ error: 'Cadastro do usuário não encontrado no banco de dados.' });
       }
 
-      const senhaArmazenada = String(userDoc.senha || '').trim();
-      const senhaAtualConfere = Boolean(senhaArmazenada) && senhaArmazenada === senhaAtual;
+      const senhaArmazenadaBruta = String(userDoc.senha ?? userDoc.password ?? '');
+      const senhaArmazenada = senhaArmazenadaBruta.trim();
+      const senhaAtualConfere =
+        Boolean(senhaArmazenada) &&
+        (senhaArmazenadaBruta === senhaAtualBruta || senhaArmazenada === senhaAtual);
 
       if (!senhaAtualConfere) {
         return res.status(403).json({ error: 'A senha atual informada está incorreta.' });

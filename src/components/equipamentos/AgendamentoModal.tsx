@@ -40,6 +40,9 @@ interface OcupadoInfo {
   turno: string;
   aulas: number[];
   dataRetirada: string;
+  viaKitId?: string;
+  viaKitNome?: string;
+  bloqueadoPorItemNome?: string;
 }
 
 interface AgendamentoModalProps {
@@ -140,6 +143,9 @@ export default function AgendamentoModal({
 
   // Disponibilidade em tempo real por aula/turno e dias não letivos
   const [ocupados, setOcupados] = useState<Record<string, OcupadoInfo>>({});
+  const [kitsComPendencia, setKitsComPendencia] = useState<
+    Record<string, { motivo: string; itensProblema: string[] }>
+  >({});
   const [checandoDisp, setChecandoDisp] = useState(false);
   const [diasNaoLetivos, setDiasNaoLetivos] = useState<Record<string, string>>({});
   const [carregandoFeriados, setCarregandoFeriados] = useState(false);
@@ -256,6 +262,9 @@ export default function AgendamentoModal({
         if (resp.ok) {
           const json = await resp.json();
           setOcupados(json?.ocupados && typeof json.ocupados === 'object' ? json.ocupados : {});
+          setKitsComPendencia(
+            json?.kitsComPendencia && typeof json.kitsComPendencia === 'object' ? json.kitsComPendencia : {}
+          );
         }
       } catch {
         // abortado ou falha transitória
@@ -313,6 +322,32 @@ export default function AgendamentoModal({
     [recorrente, dataRetirada, dataFimRecorrencia, diasSemana, diasNaoLetivos, pularFeriados]
   );
 
+  const kitSelecionado = useMemo(
+    () => (tipoEmprestimo === 'kit' ? kitsAtivos.find((k) => k.id === equipamentoId) || null : null),
+    [tipoEmprestimo, kitsAtivos, equipamentoId]
+  );
+
+  const pendenciaKitAtual = useMemo(() => {
+    if (editando || tipoEmprestimo !== 'kit' || !equipamentoId) return null;
+    if (kitsComPendencia[equipamentoId]) return kitsComPendencia[equipamentoId];
+    const resumo = kitSelecionado?.itensResumo || [];
+    const probs = resumo
+      .filter((it) => it.usoPermanente || it.statusEquipamento !== 'Ativo')
+      .map(
+        (it) =>
+          `${it.nome}${it.patrimonio ? ` [${it.patrimonio}]` : ''} (${
+            it.usoPermanente ? 'Uso Permanente' : it.statusEquipamento
+          })`
+      );
+    if (probs.length > 0) {
+      return {
+        motivo: `Este kit contém ${probs.length} equipamento(s) indisponível(eis). Substitua o item na aba Kits antes de agendar.`,
+        itensProblema: probs
+      };
+    }
+    return null;
+  }, [editando, tipoEmprestimo, equipamentoId, kitsComPendencia, kitSelecionado]);
+
   // Conflito no item/kit atualmente selecionado
   const conflitoAtual = useMemo(() => {
     if (!equipamentoId) return null;
@@ -321,10 +356,10 @@ export default function AgendamentoModal({
 
   // Alternativas livres do mesmo tipo para troca em 1 clique
   const alternativasLivres = useMemo(() => {
-    if (!conflitoAtual || editando) return [];
+    if ((!conflitoAtual && !pendenciaKitAtual) || editando) return [];
     if (tipoEmprestimo === 'kit') {
       return kitsAtivos
-        .filter((k) => k.id !== equipamentoId && !ocupados[k.id])
+        .filter((k) => k.id !== equipamentoId && !ocupados[k.id] && !kitsComPendencia[k.id])
         .slice(0, 4)
         .map((k) => ({ id: k.id, label: `[KIT] ${k.nome} (${k.totalItens} itens)` }));
     }
@@ -337,7 +372,17 @@ export default function AgendamentoModal({
       id: it.id,
       label: `${it.nome}${it.patrimonio ? ` (${it.patrimonio})` : ''}`
     }));
-  }, [conflitoAtual, editando, tipoEmprestimo, kitsAtivos, itensDisponiveis, equipamentoId, ocupados]);
+  }, [
+    conflitoAtual,
+    pendenciaKitAtual,
+    editando,
+    tipoEmprestimo,
+    kitsAtivos,
+    kitsComPendencia,
+    itensDisponiveis,
+    equipamentoId,
+    ocupados
+  ]);
 
   const toggleAula = (num: number) => {
     setAulas((prev) => (prev.includes(num) ? prev.filter((a) => a !== num) : [...prev, num].sort((a, b) => a - b)));
@@ -355,11 +400,19 @@ export default function AgendamentoModal({
       setErro(tipoEmprestimo === 'kit' ? 'Selecione um kit disponível.' : 'Selecione um equipamento disponível.');
       return;
     }
+    if (pendenciaKitAtual) {
+      setErro(pendenciaKitAtual.motivo);
+      return;
+    }
     if (!recorrente && conflitoAtual) {
       setErro(
-        `Este recurso já está reservado por ${conflitoAtual.solicitante}${
-          conflitoAtual.turmaOuSala ? ` (${conflitoAtual.turmaOuSala})` : ''
-        } neste horário. Escolha outro kit/item livre ou ajuste as aulas.`
+        conflitoAtual.viaKitNome
+          ? `Este equipamento está bloqueado neste horário porque integra o kit "${conflitoAtual.viaKitNome}", reservado para ${conflitoAtual.solicitante}.`
+          : conflitoAtual.bloqueadoPorItemNome
+          ? `Este kit está bloqueado porque o item "${conflitoAtual.bloqueadoPorItemNome}" está emprestado individualmente para ${conflitoAtual.solicitante}.`
+          : `Este recurso já está reservado por ${conflitoAtual.solicitante}${
+              conflitoAtual.turmaOuSala ? ` (${conflitoAtual.turmaOuSala})` : ''
+            } neste horário. Escolha outro kit/item livre ou ajuste as aulas.`
       );
       return;
     }
@@ -498,7 +551,10 @@ export default function AgendamentoModal({
                 type="button"
                 onClick={() => {
                   setTipoEmprestimo('kit');
-                  const livre = kitsAtivos.find((k) => !ocupados[k.id]) || kitsAtivos[0];
+                  const livre =
+                    kitsAtivos.find((k) => !ocupados[k.id] && !kitsComPendencia[k.id]) ||
+                    kitsAtivos.find((k) => !ocupados[k.id]) ||
+                    kitsAtivos[0];
                   setEquipamentoId(livre?.id || '');
                 }}
                 className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
@@ -550,28 +606,67 @@ export default function AgendamentoModal({
                     Nenhum kit ativo cadastrado ainda. Cadastre na aba Kits ou selecione um Equipamento Individual.
                   </div>
                 ) : (
-                  <select
-                    value={equipamentoId}
-                    onChange={(e) => setEquipamentoId(e.target.value)}
-                    className={`w-full px-3 py-2.5 rounded-xl border text-sm font-semibold focus:outline-none focus:ring-2 ${
-                      conflitoAtual && !recorrente
-                        ? 'border-rose-400 bg-rose-50/40 text-rose-900 focus:ring-rose-500'
-                        : 'border-slate-300 text-slate-900 focus:ring-cyan-500'
-                    }`}
-                    required
-                  >
-                    <option value="">Selecione um kit...</option>
-                    {kitsAtivos.map((k) => {
-                      const oc = ocupados[k.id];
-                      return (
-                        <option key={k.id} value={k.id}>
-                          {oc
-                            ? `[OCUPADO por ${oc.solicitante}] [KIT] ${k.nome} (${k.totalItens} itens)`
-                            : `[KIT] ${k.nome} (${k.totalItens} itens) — ${k.categoria}`}
-                        </option>
-                      );
-                    })}
-                  </select>
+                  <div className="space-y-2">
+                    <select
+                      value={equipamentoId}
+                      onChange={(e) => setEquipamentoId(e.target.value)}
+                      className={`w-full px-3 py-2.5 rounded-xl border text-sm font-semibold focus:outline-none focus:ring-2 ${
+                        (conflitoAtual && !recorrente) || pendenciaKitAtual
+                          ? 'border-rose-400 bg-rose-50/40 text-rose-900 focus:ring-rose-500'
+                          : 'border-slate-300 text-slate-900 focus:ring-cyan-500'
+                      }`}
+                      required
+                    >
+                      <option value="">Selecione um kit...</option>
+                      {kitsAtivos.map((k) => {
+                        const oc = ocupados[k.id];
+                        const pend = kitsComPendencia[k.id];
+                        return (
+                          <option key={k.id} value={k.id}>
+                            {oc
+                              ? `[${oc.bloqueadoPorItemNome ? 'ITEM EM USO' : 'OCUPADO'} por ${oc.solicitante}] [KIT] ${k.nome} (${k.totalItens} itens)`
+                              : pend
+                              ? `[PENDÊNCIA TÉCNICA] [KIT] ${k.nome} (${k.totalItens} itens)`
+                              : `[KIT] ${k.nome} (${k.totalItens} itens) — ${k.categoria}`}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {kitSelecionado && (kitSelecionado.itensResumo?.length || 0) > 0 && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-600">
+                          Equipamentos vinculados a este kit ({kitSelecionado.itensResumo!.length}):
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {kitSelecionado.itensResumo!.slice(0, 10).map((it) => {
+                            const ind = it.usoPermanente || it.statusEquipamento !== 'Ativo';
+                            const itemOc = ocupados[it.id];
+                            return (
+                              <span
+                                key={it.id}
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                  ind
+                                    ? 'bg-orange-50 border-orange-200 text-orange-800'
+                                    : itemOc
+                                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                    : 'bg-white border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {it.nome}
+                                {it.patrimonio ? ` [${it.patrimonio}]` : ''}
+                              </span>
+                            );
+                          })}
+                          {kitSelecionado.itensResumo!.length > 10 && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[10px] font-bold text-slate-600">
+                              +{kitSelecionado.itensResumo!.length - 10} item(ns)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )
               ) : (
                 <div className="space-y-2">
@@ -598,7 +693,11 @@ export default function AgendamentoModal({
                       return (
                         <option key={it.id} value={it.id}>
                           {oc
-                            ? `[OCUPADO por ${oc.solicitante}] ${it.nome} ${it.patrimonio ? `(${it.patrimonio})` : ''}`
+                            ? `[${
+                                oc.viaKitNome
+                                  ? `NO KIT ${oc.viaKitNome}`
+                                  : `OCUPADO por ${oc.solicitante}`
+                              }] ${it.nome} ${it.patrimonio ? `(${it.patrimonio})` : ''}`
                             : `${it.nome} ${it.patrimonio ? `(${it.patrimonio})` : ''} · ${it.categoria} · ${it.localizacao || 'Sala TI'}`}
                         </option>
                       );
@@ -610,6 +709,46 @@ export default function AgendamentoModal({
           ) : (
             <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 text-sm font-bold text-slate-800">
               {editando.tipoEmprestimo === 'kit' ? `[KIT] ${editando.kitNome || editando.equipamentoNome}` : editando.equipamentoNome}
+            </div>
+          )}
+
+          {/* Pendência técnica em item integrante do kit */}
+          {pendenciaKitAtual && (
+            <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 space-y-2 text-xs">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <div>
+                  <div className="font-extrabold">Kit bloqueado por item em manutenção / indisponível</div>
+                  <p className="mt-0.5">{pendenciaKitAtual.motivo}</p>
+                  {pendenciaKitAtual.itensProblema.length > 0 && (
+                    <ul className="mt-1 list-disc list-inside text-[11px] font-semibold">
+                      {pendenciaKitAtual.itensProblema.map((p) => (
+                        <li key={p}>{p}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              {alternativasLivres.length > 0 && (
+                <div className="pt-1 border-t border-amber-200/80 space-y-1.5">
+                  <div className="text-[11px] font-bold flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Outros kits prontos neste horário:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {alternativasLivres.map((alt) => (
+                      <button
+                        key={alt.id}
+                        type="button"
+                        onClick={() => setEquipamentoId(alt.id)}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 text-[11px] font-extrabold transition-colors cursor-pointer"
+                      >
+                        {alt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -628,10 +767,28 @@ export default function AgendamentoModal({
                   <div className="font-extrabold">
                     {recorrente
                       ? 'Conflito na data inicial (esta data será pulada automaticamente na série)'
+                      : conflitoAtual.viaKitNome
+                      ? 'Equipamento bloqueado via Kit em uso/reservado'
+                      : conflitoAtual.bloqueadoPorItemNome
+                      ? 'Kit bloqueado — item individual já emprestado neste horário'
                       : 'Conflito detectado neste horário — reserva bloqueada'}
                   </div>
                   <p className="mt-0.5 opacity-90">
-                    Já reservado para <strong>{conflitoAtual.solicitante}</strong>
+                    {conflitoAtual.viaKitNome ? (
+                      <>
+                        Faz parte do kit <strong>{conflitoAtual.viaKitNome}</strong>, reservado para{' '}
+                        <strong>{conflitoAtual.solicitante}</strong>
+                      </>
+                    ) : conflitoAtual.bloqueadoPorItemNome ? (
+                      <>
+                        O item <strong>{conflitoAtual.bloqueadoPorItemNome}</strong> deste kit já está reservado para{' '}
+                        <strong>{conflitoAtual.solicitante}</strong>
+                      </>
+                    ) : (
+                      <>
+                        Já reservado para <strong>{conflitoAtual.solicitante}</strong>
+                      </>
+                    )}
                     {conflitoAtual.turmaOuSala ? ` (${conflitoAtual.turmaOuSala})` : ''} · Turno{' '}
                     <strong>{conflitoAtual.turno || 'Manhã'}</strong>
                     {conflitoAtual.aulas?.length > 0
@@ -931,7 +1088,7 @@ export default function AgendamentoModal({
             </button>
             <button
               type="submit"
-              disabled={salvando || (!recorrente && Boolean(conflitoAtual))}
+              disabled={salvando || (!recorrente && Boolean(conflitoAtual)) || Boolean(pendenciaKitAtual)}
               className={`px-5 py-2 rounded-xl text-white text-xs font-extrabold shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 recorrente ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-cyan-600 hover:bg-cyan-700'
               }`}

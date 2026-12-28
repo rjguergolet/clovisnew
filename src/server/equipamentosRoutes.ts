@@ -11,6 +11,7 @@ import {
 import {
   EquipamentoItem,
   EquipamentoKit,
+  EquipamentoKitItemResumo,
   EquipamentoEmprestimo,
   getHojeIsoSP,
   normalizarStatusEquipamento,
@@ -132,17 +133,87 @@ function sanitizeEquipamentoPayload(body: any): Omit<EquipamentoItem, 'id' | 'cr
   };
 }
 
-function sanitizeKitPayload(body: any): Omit<EquipamentoKit, 'id' | 'createdAt' | 'updatedAt'> {
+function cleanItensIdsArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const val of raw) {
+    const id = cleanStr(val, 128);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+      if (out.length >= 500) break;
+    }
+  }
+  return out;
+}
+
+function sanitizeKitPayload(body: any): Omit<EquipamentoKit, 'id' | 'createdAt' | 'updatedAt' | 'itensResumo'> {
+  const itensIds = cleanItensIdsArray(body?.itensIds);
   const totalParsed = Number.parseInt(String(body?.totalItens ?? 1), 10);
-  const totalItens = Number.isFinite(totalParsed) && totalParsed > 0 && totalParsed <= 500 ? totalParsed : 1;
+  const totalItens =
+    itensIds.length > 0
+      ? itensIds.length
+      : Number.isFinite(totalParsed) && totalParsed > 0 && totalParsed <= 500
+      ? totalParsed
+      : 1;
   const status = body?.status === 'Inativo' ? 'Inativo' : 'Ativo';
   return {
     nome: cleanStr(body?.nome, 250),
     descricao: cleanStr(body?.descricao, 1000),
     categoria: cleanStr(body?.categoria || 'Chromebooks', 100) || 'Outros',
     totalItens,
+    itensIds,
     status
   };
+}
+
+function enrichKitsWithItems(kits: EquipamentoKit[], itens: EquipamentoItem[]): EquipamentoKit[] {
+  const itensMap = new Map<string, EquipamentoItem>();
+  for (const it of itens) {
+    itensMap.set(it.id, it);
+  }
+  return kits.map((kit) => {
+    const rawIds = Array.isArray(kit.itensIds) ? kit.itensIds : [];
+    const validIds: string[] = [];
+    const itensResumo: EquipamentoKitItemResumo[] = [];
+    for (const id of rawIds) {
+      const it = itensMap.get(id);
+      if (!it) continue;
+      validIds.push(it.id);
+      itensResumo.push({
+        id: it.id,
+        nome: it.nome,
+        patrimonio: it.patrimonio || '',
+        numeroSerie: it.numeroSerie || '',
+        categoria: it.categoria || 'Outros',
+        statusEquipamento: it.statusEquipamento || 'Ativo',
+        estadoConservacao: it.estadoConservacao || 'Bom',
+        usoPermanente: Boolean(it.usoPermanente)
+      });
+    }
+    return {
+      ...kit,
+      itensIds: validIds,
+      itensResumo,
+      totalItens: validIds.length > 0 ? validIds.length : kit.totalItens || 1
+    };
+  });
+}
+
+function getEmprestimoLinkedItemIds(emp: EquipamentoEmprestimo, kitsMap: Map<string, EquipamentoKit>): string[] {
+  if (emp.tipoEmprestimo === 'kit') {
+    const kitRef = kitsMap.get(emp.kitId || emp.equipamentoId);
+    if (kitRef && Array.isArray(kitRef.itensIds) && kitRef.itensIds.length > 0) {
+      return kitRef.itensIds;
+    }
+    return Array.isArray(emp.itensIds) ? emp.itensIds : [];
+  }
+  return emp.equipamentoId ? [emp.equipamentoId] : [];
+}
+
+function buildItemDisplayLabel(item: EquipamentoItem): string {
+  return item.patrimonio ? `${item.nome} [${item.patrimonio}]` : item.nome;
 }
 
 function isNonSchoolAgendaEvent(ev: any): boolean {
@@ -596,7 +667,41 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
 
       if (!data) return res.status(400).json({ error: 'Data inválida.' });
 
-      const db = await getDatabase();
+      const [itens, rawKits, db] = await Promise.all([
+        loadAllItensCached(),
+        loadAllKitsCached(),
+        getDatabase()
+      ]);
+      const kits = enrichKitsWithItems(rawKits, itens);
+      const kitsMap = new Map<string, EquipamentoKit>(kits.map((k) => [k.id, k]));
+      const itensMap = new Map<string, EquipamentoItem>(itens.map((it) => [it.id, it]));
+
+      // Mapa reverso: itemId -> kits que o contêm
+      const itemToKitsMap = new Map<string, EquipamentoKit[]>();
+      const kitsComPendencia: Record<string, { motivo: string; itensProblema: string[] }> = {};
+
+      for (const k of kits) {
+        const problemas: string[] = [];
+        for (const itemId of k.itensIds || []) {
+          const arr = itemToKitsMap.get(itemId) || [];
+          arr.push(k);
+          itemToKitsMap.set(itemId, arr);
+
+          const it = itensMap.get(itemId);
+          if (it && (it.usoPermanente || it.statusEquipamento !== 'Ativo')) {
+            problemas.push(
+              `${it.nome}${it.patrimonio ? ` [${it.patrimonio}]` : ''} (${it.usoPermanente ? 'Uso Permanente' : it.statusEquipamento})`
+            );
+          }
+        }
+        if (problemas.length > 0) {
+          kitsComPendencia[k.id] = {
+            motivo: `Kit possui ${problemas.length} equipamento(s) indisponível(eis). Substitua o item com defeito na aba Kits.`,
+            itensProblema: problemas
+          };
+        }
+      }
+
       const docs = await db
         .collection(COL_EMPRESTIMOS)
         .find({
@@ -608,7 +713,17 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
 
       const ocupados: Record<
         string,
-        { id: string; solicitante: string; turmaOuSala: string; turno: string; aulas: number[]; dataRetirada: string }
+        {
+          id: string;
+          solicitante: string;
+          turmaOuSala: string;
+          turno: string;
+          aulas: number[];
+          dataRetirada: string;
+          viaKitId?: string;
+          viaKitNome?: string;
+          bloqueadoPorItemNome?: string;
+        }
       > = {};
 
       for (const raw of docs) {
@@ -620,20 +735,48 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
             { dataRetirada: e.dataRetirada, dataDevolucao: e.dataDevolucao, turno: e.turno, aulas: e.aulas }
           )
         ) {
+          const baseEntry = {
+            id: e.id,
+            solicitante: e.solicitante,
+            turmaOuSala: e.turmaOuSala,
+            turno: e.turno,
+            aulas: Array.isArray(e.aulas) ? e.aulas : [],
+            dataRetirada: e.dataRetirada
+          };
+
           if (!ocupados[e.equipamentoId]) {
-            ocupados[e.equipamentoId] = {
-              id: e.id,
-              solicitante: e.solicitante,
-              turmaOuSala: e.turmaOuSala,
-              turno: e.turno,
-              aulas: Array.isArray(e.aulas) ? e.aulas : [],
-              dataRetirada: e.dataRetirada
-            };
+            ocupados[e.equipamentoId] = baseEntry;
+          }
+
+          if (e.tipoEmprestimo === 'kit') {
+            // Bloqueia individualmente cada equipamento que compõe o kit emprestado/reservado
+            const linkedIds = getEmprestimoLinkedItemIds(e, kitsMap);
+            const nomeKit = e.kitNome || e.equipamentoNome;
+            for (const itemId of linkedIds) {
+              if (!ocupados[itemId]) {
+                ocupados[itemId] = {
+                  ...baseEntry,
+                  viaKitId: e.kitId || e.equipamentoId,
+                  viaKitNome: nomeKit
+                };
+              }
+            }
+          } else if (e.equipamentoId) {
+            // Se um equipamento individual está reservado, bloqueia os kits que dependem dele neste horário
+            const kitsAfetados = itemToKitsMap.get(e.equipamentoId) || [];
+            for (const kitAf of kitsAfetados) {
+              if (!ocupados[kitAf.id]) {
+                ocupados[kitAf.id] = {
+                  ...baseEntry,
+                  bloqueadoPorItemNome: e.equipamentoNome
+                };
+              }
+            }
           }
         }
       }
 
-      res.json({ data, dataFim, turno, aulas: aulasRaw, ocupados });
+      res.json({ data, dataFim, turno, aulas: aulasRaw, ocupados, kitsComPendencia });
     } catch (err: any) {
       console.error('[Equipamentos] Erro ao verificar disponibilidade:', err);
       res.status(500).json({ error: 'Erro ao consultar disponibilidade.' });
@@ -824,13 +967,14 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
   });
 
   // =========================================================
-  // 3. KITS DE EQUIPAMENTOS (CRUD)
+  // 3. KITS DE EQUIPAMENTOS (CRUD COM COMPOSIÇÃO REAL)
   // =========================================================
   app.get('/api/equipamentos/kits', async (req, res) => {
     try {
       const user = await requireAuthUser(req, res);
       if (!user) return;
-      const kits = await loadAllKitsCached();
+      const [rawKits, itens] = await Promise.all([loadAllKitsCached(), loadAllItensCached()]);
+      const kits = enrichKitsWithItems(rawKits, itens);
       res.json({ kits, total: kits.length });
     } catch (err: any) {
       console.error('[Equipamentos] Erro ao listar kits:', err);
@@ -848,15 +992,41 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
         return res.status(400).json({ error: 'Nome do kit é obrigatório.' });
       }
 
+      const itens = await loadAllItensCached();
+      const itensMap = new Map(itens.map((it) => [it.id, it]));
+      if (payload.itensIds && payload.itensIds.length > 0) {
+        const validIds: string[] = [];
+        for (const id of payload.itensIds) {
+          const it = itensMap.get(id);
+          if (!it) continue;
+          if (it.usoPermanente) {
+            return res.status(400).json({
+              error: `O equipamento "${it.nome}" está em Uso Permanente e não pode compor um kit rotativo.`
+            });
+          }
+          if (it.statusEquipamento !== 'Ativo') {
+            return res.status(400).json({
+              error: `O equipamento "${it.nome}" está em "${it.statusEquipamento}". Escolha outro item ativo para montar o kit.`
+            });
+          }
+          validIds.push(it.id);
+        }
+        if (validIds.length === 0) {
+          return res.status(400).json({ error: 'Nenhum equipamento válido selecionado para o kit.' });
+        }
+        payload.itensIds = validIds;
+        payload.totalItens = validIds.length;
+      }
+
       const now = new Date().toISOString();
       const db = await getDatabase();
       const docToInsert = { ...payload, createdAt: now, updatedAt: now };
       const r = await db.collection(COL_KITS).insertOne(docToInsert);
       invalidateKitsCache();
 
-      res.status(201).json({
-        kit: { ...docToInsert, id: r.insertedId.toHexString() }
-      });
+      const createdKit: EquipamentoKit = { ...docToInsert, id: r.insertedId.toHexString() };
+      const [enriched] = enrichKitsWithItems([createdKit], itens);
+      res.status(201).json({ kit: enriched });
     } catch (err: any) {
       console.error('[Equipamentos] Erro ao criar kit:', err);
       res.status(500).json({ error: 'Erro ao cadastrar kit.' });
@@ -874,6 +1044,26 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
         return res.status(400).json({ error: 'Nome do kit é obrigatório.' });
       }
 
+      const itens = await loadAllItensCached();
+      const itensMap = new Map(itens.map((it) => [it.id, it]));
+      if (payload.itensIds && payload.itensIds.length > 0) {
+        const validIds: string[] = [];
+        for (const id of payload.itensIds) {
+          const it = itensMap.get(id);
+          if (!it) continue;
+          if (it.usoPermanente) {
+            return res.status(400).json({
+              error: `O equipamento "${it.nome}" está em Uso Permanente e não pode compor um kit.`
+            });
+          }
+          validIds.push(it.id);
+        }
+        payload.itensIds = validIds;
+        if (validIds.length > 0) {
+          payload.totalItens = validIds.length;
+        }
+      }
+
       const now = new Date().toISOString();
       const db = await getDatabase();
       const updated = await db.collection(COL_KITS).findOneAndUpdate(
@@ -883,7 +1073,30 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
       );
       if (!updated) return res.status(404).json({ error: 'Kit não encontrado.' });
       invalidateKitsCache();
-      res.json({ kit: formatMongoDoc<EquipamentoKit>(updated) });
+
+      const kitFmt = formatMongoDoc<EquipamentoKit>(updated)!;
+      // Mantém reservas pendentes sincronizadas com a composição e nome atual do kit
+      if (Array.isArray(kitFmt.itensIds)) {
+        const novoNomeKit = `${kitFmt.nome} (${kitFmt.totalItens} itens)`;
+        await db.collection(COL_EMPRESTIMOS).updateMany(
+          {
+            status: 'Pendente',
+            tipoEmprestimo: 'kit',
+            $or: [{ kitId: kitFmt.id }, { equipamentoId: kitFmt.id }]
+          },
+          {
+            $set: {
+              itensIds: kitFmt.itensIds,
+              kitNome: novoNomeKit,
+              equipamentoNome: novoNomeKit,
+              updatedAt: now
+            }
+          }
+        );
+      }
+
+      const [enriched] = enrichKitsWithItems([kitFmt], itens);
+      res.json({ kit: enriched });
     } catch (err: any) {
       console.error('[Equipamentos] Erro ao atualizar kit:', err);
       res.status(500).json({ error: 'Erro ao atualizar kit.' });
@@ -1012,22 +1225,43 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
         return res.status(400).json({ error: 'A data de devolução não pode ser anterior à data de retirada.' });
       }
 
-      const [itens, kits] = await Promise.all([loadAllItensCached(), loadAllKitsCached()]);
+      const [itens, rawKits] = await Promise.all([loadAllItensCached(), loadAllKitsCached()]);
+      const kits = enrichKitsWithItems(rawKits, itens);
+      const kitsMap = new Map<string, EquipamentoKit>(kits.map((k) => [k.id, k]));
+      const itensMap = new Map<string, EquipamentoItem>(itens.map((it) => [it.id, it]));
+
       let equipamentoNome = cleanStr(body.equipamentoNome, 250);
       let kitId = '';
       let kitNome = '';
+      let targetItemIds: string[] = [];
 
       if (tipoEmprestimo === 'kit') {
-        const kit = kits.find((k) => k.id === equipamentoId);
+        const kit = kitsMap.get(equipamentoId);
         if (!kit) return res.status(404).json({ error: 'Kit selecionado não foi encontrado.' });
         if (kit.status === 'Inativo') {
           return res.status(400).json({ error: 'Este kit está marcado como Inativo e não pode ser agendado.' });
         }
+
+        targetItemIds = Array.isArray(kit.itensIds) ? [...kit.itensIds] : [];
+        const bloqueados = targetItemIds
+          .map((id) => itensMap.get(id))
+          .filter((it): it is EquipamentoItem => Boolean(it && (it.usoPermanente || it.statusEquipamento !== 'Ativo')));
+
+        if (bloqueados.length > 0) {
+          const listaProb = bloqueados
+            .slice(0, 4)
+            .map((b) => `${b.nome} (${b.usoPermanente ? 'Uso Permanente' : b.statusEquipamento})`)
+            .join(', ');
+          return res.status(409).json({
+            error: `Este kit contém equipamento(s) indisponível(eis): ${listaProb}. Substitua o item na aba Kits antes de agendar.`
+          });
+        }
+
         kitId = kit.id;
         kitNome = `${kit.nome} (${kit.totalItens} itens)`;
         equipamentoNome = kitNome;
       } else {
-        const item = itens.find((it) => it.id === equipamentoId);
+        const item = itensMap.get(equipamentoId);
         if (!item) return res.status(404).json({ error: 'Equipamento selecionado não foi encontrado.' });
         if (item.usoPermanente) {
           return res.status(400).json({
@@ -1039,7 +1273,8 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
             error: `Este equipamento está em status "${item.statusEquipamento}" e não está liberado para agendamento.`
           });
         }
-        equipamentoNome = item.patrimonio ? `${item.nome} [${item.patrimonio}]` : item.nome;
+        equipamentoNome = buildItemDisplayLabel(item);
+        targetItemIds = [item.id];
       }
 
       const recorrente = Boolean(body.recorrente);
@@ -1094,12 +1329,11 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
       const db = await getDatabase();
       const empCol = db.collection(COL_EMPRESTIMOS);
 
-      // Verificação de conflito de agendamento no mesmo equipamento/kit
+      // Verificação cruzada de conflito: mesmo item/kit OU item individual pertencente a kit já reservado (e vice-versa)
       const minDate = slots[0].dataRetirada;
       const maxDate = slots[slots.length - 1].dataDevolucao;
       const existingPendingDocs = await empCol
         .find({
-          equipamentoId,
           status: 'Pendente',
           dataRetirada: { $lte: maxDate },
           dataDevolucao: { $gte: minDate }
@@ -1109,11 +1343,19 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
         .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
         .filter((d): d is EquipamentoEmprestimo => Boolean(d));
 
-      const conflitos: string[] = [];
+      const targetSet = new Set(targetItemIds);
+      const relevantPending = existingPending.filter((ex) => {
+        if (ex.equipamentoId === equipamentoId) return true;
+        if (targetSet.size === 0) return false;
+        const exItemIds = getEmprestimoLinkedItemIds(ex, kitsMap);
+        return exItemIds.some((id) => targetSet.has(id));
+      });
+
+      const conflitos: Array<{ desc: string; detail: string }> = [];
       const slotsLivres: Array<{ dataRetirada: string; dataDevolucao: string }> = [];
 
       for (const slot of slots) {
-        const hit = existingPending.find((ex) =>
+        const hit = relevantPending.find((ex) =>
           hasScheduleOverlap(
             { dataRetirada: slot.dataRetirada, dataDevolucao: slot.dataDevolucao, turno, aulas },
             { dataRetirada: ex.dataRetirada, dataDevolucao: ex.dataDevolucao, turno: ex.turno, aulas: ex.aulas }
@@ -1121,7 +1363,18 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
         );
         if (hit) {
           const aulasHit = Array.isArray(hit.aulas) && hit.aulas.length ? ` · aulas ${hit.aulas.map((a) => `${a}ª`).join(',')}` : '';
-          conflitos.push(`${slot.dataRetirada} (${hit.solicitante}${aulasHit})`);
+          let detail = '';
+          if (hit.equipamentoId === equipamentoId) {
+            detail = `este item/kit já está reservado em ${slot.dataRetirada} por ${hit.solicitante}${aulasHit}.`;
+          } else if (hit.tipoEmprestimo === 'kit') {
+            detail = `este equipamento faz parte do kit "${hit.kitNome || hit.equipamentoNome}", reservado em ${slot.dataRetirada} para ${hit.solicitante}${aulasHit}.`;
+          } else {
+            detail = `o equipamento "${hit.equipamentoNome}" deste kit já está emprestado individualmente em ${slot.dataRetirada} para ${hit.solicitante}${aulasHit}.`;
+          }
+          conflitos.push({
+            desc: `${slot.dataRetirada} (${hit.solicitante}${aulasHit})`,
+            detail
+          });
         } else {
           slotsLivres.push(slot);
         }
@@ -1129,7 +1382,7 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
 
       if (!recorrente && conflitos.length > 0) {
         return res.status(409).json({
-          error: `Conflito de horário: este item/kit já está reservado em ${conflitos[0]}. Selecione outro horário/aula ou outro equipamento livre.`
+          error: `Conflito de horário: ${conflitos[0].detail} Selecione outro horário/aula ou outro equipamento livre.`
         });
       }
 
@@ -1147,6 +1400,7 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
         tipoEmprestimo,
         kitId,
         kitNome,
+        itensIds: targetItemIds,
         solicitante,
         solicitanteEmail,
         contato,
@@ -1181,7 +1435,7 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
       res.status(201).json({
         items: createdItems,
         createdCount: createdItems.length,
-        skippedConflicts: conflitos,
+        skippedConflicts: conflitos.map((c) => c.desc),
         skippedHolidays
       });
     } catch (err: any) {
@@ -1233,6 +1487,7 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
           return res.status(403).json({ error: 'Apenas operadores/gestão podem registrar devolução.' });
         }
         const avaria = cleanStr(body.avariaDevolucao, 600);
+        const avariaItemIds = cleanItensIdsArray(body.avariaItemIds);
         updateFields.status = 'Devolvido';
         updateFields.retirado = true;
         if (!existing.dataRetiradaReal) updateFields.dataRetiradaReal = existing.dataRetirada || hoje;
@@ -1240,33 +1495,42 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
         updateFields.recebidoPor = user.nome || user.email;
         updateFields.avariaDevolucao = avaria;
 
-        if (avaria && existing.tipoEmprestimo === 'individual' && existing.equipamentoId) {
+        const targetAvariaIds =
+          avaria && existing.tipoEmprestimo === 'individual' && existing.equipamentoId
+            ? [existing.equipamentoId]
+            : avaria && existing.tipoEmprestimo === 'kit' && avariaItemIds.length > 0
+            ? avariaItemIds
+            : [];
+
+        if (avaria && targetAvariaIds.length > 0) {
           const [y, m, d] = hoje.split('-');
           const notaAvaria = `Avaria registrada na devolução em ${d}/${m}/${y}: ${avaria}`;
-          await db.collection(COL_ITENS).updateOne(
-            buildDocumentQuery(existing.equipamentoId),
-            {
-              $set: {
-                statusEquipamento: 'Manutenção',
-                estadoConservacao: 'Precisa de Reparo',
-                avaliacaoTecnica: notaAvaria,
-                updatedAt: now
-              },
-              $push: {
-                historicoManutencao: {
-                  $each: [
-                    {
-                      data: hoje,
-                      tipo: 'avaria_devolucao',
-                      descricao: avaria,
-                      responsavel: user.nome || user.email
-                    }
-                  ],
-                  $slice: -20
-                }
-              } as any
-            }
-          );
+          for (const targetItemId of targetAvariaIds) {
+            await db.collection(COL_ITENS).updateOne(
+              buildDocumentQuery(targetItemId),
+              {
+                $set: {
+                  statusEquipamento: 'Manutenção',
+                  estadoConservacao: 'Precisa de Reparo',
+                  avaliacaoTecnica: notaAvaria,
+                  updatedAt: now
+                },
+                $push: {
+                  historicoManutencao: {
+                    $each: [
+                      {
+                        data: hoje,
+                        tipo: 'avaria_devolucao',
+                        descricao: avaria,
+                        responsavel: user.nome || user.email
+                      }
+                    ],
+                    $slice: -20
+                  }
+                } as any
+              }
+            );
+          }
           invalidateItensCache();
         }
 
@@ -1849,6 +2113,301 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
     } catch (err: any) {
       console.error('[Equipamentos] Erro ao concluir manutenção:', err);
       res.status(500).json({ error: 'Erro ao atualizar status de manutenção.' });
+    }
+  });
+
+  // Consulta vínculos de um equipamento (kits que o contêm e reservas pendentes) antes de substituir
+  app.get('/api/equipamentos/itens/:id/vinculos', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user) return;
+
+      const itemId = cleanStr(req.params.id, 128);
+      const [itens, rawKits, db] = await Promise.all([
+        loadAllItensCached(),
+        loadAllKitsCached(),
+        getDatabase()
+      ]);
+      const kits = enrichKitsWithItems(rawKits, itens);
+      const kitsAfetados = kits.filter((k) => Array.isArray(k.itensIds) && k.itensIds.includes(itemId));
+      const kitIds = kitsAfetados.map((k) => k.id);
+
+      const reservasPendentesDocs = await db
+        .collection(COL_EMPRESTIMOS)
+        .find({
+          status: 'Pendente',
+          $or: [
+            { equipamentoId: itemId },
+            ...(kitIds.length > 0 ? [{ kitId: { $in: kitIds } }, { equipamentoId: { $in: kitIds } }] : [])
+          ]
+        })
+        .sort({ dataRetirada: 1 })
+        .limit(200)
+        .toArray();
+
+      const reservasPendentes = reservasPendentesDocs
+        .map((d) => formatMongoDoc<EquipamentoEmprestimo>(d))
+        .filter((d): d is EquipamentoEmprestimo => Boolean(d));
+
+      res.json({
+        itemId,
+        kits: kitsAfetados.map((k) => ({ id: k.id, nome: k.nome, totalItens: k.totalItens, status: k.status })),
+        reservasPendentes: reservasPendentes.map((r) => ({
+          id: r.id,
+          tipoEmprestimo: r.tipoEmprestimo,
+          equipamentoNome: r.kitNome || r.equipamentoNome,
+          solicitante: r.solicitante,
+          turmaOuSala: r.turmaOuSala,
+          dataRetirada: r.dataRetirada,
+          dataDevolucao: r.dataDevolucao,
+          turno: r.turno,
+          retirado: r.retirado
+        }))
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao consultar vínculos do item:', err);
+      res.status(500).json({ error: 'Erro ao consultar vínculos do equipamento.' });
+    }
+  });
+
+  // Substitui um equipamento avariado/inoperante por outro ativo e propaga para kits + reservas já agendadas
+  app.post('/api/equipamentos/itens/:id/substituir', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const origemId = cleanStr(req.params.id, 128);
+      const novoEquipamentoId = cleanStr(req.body?.novoEquipamentoId, 128);
+      const motivo = cleanStr(req.body?.motivo, 500) || 'Substituição por avaria / falha técnica';
+      const destinoRaw = cleanStr(req.body?.destinoOrigem || 'Manutenção', 30);
+      const destinoOrigem: 'Manutenção' | 'Inativo' | 'Manter' =
+        destinoRaw === 'Inativo' ? 'Inativo' : destinoRaw === 'Manter' ? 'Manter' : 'Manutenção';
+      const estadoConservacaoOrigem = cleanStr(
+        req.body?.estadoConservacaoOrigem || (destinoOrigem === 'Inativo' ? 'Inoperante' : 'Precisa de Reparo'),
+        100
+      );
+      const atualizarKitsEReservas = req.body?.atualizarKitsEReservas !== false;
+      const kitIdFiltro = cleanStr(req.body?.kitIdFiltro || '', 128);
+
+      if (!origemId || !novoEquipamentoId) {
+        return res.status(400).json({ error: 'Selecione o equipamento substituto.' });
+      }
+      if (origemId === novoEquipamentoId) {
+        return res.status(400).json({ error: 'O equipamento substituto precisa ser diferente do equipamento atual.' });
+      }
+
+      const [itens, rawKits, db] = await Promise.all([
+        loadAllItensCached(),
+        loadAllKitsCached(),
+        getDatabase()
+      ]);
+
+      const origemItem = itens.find((it) => it.id === origemId);
+      const novoItem = itens.find((it) => it.id === novoEquipamentoId);
+
+      if (!origemItem) {
+        return res.status(404).json({ error: 'Equipamento de origem não encontrado.' });
+      }
+      if (!novoItem) {
+        return res.status(404).json({ error: 'Equipamento substituto não encontrado.' });
+      }
+      if (novoItem.usoPermanente) {
+        return res.status(400).json({
+          error: `O substituto "${novoItem.nome}" está alocado em Uso Permanente e não pode ser usado.`
+        });
+      }
+      if (novoItem.statusEquipamento !== 'Ativo') {
+        return res.status(400).json({
+          error: `O substituto "${novoItem.nome}" está em status "${novoItem.statusEquipamento}" e não está ativo para uso.`
+        });
+      }
+
+      const hoje = getHojeIsoSP();
+      const now = new Date().toISOString();
+      const [y, m, d] = hoje.split('-');
+      const origemLabel = buildItemDisplayLabel(origemItem);
+      const novoLabel = buildItemDisplayLabel(novoItem);
+      const responsavel = user.nome || user.email;
+
+      // 1. Atualiza o equipamento com problema (Manutenção / Inativo + histórico)
+      if (destinoOrigem !== 'Manter') {
+        await db.collection(COL_ITENS).updateOne(
+          buildDocumentQuery(origemId),
+          {
+            $set: {
+              statusEquipamento: destinoOrigem,
+              estadoConservacao: estadoConservacaoOrigem,
+              avaliacaoTecnica: `Substituído em ${d}/${m}/${y} por ${novoLabel}: ${motivo}`,
+              updatedAt: now
+            },
+            $push: {
+              historicoManutencao: {
+                $each: [
+                  {
+                    data: hoje,
+                    tipo: destinoOrigem === 'Inativo' ? 'baixa_inativo' : 'enviado_manutencao',
+                    descricao: `Substituído por ${novoLabel} — ${motivo}`,
+                    responsavel
+                  }
+                ],
+                $slice: -20
+              }
+            } as any
+          }
+        );
+        invalidateItensCache();
+      }
+
+      let kitsAtualizados = 0;
+      let reservasAtualizadas = 0;
+      const nomesKitsAfetados: string[] = [];
+      const affectedKitIds = new Set<string>();
+
+      if (atualizarKitsEReservas) {
+        // 2. Atualiza todos os kits que contêm o equipamento substituído
+        for (const kit of rawKits) {
+          if (kitIdFiltro && kit.id !== kitIdFiltro) continue;
+          const idsAtuais = Array.isArray(kit.itensIds) ? kit.itensIds : [];
+          if (!idsAtuais.includes(origemId)) continue;
+
+          const novosIds: string[] = [];
+          const seen = new Set<string>();
+          for (const id of idsAtuais) {
+            const target = id === origemId ? novoEquipamentoId : id;
+            if (!seen.has(target)) {
+              seen.add(target);
+              novosIds.push(target);
+            }
+          }
+
+          await db.collection(COL_KITS).updateOne(
+            buildDocumentQuery(kit.id),
+            {
+              $set: {
+                itensIds: novosIds,
+                totalItens: novosIds.length > 0 ? novosIds.length : kit.totalItens,
+                updatedAt: now
+              }
+            }
+          );
+          kitsAtualizados++;
+          nomesKitsAfetados.push(kit.nome);
+          affectedKitIds.add(kit.id);
+        }
+
+        if (kitsAtualizados > 0) {
+          invalidateKitsCache();
+        }
+
+        // 3. Atualiza TODAS as reservas/empréstimos Pendentes afetados (kits já reservados + reservas individuais do item)
+        const empCol = db.collection(COL_EMPRESTIMOS);
+        const affectedKitIdsList = Array.from(affectedKitIds);
+        const pendingDocs = await empCol
+          .find({
+            status: 'Pendente',
+            $or: [
+              ...(kitIdFiltro ? [] : [{ equipamentoId: origemId }]),
+              ...(affectedKitIdsList.length > 0
+                ? [{ kitId: { $in: affectedKitIdsList } }, { equipamentoId: { $in: affectedKitIdsList } }]
+                : [])
+            ]
+          })
+          .toArray();
+
+        const regSub = {
+          data: hoje,
+          deId: origemId,
+          deNome: origemLabel,
+          paraId: novoEquipamentoId,
+          paraNome: novoLabel,
+          motivo,
+          responsavel
+        };
+        const notaObs = `Substituição (${d}/${m}/${y}): ${origemLabel} → ${novoLabel} (${motivo})`;
+
+        for (const rawEmp of pendingDocs) {
+          const emp = formatMongoDoc<EquipamentoEmprestimo>(rawEmp);
+          if (!emp) continue;
+
+          const obsAtualizada = emp.observacoes
+            ? cleanStr(`${emp.observacoes} | ${notaObs}`, 1000)
+            : cleanStr(notaObs, 1000);
+
+          if (emp.tipoEmprestimo === 'kit') {
+            const kId = emp.kitId || emp.equipamentoId;
+            if (!affectedKitIds.has(kId)) continue;
+            const kitAtualizado = rawKits.find((k) => k.id === kId);
+            const baseIds =
+              Array.isArray(emp.itensIds) && emp.itensIds.length > 0
+                ? emp.itensIds
+                : Array.isArray(kitAtualizado?.itensIds)
+                ? kitAtualizado!.itensIds!
+                : [];
+            const nextIds: string[] = [];
+            const seen = new Set<string>();
+            for (const id of baseIds) {
+              const target = id === origemId ? novoEquipamentoId : id;
+              if (!seen.has(target)) {
+                seen.add(target);
+                nextIds.push(target);
+              }
+            }
+            if (!seen.has(novoEquipamentoId)) {
+              nextIds.push(novoEquipamentoId);
+            }
+
+            await empCol.updateOne(
+              buildDocumentQuery(emp.id),
+              {
+                $set: {
+                  itensIds: nextIds,
+                  observacoes: obsAtualizada,
+                  updatedAt: now
+                },
+                $push: {
+                  itensSubstituidos: {
+                    $each: [regSub],
+                    $slice: -15
+                  }
+                } as any
+              }
+            );
+            reservasAtualizadas++;
+          } else if (emp.equipamentoId === origemId && !kitIdFiltro) {
+            await empCol.updateOne(
+              buildDocumentQuery(emp.id),
+              {
+                $set: {
+                  equipamentoId: novoEquipamentoId,
+                  equipamentoNome: novoLabel,
+                  itensIds: [novoEquipamentoId],
+                  observacoes: obsAtualizada,
+                  updatedAt: now
+                },
+                $push: {
+                  itensSubstituidos: {
+                    $each: [regSub],
+                    $slice: -15
+                  }
+                } as any
+              }
+            );
+            reservasAtualizadas++;
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        origemNome: origemLabel,
+        novoNome: novoLabel,
+        kitsAtualizados,
+        nomesKitsAfetados,
+        reservasAtualizadas
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro ao substituir equipamento:', err);
+      res.status(500).json({ error: 'Erro ao substituir equipamento.' });
     }
   });
 

@@ -27,7 +27,7 @@ export type TurnoEmprestimo = 'Manhã' | 'Tarde' | 'Integral' | 'Noite';
 
 export interface ManutencaoRegistro {
   data: string;
-  tipo: 'avaria_devolucao' | 'reparo_concluido' | 'enviado_manutencao' | 'baixa_inativo';
+  tipo: 'avaria_devolucao' | 'reparo_concluido' | 'enviado_manutencao' | 'baixa_inativo' | 'substituicao_kit';
   descricao: string;
   responsavel: string;
 }
@@ -55,15 +55,38 @@ export interface EquipamentoItem {
   updatedAt?: string;
 }
 
+export interface EquipamentoKitItemResumo {
+  id: string;
+  nome: string;
+  patrimonio: string;
+  numeroSerie: string;
+  categoria: string;
+  statusEquipamento: StatusEquipamento;
+  estadoConservacao: string;
+  usoPermanente: boolean;
+}
+
 export interface EquipamentoKit {
   id: string;
   nome: string;
   descricao: string;
   categoria: string;
   totalItens: number;
+  itensIds?: string[];
+  itensResumo?: EquipamentoKitItemResumo[];
   status: 'Ativo' | 'Inativo';
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface SubstituicaoRegistroReserva {
+  data: string;
+  deId: string;
+  deNome: string;
+  paraId: string;
+  paraNome: string;
+  motivo: string;
+  responsavel: string;
 }
 
 export interface EquipamentoEmprestimo {
@@ -73,6 +96,8 @@ export interface EquipamentoEmprestimo {
   tipoEmprestimo: 'individual' | 'kit' | 'lote';
   kitId?: string;
   kitNome?: string;
+  itensIds?: string[];
+  itensSubstituidos?: SubstituicaoRegistroReserva[];
   quantidadeEmprestada?: number;
   solicitante: string;
   solicitanteEmail?: string;

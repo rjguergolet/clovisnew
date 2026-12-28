@@ -58,8 +58,8 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const emailClean = email.trim().toLowerCase();
-    const passClean = password.trim();
-    if (!emailClean || !passClean) {
+    const passClean = password;
+    if (!emailClean || !passClean.trim()) {
       setErrorMsg('Por favor, preencha o e-mail e a senha.');
       return;
     }

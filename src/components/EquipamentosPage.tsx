@@ -23,10 +23,11 @@ import {
 } from '../modules/equipamentosTypes';
 import AgendamentosTab from './equipamentos/AgendamentosTab';
 import InventarioTab from './equipamentos/InventarioTab';
-import KitsTab from './equipamentos/KitsTab';
+import KitsTab, { OcupacaoItemHoje } from './equipamentos/KitsTab';
 import BackupsImportTab from './equipamentos/BackupsImportTab';
 import RelatoriosManutencaoTab from './equipamentos/RelatoriosManutencaoTab';
 import AgendamentoModal, { AgendamentoPrefill } from './equipamentos/AgendamentoModal';
+import SubstituirEquipamentoModal from './equipamentos/SubstituirEquipamentoModal';
 
 type MainTab = 'agendamentos' | 'inventario' | 'kits' | 'relatorios' | 'backups';
 
@@ -40,6 +41,7 @@ export default function EquipamentosPage() {
   const [resumo, setResumo] = useState<EquipamentosResumoPainel | null>(null);
   const [itens, setItens] = useState<EquipamentoItem[]>([]);
   const [kits, setKits] = useState<EquipamentoKit[]>([]);
+  const [painelEmprestimos, setPainelEmprestimos] = useState<EquipamentoEmprestimo[]>([]);
   const [carregandoBase, setCarregandoBase] = useState(true);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -51,6 +53,14 @@ export default function EquipamentosPage() {
   const [preItem, setPreItem] = useState<EquipamentoItem | null>(null);
   const [preKit, setPreKit] = useState<EquipamentoKit | null>(null);
   const [prefillDados, setPrefillDados] = useState<AgendamentoPrefill | null>(null);
+
+  // Estado do Modal de Substituição de Equipamento (Avaria / Defeito)
+  const [substituirState, setSubstituirState] = useState<{
+    item: EquipamentoItem;
+    kitIdFiltro?: string;
+    motivoInicial?: string;
+  } | null>(null);
+
   const [filtroInicial, setFiltroInicial] = useState<{
     subAba?: 'painel' | 'todos' | 'historico';
     filtro?: 'todos' | 'em_uso' | 'para_entregar' | 'atrasados';
@@ -94,17 +104,18 @@ export default function EquipamentosPage() {
     setToastMsg(msg);
     setTimeout(() => {
       setToastMsg((cur) => (cur === msg ? null : cur));
-    }, 4500);
+    }, 5500);
   }, []);
 
   const carregarDadosBase = useCallback(async () => {
     setCarregandoBase(true);
     try {
       const headers = getAuthHeaders();
-      const [resumoResp, itensResp, kitsResp] = await Promise.all([
+      const [resumoResp, itensResp, kitsResp, painelResp] = await Promise.all([
         fetch('/api/equipamentos/resumo-painel', { headers }),
         fetch('/api/equipamentos/itens', { headers }),
-        fetch('/api/equipamentos/kits', { headers })
+        fetch('/api/equipamentos/kits', { headers }),
+        fetch('/api/equipamentos/emprestimos?modo=painel&limit=250', { headers })
       ]);
 
       if (resumoResp.ok) {
@@ -118,6 +129,10 @@ export default function EquipamentosPage() {
         const d = await kitsResp.json();
         setKits(Array.isArray(d.kits) ? d.kits : []);
       }
+      if (painelResp.ok) {
+        const d = await painelResp.json();
+        setPainelEmprestimos(Array.isArray(d.items) ? d.items : []);
+      }
     } catch {
       // mantém cache atual
     } finally {
@@ -128,6 +143,46 @@ export default function EquipamentosPage() {
   useEffect(() => {
     carregarDadosBase();
   }, [carregarDadosBase]);
+
+  // Mapa em tempo real dos equipamentos e kits emprestados/reservados no dia (incluindo bloqueio individual de itens em kits)
+  const ocupacaoHoje = useMemo<Record<string, OcupacaoItemHoje>>(() => {
+    const map: Record<string, OcupacaoItemHoje> = {};
+    const kitsMap = new Map(kits.map((k) => [k.id, k]));
+
+    for (const emp of painelEmprestimos) {
+      if (emp.status !== 'Pendente') continue;
+      const entry: OcupacaoItemHoje = {
+        solicitante: emp.solicitante,
+        turmaOuSala: emp.turmaOuSala || '',
+        retirado: Boolean(emp.retirado)
+      };
+
+      if (!map[emp.equipamentoId] || emp.retirado) {
+        map[emp.equipamentoId] = entry;
+      }
+
+      if (emp.tipoEmprestimo === 'kit') {
+        const kitRef = kitsMap.get(emp.kitId || emp.equipamentoId);
+        const linkedIds =
+          kitRef?.itensIds && kitRef.itensIds.length > 0
+            ? kitRef.itensIds
+            : Array.isArray(emp.itensIds)
+            ? emp.itensIds
+            : [];
+        const nomeKit = emp.kitNome || emp.equipamentoNome;
+        for (const itemId of linkedIds) {
+          if (!map[itemId] || emp.retirado) {
+            map[itemId] = {
+              ...entry,
+              viaKitNome: nomeKit
+            };
+          }
+        }
+      }
+    }
+
+    return map;
+  }, [painelEmprestimos, kits]);
 
   // Consome atalhos vindos da Página Inicial (ex.: "Reservar equip." nas aulas do dia ou cliques no resumo)
   useEffect(() => {
@@ -242,6 +297,10 @@ export default function EquipamentosPage() {
     setPrefillDados(null);
     setModalRecorrente(false);
     setModalAberto(true);
+  };
+
+  const abrirSubstituirItem = (item: EquipamentoItem, kitIdFiltro?: string, motivoInicial?: string) => {
+    setSubstituirState({ item, kitIdFiltro, motivoInicial });
   };
 
   return (
@@ -386,6 +445,7 @@ export default function EquipamentosPage() {
       {abaAtiva === 'agendamentos' && (
         <AgendamentosTab
           resumo={resumo}
+          kits={kits}
           usuarioAtual={{
             nome: usuario?.nome || '',
             email: usuario?.email || '',
@@ -405,6 +465,8 @@ export default function EquipamentosPage() {
       {abaAtiva === 'inventario' && (
         <InventarioTab
           itens={itens}
+          kits={kits}
+          ocupacaoHoje={ocupacaoHoje}
           totalKits={kits.length}
           carregando={carregandoBase}
           isOperador={isOperador}
@@ -413,6 +475,7 @@ export default function EquipamentosPage() {
           statusInicial={statusInventarioInicial}
           onAbrirKits={() => setAbaAtiva('kits')}
           onEmprestarItem={abrirEmprestarItem}
+          onSubstituirItem={(item) => abrirSubstituirItem(item)}
           onAtualizado={handleAtualizado}
         />
       )}
@@ -420,10 +483,13 @@ export default function EquipamentosPage() {
       {abaAtiva === 'kits' && (
         <KitsTab
           kits={kits}
+          itens={itens}
+          ocupacaoHoje={ocupacaoHoje}
           isOperador={isOperador}
           isGestao={isGestao}
           isSomenteLeitura={isSomenteLeitura}
           onAgendarKit={abrirAgendarKit}
+          onSubstituirItem={(item, kitIdFiltro) => abrirSubstituirItem(item, kitIdFiltro)}
           onAtualizado={handleAtualizado}
         />
       )}
@@ -431,11 +497,13 @@ export default function EquipamentosPage() {
       {abaAtiva === 'relatorios' && canVerRelatorios && (
         <RelatoriosManutencaoTab
           itens={itens}
+          kits={kits}
           resumo={resumo}
           isOperador={isOperador}
           isGestao={isGestao}
           isSomenteLeitura={isSomenteLeitura}
           refreshSignal={refreshSignal}
+          onSubstituirItem={(item) => abrirSubstituirItem(item, undefined, item.avaliacaoTecnica || '')}
           onAtualizado={handleAtualizado}
         />
       )}
@@ -475,6 +543,21 @@ export default function EquipamentosPage() {
         onSalvo={(msg) => {
           setModalAberto(false);
           setPrefillDados(null);
+          handleAtualizado(msg);
+        }}
+      />
+
+      {/* Modal de Substituição por Avaria / Defeito */}
+      <SubstituirEquipamentoModal
+        aberto={Boolean(substituirState)}
+        itemOrigem={substituirState?.item || null}
+        itens={itens}
+        kits={kits}
+        kitIdFiltro={substituirState?.kitIdFiltro}
+        motivoInicial={substituirState?.motivoInicial}
+        onFechar={() => setSubstituirState(null)}
+        onSubstituido={(msg) => {
+          setSubstituirState(null);
           handleAtualizado(msg);
         }}
       />

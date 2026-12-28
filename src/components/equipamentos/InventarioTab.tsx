@@ -8,6 +8,7 @@ import {
   FileText,
   Laptop,
   Layers,
+  Lock,
   MapPin,
   Package,
   Plus,
@@ -23,14 +24,18 @@ import {
   CATEGORIAS_EQUIPAMENTO,
   ESTADOS_CONSERVACAO_LIST,
   EquipamentoItem,
+  EquipamentoKit,
   STATUS_EQUIPAMENTO_LIST,
   StatusEquipamento
 } from '../../modules/equipamentosTypes';
 import { gerarEtiquetasPatrimonioPDF, gerarTermoUsoPermanentePDF } from '../../modules/equipamentosPdf';
+import { OcupacaoItemHoje } from './KitsTab';
 
 interface InventarioTabProps {
   itens: EquipamentoItem[];
+  kits?: EquipamentoKit[];
   totalKits: number;
+  ocupacaoHoje?: Record<string, OcupacaoItemHoje>;
   carregando: boolean;
   isOperador: boolean;
   isGestao: boolean;
@@ -38,6 +43,7 @@ interface InventarioTabProps {
   statusInicial?: { status: string; ts: number } | null;
   onAbrirKits: () => void;
   onEmprestarItem: (item: EquipamentoItem) => void;
+  onSubstituirItem?: (item: EquipamentoItem) => void;
   onAtualizado: (msg?: string) => void;
 }
 
@@ -61,7 +67,9 @@ const EMPTY_FORM = {
 
 export default function InventarioTab({
   itens,
+  kits = [],
   totalKits,
+  ocupacaoHoje = {},
   carregando,
   isOperador,
   isGestao,
@@ -69,6 +77,7 @@ export default function InventarioTab({
   statusInicial = null,
   onAbrirKits,
   onEmprestarItem,
+  onSubstituirItem,
   onAtualizado
 }: InventarioTabProps) {
   const [busca, setBusca] = useState('');
@@ -95,6 +104,18 @@ export default function InventarioTab({
   // Modal de exclusão
   const [itemExcluir, setItemExcluir] = useState<EquipamentoItem | null>(null);
   const [atualizandoLote, setAtualizandoLote] = useState(false);
+
+  const kitsPorItemMap = useMemo(() => {
+    const map = new Map<string, EquipamentoKit[]>();
+    for (const k of kits) {
+      for (const id of k.itensIds || []) {
+        const arr = map.get(id) || [];
+        arr.push(k);
+        map.set(id, arr);
+      }
+    }
+    return map;
+  }, [kits]);
 
   const resumo = useMemo(() => {
     let total = 0;
@@ -560,7 +581,16 @@ export default function InventarioTab({
                       ? 'bg-orange-50 text-orange-700 border-orange-200'
                       : 'bg-rose-50 text-rose-700 border-rose-200';
 
+                    const oc = ocupacaoHoje[it.id];
+                    const kitsDoItem = kitsPorItemMap.get(it.id) || [];
                     const liberado = !it.usoPermanente && it.statusEquipamento === 'Ativo';
+                    const bloqueadoAgora = Boolean(oc?.retirado);
+                    const podeSubstituir =
+                      Boolean(onSubstituirItem) &&
+                      isOperador &&
+                      !isSomenteLeitura &&
+                      !it.usoPermanente &&
+                      (it.statusEquipamento !== 'Ativo' || kitsDoItem.length > 0);
 
                     return (
                       <tr key={it.id} className="hover:bg-slate-50/80 transition-colors">
@@ -575,15 +605,56 @@ export default function InventarioTab({
                           </td>
                         )}
                         <td className="px-3 py-3 whitespace-nowrap">
-                          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-extrabold ${statusBadge}`}>
-                            {it.usoPermanente ? 'Uso Permanente' : it.statusEquipamento}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-extrabold ${statusBadge}`}>
+                              {it.usoPermanente ? 'Uso Permanente' : it.statusEquipamento}
+                            </span>
+                            {oc && (
+                              <span
+                                title={
+                                  oc.viaKitNome
+                                    ? `${oc.retirado ? 'Em uso' : 'Reservado hoje'} via kit "${oc.viaKitNome}" — ${oc.solicitante}${oc.turmaOuSala ? ` (${oc.turmaOuSala})` : ''}`
+                                    : `${oc.retirado ? 'Em uso' : 'Reservado hoje'} por ${oc.solicitante}${oc.turmaOuSala ? ` (${oc.turmaOuSala})` : ''}`
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${
+                                  oc.retirado
+                                    ? 'bg-cyan-50 text-cyan-900 border-cyan-300'
+                                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                }`}
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                                {oc.viaKitNome
+                                  ? `${oc.retirado ? 'Emprestado' : 'Reservado'} (Kit)`
+                                  : oc.retirado
+                                  ? 'Em Uso Hoje'
+                                  : 'Reservado Hoje'}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-3">
                           <div className="font-extrabold text-slate-900">{it.nome}</div>
                           <div className="text-[11px] text-slate-500">
                             {[it.fabricante, it.modelo].filter(Boolean).join(' · ') || '-'}
                           </div>
+                          {kitsDoItem.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {kitsDoItem.map((k) => (
+                                <span
+                                  key={k.id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-50 border border-cyan-200 text-[10px] font-bold text-cyan-900"
+                                >
+                                  <Layers className="w-2.5 h-2.5" />
+                                  Kit: {k.nome}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {oc?.viaKitNome && (
+                            <div className="text-[10px] font-semibold text-cyan-800 mt-0.5">
+                              Bloqueado via {oc.viaKitNome} · {oc.solicitante}
+                            </div>
+                          )}
                           {it.usoPermanente && (it.localPermanente || it.responsavelPermanente) && (
                             <div className="mt-1 inline-flex items-center gap-2 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800">
                               <MapPin className="w-3 h-3" />
@@ -630,13 +701,42 @@ export default function InventarioTab({
                         <td className="px-3 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             {liberado && !isSomenteLeitura && (
+                              bloqueadoAgora ? (
+                                <span
+                                  title={
+                                    oc?.viaKitNome
+                                      ? `Bloqueado porque o kit "${oc.viaKitNome}" está em uso por ${oc.solicitante}`
+                                      : `Emprestado no momento para ${oc?.solicitante}`
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-500 border border-slate-200 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-not-allowed"
+                                >
+                                  <Lock className="w-3 h-3" />
+                                  Em Uso
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onEmprestarItem(it)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-600 text-cyan-800 hover:text-white border border-cyan-200 text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                                  Emprestar
+                                </button>
+                              )
+                            )}
+                            {podeSubstituir && onSubstituirItem && (
                               <button
                                 type="button"
-                                onClick={() => onEmprestarItem(it)}
-                                className="px-2.5 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-600 text-cyan-800 hover:text-white border border-cyan-200 text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                onClick={() => onSubstituirItem(it)}
+                                title="Substituir este equipamento por outro nos kits e reservas"
+                                className={`px-2 py-1.5 rounded-lg border text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                  it.statusEquipamento !== 'Ativo'
+                                    ? 'bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border-amber-300'
+                                    : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
                               >
                                 <ArrowLeftRight className="w-3.5 h-3.5" />
-                                Emprestar
+                                Substituir
                               </button>
                             )}
                             {it.usoPermanente && (

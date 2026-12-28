@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Calendar,
   Check,
   CheckCheck,
@@ -25,6 +26,7 @@ import {
 import { getAuthHeaders } from '../../lib/auth';
 import {
   EquipamentoEmprestimo,
+  EquipamentoKit,
   EquipamentosResumoPainel,
   formatDateBR,
   getHojeIsoSP
@@ -33,6 +35,7 @@ import { gerarTermoResponsabilidadePDF } from '../../modules/equipamentosPdf';
 
 interface AgendamentosTabProps {
   resumo: EquipamentosResumoPainel | null;
+  kits?: EquipamentoKit[];
   usuarioAtual: { nome: string; email: string; cargo: string };
   isOperador: boolean;
   isGestao: boolean;
@@ -54,6 +57,7 @@ const MESES_PT = [
 
 export default function AgendamentosTab({
   resumo,
+  kits = [],
   usuarioAtual,
   isOperador,
   isGestao,
@@ -86,8 +90,11 @@ export default function AgendamentosTab({
   const [devolucaoModal, setDevolucaoModal] = useState<EquipamentoEmprestimo | null>(null);
   const [houveAvaria, setHouveAvaria] = useState(false);
   const [descricaoAvaria, setDescricaoAvaria] = useState('');
+  const [avariaItemIds, setAvariaItemIds] = useState<string[]>([]);
   const [criarTarefaPdca, setCriarTarefaPdca] = useState(true);
   const [confirmarExclusao, setConfirmarExclusao] = useState<{ emp: EquipamentoEmprestimo; serie: boolean } | null>(null);
+
+  const kitsMap = useMemo(() => new Map(kits.map((k) => [k.id, k])), [kits]);
 
   const carregarLista = useCallback(async () => {
     setCarregando(true);
@@ -178,18 +185,24 @@ export default function AgendamentosTab({
         body: JSON.stringify({
           acao: 'registrar_devolucao',
           avariaDevolucao: houveAvaria ? descricaoAvaria.trim() : '',
+          avariaItemIds: houveAvaria && devolucaoModal.tipoEmprestimo === 'kit' ? avariaItemIds : [],
           criarTarefaPdca: houveAvaria ? criarTarefaPdca : false
         })
       });
       if (resp.ok) {
+        const moveMsg =
+          devolucaoModal.tipoEmprestimo === 'individual' || avariaItemIds.length > 0
+            ? ' (item movido para Manutenção)'
+            : '';
         const msg = houveAvaria
           ? criarTarefaPdca
-            ? 'Devolução com avaria registrada e tarefa de manutenção aberta na Rotina PDCA.'
-            : 'Devolução registrada com avaria (item individual movido para Manutenção).'
+            ? `Devolução com avaria registrada${moveMsg} e tarefa de manutenção aberta na Rotina PDCA.`
+            : `Devolução registrada com avaria${moveMsg}.`
           : 'Devolução registrada com sucesso!';
         setDevolucaoModal(null);
         setHouveAvaria(false);
         setDescricaoAvaria('');
+        setAvariaItemIds([]);
         setCriarTarefaPdca(true);
         onAtualizado(msg);
         carregarLista();
@@ -367,6 +380,13 @@ export default function AgendamentosTab({
             {emp.tipoEmprestimo === 'kit' ? `[KIT] ${emp.kitNome || emp.equipamentoNome}` : emp.equipamentoNome}
           </div>
 
+          {Array.isArray(emp.itensSubstituidos) && emp.itensSubstituidos.length > 0 && (
+            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900">
+              <ArrowLeftRight className="w-3 h-3" />
+              Substituição automática registrada nesta reserva
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2 px-3 py-2 rounded-xl bg-white/90 border border-slate-200/80 text-xs">
             <div className="flex items-center gap-1.5 text-slate-800 font-bold truncate">
               <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -410,6 +430,7 @@ export default function AgendamentosTab({
                 setDevolucaoModal(emp);
                 setHouveAvaria(false);
                 setDescricaoAvaria('');
+                setAvariaItemIds([]);
               }}
               className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
             >
@@ -977,22 +998,65 @@ export default function AgendamentosTab({
               </div>
 
               {houveAvaria && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-rose-800">
-                    Descreva o problema / avaria encontrada *
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={descricaoAvaria}
-                    onChange={(e) => setDescricaoAvaria(e.target.value)}
-                    placeholder="Ex: Tela trincada, sem carregador, teclado faltando tecla..."
-                    className="w-full px-3 py-2 rounded-xl border border-rose-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  />
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-rose-800 mb-1">
+                      Descreva o problema / avaria encontrada *
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={descricaoAvaria}
+                      onChange={(e) => setDescricaoAvaria(e.target.value)}
+                      placeholder="Ex: Tela trincada, sem carregador, teclado faltando tecla..."
+                      className="w-full px-3 py-2 rounded-xl border border-rose-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                  </div>
                   {devolucaoModal.tipoEmprestimo === 'individual' && (
                     <p className="text-[11px] text-rose-700 font-medium">
                       Ao confirmar com avaria, o equipamento será movido automaticamente para o status <strong>Manutenção</strong>.
                     </p>
                   )}
+                  {devolucaoModal.tipoEmprestimo === 'kit' && (() => {
+                    const kitRef = kitsMap.get(devolucaoModal.kitId || devolucaoModal.equipamentoId);
+                    const itensDoKit = kitRef?.itensResumo || [];
+                    if (itensDoKit.length === 0) return null;
+                    return (
+                      <div className="p-2.5 rounded-xl bg-rose-50/60 border border-rose-200 space-y-1.5">
+                        <div className="text-[11px] font-extrabold text-rose-900">
+                          Qual(is) equipamento(s) do kit apresentou(aram) defeito? (opcional)
+                        </div>
+                        <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                          {itensDoKit.map((it) => {
+                            const checked = avariaItemIds.includes(it.id);
+                            return (
+                              <label
+                                key={it.id}
+                                className="flex items-center gap-2 text-[11px] font-semibold text-slate-800 cursor-pointer select-none"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setAvariaItemIds((prev) =>
+                                      prev.includes(it.id) ? prev.filter((x) => x !== it.id) : [...prev, it.id]
+                                    )
+                                  }
+                                  className="w-3.5 h-3.5 accent-rose-600 rounded"
+                                />
+                                <span className="truncate">
+                                  {it.nome}
+                                  {it.patrimonio ? ` [${it.patrimonio}]` : ''}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[10px] text-rose-700">
+                          Os itens marcados irão direto para Manutenção e poderão ser substituídos em 1 clique nos kits e reservas futuras.
+                        </p>
+                      </div>
+                    );
+                  })()}
                   <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -1079,6 +1143,19 @@ export default function AgendamentosTab({
               {detalheModal.avariaDevolucao && (
                 <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
                   Avaria registrada: {detalheModal.avariaDevolucao}
+                </div>
+              )}
+              {Array.isArray(detalheModal.itensSubstituidos) && detalheModal.itensSubstituidos.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1">
+                  <div className="font-extrabold flex items-center gap-1.5">
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    Substituições realizadas nesta reserva:
+                  </div>
+                  {detalheModal.itensSubstituidos.map((sub, i) => (
+                    <div key={`${sub.deId}-${sub.paraId}-${i}`} className="text-[11px]">
+                      <strong>{sub.deNome}</strong> → <strong>{sub.paraNome}</strong> ({formatDateBR(sub.data)} · {sub.motivo})
+                    </div>
+                  ))}
                 </div>
               )}
               {(detalheModal.entreguePor || detalheModal.recebidoPor) && (

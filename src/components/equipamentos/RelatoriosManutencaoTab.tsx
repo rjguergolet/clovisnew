@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   BarChart3,
   CheckCircle2,
   FileText,
+  Layers,
   Megaphone,
   Wrench,
   X
@@ -12,6 +14,7 @@ import { getAuthHeaders } from '../../lib/auth';
 import {
   ESTADOS_CONSERVACAO_LIST,
   EquipamentoItem,
+  EquipamentoKit,
   EquipamentosIndicadores,
   EquipamentosResumoPainel,
   formatDateBR
@@ -20,11 +23,13 @@ import { gerarRelatorioGerencialEquipamentosPDF } from '../../modules/equipament
 
 interface RelatoriosManutencaoTabProps {
   itens: EquipamentoItem[];
+  kits?: EquipamentoKit[];
   resumo: EquipamentosResumoPainel | null;
   isOperador: boolean;
   isGestao: boolean;
   isSomenteLeitura: boolean;
   refreshSignal: number;
+  onSubstituirItem?: (item: EquipamentoItem) => void;
   onAtualizado: (msg?: string) => void;
 }
 
@@ -37,11 +42,13 @@ const PERIODOS = [
 
 export default function RelatoriosManutencaoTab({
   itens,
+  kits = [],
   resumo,
   isOperador,
   isGestao,
   isSomenteLeitura,
   refreshSignal,
+  onSubstituirItem,
   onAtualizado
 }: RelatoriosManutencaoTabProps) {
   const [periodo, setPeriodo] = useState<string>('90');
@@ -89,6 +96,18 @@ export default function RelatoriosManutencaoTab({
     () => itens.filter((it) => !it.usoPermanente && it.statusEquipamento === 'Manutenção'),
     [itens]
   );
+
+  const kitsPorItemMap = useMemo(() => {
+    const map = new Map<string, EquipamentoKit[]>();
+    for (const k of kits) {
+      for (const id of k.itensIds || []) {
+        const arr = map.get(id) || [];
+        arr.push(k);
+        map.set(id, arr);
+      }
+    }
+    return map;
+  }, [kits]);
 
   const abrirModalReparo = (item: EquipamentoItem) => {
     setItemReparo(item);
@@ -497,35 +516,64 @@ export default function RelatoriosManutencaoTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {itensManutencao.map((it) => (
-                  <tr key={it.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
-                      <div className="font-semibold text-slate-900">{it.nome}</div>
-                      <div className="text-slate-500">{it.categoria} · {[it.fabricante, it.modelo].filter(Boolean).join(' ') || '—'}</div>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-800 whitespace-nowrap">
-                      {it.patrimonio || it.numeroSerie || 'S/N'}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700">
-                      <div>{it.localizacao || 'Sala TI'}</div>
-                      <div className="text-amber-700 font-medium">{it.estadoConservacao || 'Precisa de Reparo'}</div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 max-w-sm">
-                      {it.avaliacaoTecnica || it.observacoes || 'Sem parecer técnico detalhado'}
-                    </td>
-                    {isOperador && !isSomenteLeitura && (
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => abrirModalReparo(it)}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Concluir Reparo
-                        </button>
+                {itensManutencao.map((it) => {
+                  const kitsVinculados = kitsPorItemMap.get(it.id) || [];
+                  return (
+                    <tr key={it.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-slate-900">{it.nome}</div>
+                        <div className="text-slate-500">{it.categoria} · {[it.fabricante, it.modelo].filter(Boolean).join(' ') || '—'}</div>
+                        {kitsVinculados.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {kitsVinculados.map((k) => (
+                              <span
+                                key={k.id}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900"
+                              >
+                                <Layers className="w-2.5 h-2.5" />
+                                Bloqueia Kit: {k.nome}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className="px-4 py-3 font-mono text-slate-800 whitespace-nowrap">
+                        {it.patrimonio || it.numeroSerie || 'S/N'}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        <div>{it.localizacao || 'Sala TI'}</div>
+                        <div className="text-amber-700 font-medium">{it.estadoConservacao || 'Precisa de Reparo'}</div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 max-w-sm">
+                        {it.avaliacaoTecnica || it.observacoes || 'Sem parecer técnico detalhado'}
+                      </td>
+                      {isOperador && !isSomenteLeitura && (
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {onSubstituirItem && (
+                              <button
+                                type="button"
+                                onClick={() => onSubstituirItem(it)}
+                                title="Substituir por outro equipamento ativo nos kits e reservas já agendadas"
+                                className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <ArrowLeftRight className="w-3.5 h-3.5" />
+                                {kitsVinculados.length > 0 ? 'Substituir nos Kits' : 'Substituir'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => abrirModalReparo(it)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Concluir Reparo
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
