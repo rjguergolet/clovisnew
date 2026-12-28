@@ -105,6 +105,27 @@ export default function InventarioTab({
   const [itemExcluir, setItemExcluir] = useState<EquipamentoItem | null>(null);
   const [atualizandoLote, setAtualizandoLote] = useState(false);
 
+  // Modal de edição em massa
+  const [modalLoteAberto, setModalLoteAberto] = useState(false);
+  const [loteAlterarLocal, setLoteAlterarLocal] = useState(true);
+  const [loteLocalizacao, setLoteLocalizacao] = useState('');
+  const [loteAlterarObs, setLoteAlterarObs] = useState(true);
+  const [loteObsModo, setLoteObsModo] = useState<'substituir' | 'acrescentar' | 'limpar'>('substituir');
+  const [loteObservacoes, setLoteObservacoes] = useState('');
+  const [loteAlterarStatus, setLoteAlterarStatus] = useState(false);
+  const [loteStatus, setLoteStatus] = useState<StatusEquipamento>('Ativo');
+  const [loteAlterarCondicao, setLoteAlterarCondicao] = useState(false);
+  const [loteCondicao, setLoteCondicao] = useState('Bom');
+  const [loteAlterarCategoria, setLoteAlterarCategoria] = useState(false);
+  const [loteCategoria, setLoteCategoria] = useState('Notebook');
+  const [loteAlterarPerm, setLoteAlterarPerm] = useState(false);
+  const [loteUsoPerm, setLoteUsoPerm] = useState(false);
+  const [loteLocalPerm, setLoteLocalPerm] = useState('');
+  const [loteRespPerm, setLoteRespPerm] = useState('');
+  const [loteMotivoPerm, setLoteMotivoPerm] = useState('');
+  const [erroLote, setErroLote] = useState('');
+  const [salvandoLote, setSalvandoLote] = useState(false);
+
   const kitsPorItemMap = useMemo(() => {
     const map = new Map<string, EquipamentoKit[]>();
     for (const k of kits) {
@@ -148,6 +169,21 @@ export default function InventarioTab({
       if (it.estadoConservacao && it.estadoConservacao.length <= 30) set.add(it.estadoConservacao);
     });
     return Array.from(set);
+  }, [itens]);
+
+  const localizacoesExistentes = useMemo(() => {
+    const set = new Set<string>([
+      'Armário / Sala TI',
+      'ACESSA',
+      'Secretaria',
+      'Sala dos Professores',
+      'Biblioteca',
+      'Laboratório'
+    ]);
+    itens.forEach((it) => {
+      if (it.localizacao && it.localizacao.trim()) set.add(it.localizacao.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [itens]);
 
   const itensFiltrados = useMemo(() => {
@@ -271,11 +307,15 @@ export default function InventarioTab({
   };
 
   const toggleSelectAll = () => {
-    if (selecionados.size === visiveis.length && visiveis.length > 0) {
+    if (selecionados.size >= visiveis.length && visiveis.length > 0) {
       setSelecionados(new Set());
     } else {
       setSelecionados(new Set(visiveis.map((v) => v.id)));
     }
+  };
+
+  const selecionarTodosFiltrados = () => {
+    setSelecionados(new Set(itensFiltrados.slice(0, 2000).map((v) => v.id)));
   };
 
   const toggleSelectOne = (id: string) => {
@@ -285,6 +325,122 @@ export default function InventarioTab({
       else next.add(id);
       return next;
     });
+  };
+
+  const itensSelecionadosLista = useMemo(
+    () => itens.filter((it) => selecionados.has(it.id)),
+    [itens, selecionados]
+  );
+
+  const abrirModalEdicaoMassa = (selecionarFiltradosSeVazio = false) => {
+    let targetIds = Array.from(selecionados);
+    if (targetIds.length === 0 && selecionarFiltradosSeVazio) {
+      const idsFiltrados = itensFiltrados.slice(0, 2000).map((it) => it.id);
+      if (idsFiltrados.length === 0) return;
+      setSelecionados(new Set(idsFiltrados));
+      targetIds = idsFiltrados;
+    }
+    if (targetIds.length === 0) return;
+
+    const firstSelected = itens.find((it) => it.id === targetIds[0]);
+    setLoteAlterarLocal(true);
+    setLoteLocalizacao(firstSelected?.localizacao || '');
+    setLoteAlterarObs(true);
+    setLoteObsModo('acrescentar');
+    setLoteObservacoes('');
+    setLoteAlterarStatus(false);
+    setLoteStatus(firstSelected?.statusEquipamento || 'Ativo');
+    setLoteAlterarCondicao(false);
+    setLoteCondicao(firstSelected?.estadoConservacao || 'Bom');
+    setLoteAlterarCategoria(false);
+    setLoteCategoria(firstSelected?.categoria || 'Notebook');
+    setLoteAlterarPerm(false);
+    setLoteUsoPerm(false);
+    setLoteLocalPerm('');
+    setLoteRespPerm('');
+    setLoteMotivoPerm('');
+    setErroLote('');
+    setModalLoteAberto(true);
+  };
+
+  const salvarEdicaoMassa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErroLote('');
+
+    const ids = Array.from(selecionados);
+    if (ids.length === 0) {
+      setErroLote('Nenhum equipamento selecionado.');
+      return;
+    }
+    if (
+      !loteAlterarLocal &&
+      !loteAlterarObs &&
+      !loteAlterarStatus &&
+      !loteAlterarCondicao &&
+      !loteAlterarCategoria &&
+      !loteAlterarPerm
+    ) {
+      setErroLote('Marque pelo menos um campo (Localização, Observações, Status, etc.) para aplicar.');
+      return;
+    }
+    if (loteAlterarLocal && !loteLocalizacao.trim()) {
+      setErroLote('Informe a nova localização ou desmarque a opção de alterar localização.');
+      return;
+    }
+    if (loteAlterarObs && loteObsModo === 'acrescentar' && !loteObservacoes.trim()) {
+      setErroLote('Digite o texto que deseja acrescentar nas observações.');
+      return;
+    }
+
+    const payload: Record<string, any> = { ids };
+    if (loteAlterarLocal) {
+      payload.localizacao = { modo: 'substituir', valor: loteLocalizacao.trim() };
+    }
+    if (loteAlterarObs) {
+      payload.observacoes = {
+        modo: loteObsModo,
+        valor: loteObsModo === 'limpar' ? '' : loteObservacoes.trim()
+      };
+    }
+    if (loteAlterarStatus) {
+      payload.statusEquipamento = loteStatus;
+    }
+    if (loteAlterarCondicao) {
+      payload.estadoConservacao = loteCondicao;
+    }
+    if (loteAlterarCategoria) {
+      payload.categoria = loteCategoria;
+    }
+    if (loteAlterarPerm) {
+      payload.usoPermanente = {
+        alterar: true,
+        ativo: loteUsoPerm,
+        localPermanente: loteLocalPerm.trim(),
+        responsavelPermanente: loteRespPerm.trim(),
+        motivoUsoPermanente: loteMotivoPerm.trim()
+      };
+    }
+
+    setSalvandoLote(true);
+    try {
+      const resp = await fetch('/api/equipamentos/itens/lote-editar', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setErroLote(data.error || 'Erro ao aplicar edição em massa.');
+        return;
+      }
+      setModalLoteAberto(false);
+      setSelecionados(new Set());
+      onAtualizado(`Alterações em massa aplicadas em ${data.modified ?? ids.length} equipamento(s).`);
+    } catch {
+      setErroLote('Erro de conexão ao salvar edição em massa.');
+    } finally {
+      setSalvandoLote(false);
+    }
   };
 
   return (
@@ -413,6 +569,18 @@ export default function InventarioTab({
               Kits de Equipamentos
               <span className="px-1.5 py-0.5 rounded-md bg-cyan-600 text-white text-[10px]">{totalKits}</span>
             </button>
+            {isOperador && !isSomenteLeitura && itensFiltrados.length > 0 && (
+              <button
+                type="button"
+                onClick={() => abrirModalEdicaoMassa(true)}
+                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-cyan-300" />
+                {selecionados.size > 0
+                  ? `Editar Selecionados (${selecionados.size})`
+                  : `Editar em Massa (${itensFiltrados.length})`}
+              </button>
+            )}
             {isOperador && !isSomenteLeitura && (
               <button
                 type="button"
@@ -484,17 +652,36 @@ export default function InventarioTab({
         {/* Barra de ação em lote */}
         {isOperador && !isSomenteLeitura && selecionados.size > 0 && (
           <div className="p-3 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-bold">
-              {selecionados.size} item(ns) selecionado(s)
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold">
+                {selecionados.size} item(ns) selecionado(s)
+              </span>
+              {itensFiltrados.length > selecionados.size && (
+                <button
+                  type="button"
+                  onClick={selecionarTodosFiltrados}
+                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[11px] font-bold border border-slate-700 cursor-pointer"
+                >
+                  Selecionar todos os {Math.min(itensFiltrados.length, 2000)} filtrados
+                </button>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => abrirModalEdicaoMassa(false)}
+                className="px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                Editar em Massa ({selecionados.size})
+              </button>
+              <button
+                type="button"
                 onClick={() => gerarEtiquetasPatrimonioPDF(itens.filter((it) => selecionados.has(it.id)))}
-                className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Imprimir Etiquetas ({selecionados.size})
+                Etiquetas
               </button>
               <button
                 type="button"
@@ -502,7 +689,7 @@ export default function InventarioTab({
                 onClick={() => aplicarStatusLote('Ativo')}
                 className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold cursor-pointer"
               >
-                Marcar Ativo
+                Ativo
               </button>
               <button
                 type="button"
@@ -510,7 +697,7 @@ export default function InventarioTab({
                 onClick={() => aplicarStatusLote('Manutenção')}
                 className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-bold cursor-pointer"
               >
-                Enviar Manutenção
+                Manutenção
               </button>
               <button
                 type="button"
@@ -518,12 +705,12 @@ export default function InventarioTab({
                 onClick={() => aplicarStatusLote('Inativo')}
                 className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-bold cursor-pointer"
               >
-                Marcar Inativo
+                Inativo
               </button>
               <button
                 type="button"
                 onClick={() => setSelecionados(new Set())}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold cursor-pointer"
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold cursor-pointer"
               >
                 Limpar
               </button>
@@ -993,6 +1180,306 @@ export default function InventarioTab({
                   className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                 >
                   {salvando ? 'Salvando...' : editandoId ? 'Salvar Alterações' : 'Cadastrar Equipamento'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Edição em Massa */}
+      {modalLoteAberto && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold flex items-center gap-2">
+                  <Edit3 className="w-4 h-4 text-cyan-300" />
+                  Editar Equipamentos em Massa ({selecionados.size})
+                </h3>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Marque apenas os campos que deseja alterar — os campos desmarcados continuam como estão em cada item.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalLoteAberto(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={salvarEdicaoMassa} className="p-5 overflow-y-auto space-y-4">
+              {erroLote && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800">
+                  {erroLote}
+                </div>
+              )}
+
+              {/* Preview dos itens selecionados */}
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[11px] font-extrabold text-slate-600 uppercase mb-1.5">
+                  Itens selecionados ({itensSelecionadosLista.length})
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                  {itensSelecionadosLista.slice(0, 12).map((it) => (
+                    <span
+                      key={it.id}
+                      className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-bold text-slate-700"
+                    >
+                      {it.nome}
+                      {it.patrimonio ? ` [${it.patrimonio}]` : ''}
+                    </span>
+                  ))}
+                  {itensSelecionadosLista.length > 12 && (
+                    <span className="px-2 py-0.5 rounded-md bg-cyan-50 border border-cyan-200 text-[11px] font-extrabold text-cyan-800">
+                      +{itensSelecionadosLista.length - 12} mais
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 1. Localização */}
+              <div className={`p-4 rounded-xl border transition-colors ${loteAlterarLocal ? 'border-cyan-300 bg-cyan-50/40' : 'border-slate-200 bg-slate-50/50'}`}>
+                <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={loteAlterarLocal}
+                    onChange={(e) => setLoteAlterarLocal(e.target.checked)}
+                    className="w-4 h-4 accent-cyan-600"
+                  />
+                  <MapPin className="w-4 h-4 text-cyan-700" />
+                  <span className="text-xs font-extrabold text-slate-900">Alterar Localização</span>
+                </label>
+                {loteAlterarLocal && (
+                  <div className="mt-3 space-y-2">
+                    <input
+                      type="text"
+                      value={loteLocalizacao}
+                      onChange={(e) => setLoteLocalizacao(e.target.value)}
+                      placeholder="Ex: Armário 2 / Sala TI, Carrinho B, ACESSA, Secretaria..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {localizacoesExistentes.slice(0, 10).map((loc) => (
+                        <button
+                          key={loc}
+                          type="button"
+                          onClick={() => setLoteLocalizacao(loc)}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                            loteLocalizacao === loc
+                              ? 'bg-cyan-600 text-white border-cyan-600'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-cyan-400'
+                          }`}
+                        >
+                          {loc}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Observações */}
+              <div className={`p-4 rounded-xl border transition-colors ${loteAlterarObs ? 'border-cyan-300 bg-cyan-50/40' : 'border-slate-200 bg-slate-50/50'}`}>
+                <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={loteAlterarObs}
+                    onChange={(e) => setLoteAlterarObs(e.target.checked)}
+                    className="w-4 h-4 accent-cyan-600"
+                  />
+                  <FileText className="w-4 h-4 text-cyan-700" />
+                  <span className="text-xs font-extrabold text-slate-900">Alterar Observações Técnicas</span>
+                </label>
+                {loteAlterarObs && (
+                  <div className="mt-3 space-y-2.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { id: 'acrescentar', label: 'Acrescentar às observações atuais' },
+                        { id: 'substituir', label: 'Substituir observações atuais' },
+                        { id: 'limpar', label: 'Limpar observações' }
+                      ].map((op) => (
+                        <button
+                          key={op.id}
+                          type="button"
+                          onClick={() => setLoteObsModo(op.id as any)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                            loteObsModo === op.id
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {op.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {loteObsModo !== 'limpar' ? (
+                      <textarea
+                        rows={3}
+                        value={loteObservacoes}
+                        onChange={(e) => setLoteObservacoes(e.target.value)}
+                        placeholder={
+                          loteObsModo === 'acrescentar'
+                            ? 'Ex: Carregador conferido em 28/12 · Atualizado sistema...'
+                            : 'Novo texto de observação para todos os itens selecionados...'
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                      />
+                    ) : (
+                      <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                        As observações técnicas dos {selecionados.size} item(ns) selecionado(s) serão apagadas.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Outros atributos opcionais */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3">
+                <div className="text-[11px] font-extrabold uppercase text-slate-500">
+                  Outros campos em massa (opcional)
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={loteAlterarStatus}
+                        onChange={(e) => setLoteAlterarStatus(e.target.checked)}
+                        className="w-4 h-4 accent-cyan-600"
+                      />
+                      Status
+                    </label>
+                    {loteAlterarStatus && (
+                      <select
+                        value={loteStatus}
+                        onChange={(e) => setLoteStatus(e.target.value as StatusEquipamento)}
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                      >
+                        {STATUS_EQUIPAMENTO_LIST.map((s) => (
+                          <option key={s} value={s}>{s}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={loteAlterarCondicao}
+                        onChange={(e) => setLoteAlterarCondicao(e.target.checked)}
+                        className="w-4 h-4 accent-cyan-600"
+                      />
+                      Condição
+                    </label>
+                    {loteAlterarCondicao && (
+                      <select
+                        value={loteCondicao}
+                        onChange={(e) => setLoteCondicao(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                      >
+                        {ESTADOS_CONSERVACAO_LIST.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={loteAlterarCategoria}
+                        onChange={(e) => setLoteAlterarCategoria(e.target.checked)}
+                        className="w-4 h-4 accent-cyan-600"
+                      />
+                      Categoria
+                    </label>
+                    {loteAlterarCategoria && (
+                      <select
+                        value={loteCategoria}
+                        onChange={(e) => setLoteCategoria(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                      >
+                        {categoriasDisponiveis.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                {/* Uso Permanente em lote */}
+                <div className="pt-2 border-t border-slate-200 space-y-2">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={loteAlterarPerm}
+                      onChange={(e) => setLoteAlterarPerm(e.target.checked)}
+                      className="w-4 h-4 accent-amber-600"
+                    />
+                    Alterar Uso Permanente / Fixo
+                  </label>
+                  {loteAlterarPerm && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
+                      <label className="flex items-center gap-2 text-xs font-extrabold text-amber-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={loteUsoPerm}
+                          onChange={(e) => setLoteUsoPerm(e.target.checked)}
+                          className="w-4 h-4 accent-amber-600"
+                        />
+                        Manter alocados em Uso Permanente (desmarque para liberar todos para empréstimo)
+                      </label>
+                      {loteUsoPerm && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={loteLocalPerm}
+                            onChange={(e) => setLoteLocalPerm(e.target.value)}
+                            placeholder="Sala / Setor Fixo (ex: Sala 09)"
+                            className="px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs text-slate-900"
+                          />
+                          <input
+                            type="text"
+                            value={loteRespPerm}
+                            onChange={(e) => setLoteRespPerm(e.target.value)}
+                            placeholder="Responsável Fixo"
+                            className="px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs text-slate-900"
+                          />
+                          <input
+                            type="text"
+                            value={loteMotivoPerm}
+                            onChange={(e) => setLoteMotivoPerm(e.target.value)}
+                            placeholder="Motivo da alocação"
+                            className="sm:col-span-2 px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs text-slate-900"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalLoteAberto(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvandoLote}
+                  className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {salvandoLote ? 'Aplicando...' : `Aplicar em ${selecionados.size} item(ns)`}
                 </button>
               </div>
             </form>

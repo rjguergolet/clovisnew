@@ -966,6 +966,142 @@ export function registerEquipamentosRoutes(app: express.Express, deps: RegisterE
     }
   });
 
+  app.post('/api/equipamentos/itens/lote-editar', async (req, res) => {
+    try {
+      const user = await requireAuthUser(req, res);
+      if (!user || !ensureOperador(user, res)) return;
+
+      const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const ids = Array.from(new Set(rawIds.map((x) => cleanStr(x, 128)).filter(Boolean)));
+      if (ids.length === 0 || ids.length > 2000) {
+        return res.status(400).json({ error: 'Selecione entre 1 e 2000 equipamentos para edição em massa.' });
+      }
+
+      const body = req.body || {};
+      const fixedSet: Record<string, any> = {};
+
+      if (body.localizacao !== undefined && body.localizacao !== null) {
+        const locVal =
+          typeof body.localizacao === 'object' ? body.localizacao.valor : body.localizacao;
+        fixedSet.localizacao = cleanStr(locVal, 200);
+      }
+
+      if (body.categoria !== undefined && body.categoria !== null && cleanStr(body.categoria, 100)) {
+        fixedSet.categoria = cleanStr(body.categoria, 100);
+      }
+
+      if (body.estadoConservacao !== undefined && body.estadoConservacao !== null && cleanStr(body.estadoConservacao, 200)) {
+        fixedSet.estadoConservacao = cleanStr(body.estadoConservacao, 200);
+      }
+
+      if (body.statusEquipamento !== undefined && body.statusEquipamento !== null && String(body.statusEquipamento).trim()) {
+        fixedSet.statusEquipamento = normalizarStatusEquipamento(body.statusEquipamento);
+      }
+
+      if (body.usoPermanente && typeof body.usoPermanente === 'object' && body.usoPermanente.alterar === true) {
+        const ativoPerm = Boolean(body.usoPermanente.ativo);
+        fixedSet.usoPermanente = ativoPerm;
+        if (ativoPerm) {
+          if (body.usoPermanente.localPermanente !== undefined) {
+            fixedSet.localPermanente = cleanStr(body.usoPermanente.localPermanente, 200);
+          }
+          if (body.usoPermanente.responsavelPermanente !== undefined) {
+            fixedSet.responsavelPermanente = cleanStr(body.usoPermanente.responsavelPermanente, 200);
+          }
+          if (body.usoPermanente.motivoUsoPermanente !== undefined) {
+            fixedSet.motivoUsoPermanente = cleanStr(body.usoPermanente.motivoUsoPermanente, 500);
+          }
+        } else {
+          fixedSet.localPermanente = '';
+          fixedSet.responsavelPermanente = '';
+          fixedSet.motivoUsoPermanente = '';
+        }
+      }
+
+      let obsCfg: { modo: 'substituir' | 'acrescentar' | 'limpar'; valor: string } | null = null;
+      if (body.observacoes && typeof body.observacoes === 'object') {
+        const modoRaw = String(body.observacoes.modo || 'substituir').toLowerCase();
+        const modo =
+          modoRaw === 'acrescentar'
+            ? 'acrescentar'
+            : modoRaw === 'limpar'
+            ? 'limpar'
+            : 'substituir';
+        const valor = cleanStr(body.observacoes.valor, 1500);
+        if (modo === 'acrescentar' && !valor) {
+          return res.status(400).json({ error: 'Informe o texto a acrescentar nas observações.' });
+        }
+        obsCfg = { modo, valor };
+        if (modo === 'substituir') {
+          fixedSet.observacoes = valor;
+        } else if (modo === 'limpar') {
+          fixedSet.observacoes = '';
+        }
+      } else if (typeof body.observacoes === 'string') {
+        fixedSet.observacoes = cleanStr(body.observacoes, 1500);
+      }
+
+      const hasAppendObs = obsCfg?.modo === 'acrescentar';
+      if (Object.keys(fixedSet).length === 0 && !hasAppendObs) {
+        return res.status(400).json({ error: 'Selecione ao menos um campo para alterar em massa.' });
+      }
+
+      const now = new Date().toISOString();
+      const db = await getDatabase();
+      let ops: any[] = [];
+
+      if (hasAppendObs && obsCfg) {
+        const itensAtuais = await loadAllItensCached();
+        const mapaItens = new Map(itensAtuais.map((it) => [it.id, it]));
+        ops = ids.map((id: string) => {
+          const atual = mapaItens.get(id);
+          const obsAnterior = cleanStr(atual?.observacoes, 1500);
+          const novaObs = obsAnterior
+            ? obsAnterior.toLowerCase().includes(obsCfg!.valor.toLowerCase())
+              ? obsAnterior
+              : `${obsAnterior}\n${obsCfg!.valor}`.slice(0, 1500)
+            : obsCfg!.valor;
+          return {
+            updateOne: {
+              filter: buildDocumentQuery(id),
+              update: {
+                $set: {
+                  ...fixedSet,
+                  observacoes: novaObs,
+                  updatedAt: now
+                }
+              }
+            }
+          };
+        });
+      } else {
+        ops = ids.map((id: string) => ({
+          updateOne: {
+            filter: buildDocumentQuery(id),
+            update: { $set: { ...fixedSet, updatedAt: now } }
+          }
+        }));
+      }
+
+      let modifiedTotal = 0;
+      for (let i = 0; i < ops.length; i += 500) {
+        const r = await db.collection(COL_ITENS).bulkWrite(ops.slice(i, i + 500), { ordered: false });
+        modifiedTotal += r.modifiedCount || r.matchedCount || 0;
+      }
+      invalidateItensCache();
+      invalidateKitsCache();
+
+      res.json({
+        ok: true,
+        totalSolicitados: ids.length,
+        modified: modifiedTotal || ids.length
+      });
+    } catch (err: any) {
+      console.error('[Equipamentos] Erro no lote-editar:', err);
+      res.status(500).json({ error: 'Erro ao editar equipamentos em massa.' });
+    }
+  });
+
   // =========================================================
   // 3. KITS DE EQUIPAMENTOS (CRUD COM COMPOSIÇÃO REAL)
   // =========================================================
