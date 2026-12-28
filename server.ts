@@ -127,8 +127,30 @@ import {
 } from './src/modules/calendarioEscolar2026.ts';
 import { formatarSerieExibicao } from './src/modules/documentosTypes.ts';
 
+function findEnvValueInsensitive(names: string[]): string {
+  for (const name of names) {
+    const direct = process.env[name];
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  }
+  const wanted = new Set(names.map((n) => n.toUpperCase()));
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === 'string' && value.trim() && wanted.has(key.trim().toUpperCase())) {
+      return value.trim();
+    }
+  }
+  return '';
+}
+
 function getAuthSecret(): string {
-  return String(process.env.SESSION_SECRET || '').trim();
+  const explicit = findEnvValueInsensitive(['SESSION_SECRET', 'AUTH_SECRET', 'JWT_SECRET']);
+  if (explicit) return explicit;
+  // Derivação determinística via HMAC-SHA256 sobre MONGODB_URI (segredo privado do servidor)
+  // evita bloqueio de login em ambientes serverless caso SESSION_SECRET ainda não tenha propagado.
+  const mongoUri = findEnvValueInsensitive(['MONGODB_URI']);
+  if (mongoUri) {
+    return crypto.createHmac('sha256', mongoUri).update('clovis-session-signing-key-v1').digest('hex');
+  }
+  return '';
 }
 
 let sharedGeminiClient: GoogleGenAI | null = null;
@@ -2813,16 +2835,18 @@ export function createApp(): express.Express {
 
   // Health Check & Status da Conexão (executa ping real no cluster sem expor detalhes internos)
   app.get('/api/health', async (_req, res) => {
-    const hasSessionSecret = Boolean(getAuthSecret());
-    const hasMongoUri = Boolean(String(process.env.MONGODB_URI || '').trim());
+    const hasExplicitSessionSecret = Boolean(findEnvValueInsensitive(['SESSION_SECRET', 'AUTH_SECRET', 'JWT_SECRET']));
+    const hasAuthSecret = Boolean(getAuthSecret());
+    const hasMongoUri = Boolean(findEnvValueInsensitive(['MONGODB_URI']));
     try {
       await pingDatabase(3000);
       res.json({
-        status: hasSessionSecret ? 'ok' : 'warning',
+        status: hasAuthSecret ? 'ok' : 'warning',
         connected: true,
         configured: {
           mongodb: hasMongoUri,
-          sessionSecret: hasSessionSecret
+          sessionSecret: hasExplicitSessionSecret,
+          authReady: hasAuthSecret
         }
       });
     } catch {
@@ -2831,7 +2855,8 @@ export function createApp(): express.Express {
         connected: false,
         configured: {
           mongodb: hasMongoUri,
-          sessionSecret: hasSessionSecret
+          sessionSecret: hasExplicitSessionSecret,
+          authReady: hasAuthSecret
         }
       });
     }
@@ -2841,7 +2866,7 @@ export function createApp(): express.Express {
   app.post('/api/auth/login', async (req, res) => {
     if (!getAuthSecret()) {
       return res.status(500).json({
-        error: 'Variável de ambiente SESSION_SECRET não configurada no servidor. Adicione SESSION_SECRET na hospedagem (ex.: Vercel) e faça um novo deploy.'
+        error: 'Variáveis de ambiente MONGODB_URI e SESSION_SECRET não configuradas no servidor.'
       });
     }
     const { email, password } = req.body || {};
