@@ -14,6 +14,11 @@ let client: MongoClient | null = null;
 let dbInstance: Db | null = null;
 let connectionPromise: Promise<Db> | null = null;
 
+function resetConnectionState() {
+  dbInstance = null;
+  connectionPromise = null;
+}
+
 /**
  * Conecta ao MongoDB Atlas usando o driver oficial 'mongodb'
  * com pool de conexão singleton e reconexão automática resiliente
@@ -30,13 +35,23 @@ export async function getDatabase(): Promise<Db> {
   connectionPromise = (async () => {
     try {
       if (!client) {
+        const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
         client = new MongoClient(uri, {
           serverSelectionTimeoutMS: 8000,
           connectTimeoutMS: 10000,
           maxPoolSize: 20,
-          minPoolSize: 2,
+          minPoolSize: isServerless ? 0 : 2,
+          maxIdleTimeMS: 60000,
           retryWrites: true,
           w: 'majority'
+        });
+
+        client.on('close', () => {
+          resetConnectionState();
+        });
+        client.on('topologyClosed', () => {
+          resetConnectionState();
+          client = null;
         });
       }
 
@@ -46,14 +61,35 @@ export async function getDatabase(): Promise<Db> {
       ensurePerformanceIndexes(dbInstance).catch(() => {});
       return dbInstance;
     } catch (err: any) {
-      connectionPromise = null;
-      dbInstance = null;
+      resetConnectionState();
       console.error('[MongoDB Atlas] Erro de conexão ao cluster Atlas:', err?.message || err);
       throw err;
     }
   })();
 
   return connectionPromise;
+}
+
+/**
+ * Executa um ping real no cluster MongoDB Atlas com timeout e reinicia o pool em caso de falha de socket.
+ */
+export async function pingDatabase(timeoutMs = 3500): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const db = await getDatabase();
+    await Promise.race([
+      db.command({ ping: 1 }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timeout ao verificar conexão com MongoDB Atlas')), timeoutMs);
+      })
+    ]);
+    return true;
+  } catch (err) {
+    resetConnectionState();
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 let indexesEnsured = false;

@@ -319,7 +319,7 @@ export default function CentralBuscaAtivaModal({
                 onChange={(e) => setVerHistoricoAnterior(e.target.checked)}
                 className="rounded text-blue-700"
               />
-              <span>Ver contatos anteriores (2026)</span>
+              <span>Ver contatos de anos anteriores</span>
             </label>
           </div>
         </div>

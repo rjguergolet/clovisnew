@@ -97,7 +97,7 @@ async function extractPdfTextFromBuffer(buffer: Buffer): Promise<string> {
   return '';
 }
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { getDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached, patchCollectionCacheItem, removeCollectionCacheItem } from './src/server/mongodb.ts';
+import { getDatabase, pingDatabase, getDocs, getDoc, getDocFresh, setDoc, addDoc, updateDoc, deleteDoc, countDocs, executeBatch, prewarmCache, formatMongoDoc, searchAlunosInDb, resolveCollectionName, getCollectionAliases, registerDbChangeListener, buildDocumentQuery, invalidateCollectionCache, isCollectionCached, patchCollectionCacheItem, removeCollectionCacheItem } from './src/server/mongodb.ts';
 import { registerEquipamentosRoutes, ensureEquipamentosBaseSeeded } from './src/server/equipamentosRoutes.ts';
 import { registerRadarComportamentalRoutes } from './src/server/radarComportamentalRoutes.ts';
 import { parseBoletimSEDText, limparNomeDisciplina, mesclarDisciplinaBoletim } from './src/modules/boletimPdfParser.ts';
@@ -2807,10 +2807,10 @@ export function createApp(): express.Express {
   // ROTAS DE API DO BANCO DE DADOS (MONGODB ATLAS)
   // ==========================================
 
-  // Health Check & Status da Conexão
+  // Health Check & Status da Conexão (executa ping real no cluster sem expor detalhes internos)
   app.get('/api/health', async (_req, res) => {
     try {
-      await getDatabase();
+      await pingDatabase(3000);
       res.json({
         status: 'ok',
         connected: true
@@ -4060,7 +4060,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 }`;
 
           let aiResponse: any = null;
-          const boletimModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+          const boletimModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
           for (const modeloBoletim of boletimModels) {
             try {
               if (fileBase64) {
@@ -10407,8 +10407,8 @@ ${estagioDesejado && estagioDesejado !== 'auto' ? `O operador solicitou explicit
 `;
 
       const modelosDisponiveis = sortCandidatesByHealth([
-        { model: 'gemini-helium' },
-        { model: 'gemini-3.5-flash-lite' }
+        { model: 'gemini-3.5-flash-lite' },
+        { model: 'gemini-helium' }
       ]).map(c => c.model);
       let jsonResult: any;
       let sucesso = false;
@@ -10506,10 +10506,7 @@ ${estagioDesejado && estagioDesejado !== 'auto' ? `O operador solicitou explicit
         return res.status(400).json({ error: 'Dados do estudante são obrigatórios para a elaboração do parecer.' });
       }
 
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      const ai = apiKey
-        ? new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } })
-        : null;
+      const ai = getSharedGeminiClient();
 
       const limparNomeAutorIA = (raw: any, item?: any): string => {
         const candid = [item?.autor_nome, item?.autor_criacao?.nome, raw, item?.usuario, item?.autor];
@@ -10826,26 +10823,26 @@ ${anotacoesExtras ? `\n5. REGISTROS HISTÓRICOS COMPLEMENTARES (2025/2026, OFÍC
 ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto}` : ''}
 --- FIM DO DOSSIÊ ---`;
 
-      const modelosDisponiveis = sortCandidatesByHealth([
-        { model: 'gemini-helium' },
-        { model: 'gemini-3.5-flash-lite' }
-      ]).map(c => c.model);
+      const candidatosParecer = sortCandidatesByHealth([
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const },
+        { model: 'gemini-helium', thinkingLevel: 'low' as const }
+      ]);
       let textoGerado = '';
 
       if (ai) {
-        for (const modelo of modelosDisponiveis) {
+        for (const cand of candidatosParecer) {
           if (textoGerado && textoGerado.length > 50) break;
           try {
             const interaction = await withGeminiTimeout(
               ai.interactions.create({
-                model: modelo,
+                model: cand.model,
                 system_instruction: systemInstruction,
                 input: promptUser,
-                generation_config: { thinking_level: 'low' },
+                generation_config: { thinking_level: cand.thinkingLevel },
                 store: false
               } as any),
               25000,
-              modelo
+              cand.model
             );
 
             const txt = String((interaction as any)?.output_text || '').trim();
@@ -10854,7 +10851,7 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
               break;
             }
           } catch (apiErr: any) {
-            console.warn(`[API AI Parecer Pedagógico] Modelo ${modelo} falhou: ${apiErr.message}`);
+            console.warn(`[API AI Parecer Pedagógico] Modelo ${cand.model} falhou: ${apiErr.message}`);
           }
         }
       }
@@ -10982,8 +10979,8 @@ ${resumoDossieTexto ? `\n• Síntese Integrada do Dossiê:\n${resumoDossieTexto
         });
       }
 
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      if (!apiKey) {
+      const ai = getSharedGeminiClient();
+      if (!ai) {
         return res.status(503).json({
           error: 'Chave da API Gemini não configurada no servidor (GEMINI_API_KEY).'
         });
@@ -11178,14 +11175,9 @@ ${resumoAeePartes.length > 0 ? resumoAeePartes.join('\n') : 'Nenhum documento AE
 
 Data de emissão: ${new Date().toLocaleDateString('pt-BR')} | Solicitado por: ${realUser.nome || realUser.email} (${realUser.realRole})`;
 
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-      });
-
       const candidatosRel = sortCandidatesByHealth([
-        { model: 'gemini-helium', thinkingLevel: 'low' as const, timeoutMs: 30000 },
-        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const, timeoutMs: 25000 }
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const, timeoutMs: 25000 },
+        { model: 'gemini-helium', thinkingLevel: 'low' as const, timeoutMs: 30000 }
       ]);
 
       let relatorioTexto = '';
@@ -11381,7 +11373,7 @@ Processe o áudio em anexo, diferencie todas as vozes e retorne o JSON estrutura
 
       let responseText = '';
       let lastAudioErr: any = null;
-      for (const modeloAudio of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+      for (const modeloAudio of ['gemini-3.5-flash-lite', 'gemini-helium']) {
         try {
           const response = await ai.models.generateContent({
             model: modeloAudio,
@@ -11614,10 +11606,10 @@ ${String(notasBrutas).trim()}`;
         return { textoAtaLimpo, resumoLimpo };
       };
 
-      // Prioriza gemini-3.5-flash-lite e gemini-helium (alta vazão, estabilidade e velocidade)
+      // Prioriza gemini-3.5-flash-lite e gemini-helium (gratuitos, alta vazão, estabilidade e velocidade)
       const ataCandidatesBase: Array<{ model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = [
-        { model: 'gemini-helium', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
-        { model: 'gemini-3.5-flash-lite', timeoutMs: 18000 }
+        { model: 'gemini-3.5-flash-lite', timeoutMs: 18000 },
+        { model: 'gemini-helium', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 }
       ];
       const ataCandidates = sortCandidatesByHealth(ataCandidatesBase);
 
@@ -12822,10 +12814,7 @@ Você deve responder ESTRITAMENTE em formato JSON com o seguinte schema:
         anoLetivoAlvo = anoVigFallback
       } = req.body;
 
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      const ai = apiKey
-        ? new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } })
-        : null;
+      const ai = getSharedGeminiClient();
 
       const totalMatriculados = Number(estatisticas.total || (Array.isArray(chamadaHoje) ? chamadaHoje.length : 0));
       const totalPresentes = Number(estatisticas.presentes || 0);
@@ -12918,7 +12907,7 @@ ${JSON.stringify(amostraEstudantes, null, 2)}
 
 Analise os padrões comportamentais, destaque a 3ª métrica de faltas efetivas e projete os planos de ação preventiva para ${anoLetivoAlvo}.`;
 
-          for (const modeloAnalise of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+          for (const modeloAnalise of ['gemini-3.5-flash-lite', 'gemini-helium']) {
             try {
               const response = await ai.models.generateContent({
                 model: modeloAnalise,
@@ -12980,8 +12969,8 @@ Analise os padrões comportamentais, destaque a 3ª métrica de faltas efetivas 
       if (['PROFESSOR', 'PROF_AEE', 'PROF_RECOMPOSICAO'].includes(realUser.realRole)) {
         return res.status(403).json({ error: 'Acesso negado: análise de Busca Ativa restrita à Gestão, PAAC e Secretaria.' });
       }
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      if (!apiKey) {
+      const ai = getSharedGeminiClient();
+      if (!ai) {
         return res.status(503).json({
           error: 'Chave da API Gemini não configurada no servidor.',
           details: 'Verifique a variável GEMINI_API_KEY em Settings > Secrets.'
@@ -12996,13 +12985,6 @@ Analise os padrões comportamentais, destaque a 3ª métrica de faltas efetivas 
         ensinoFundamental = {},
         ensinoMedio = {}
       } = req.body || {};
-
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: { 'User-Agent': 'aistudio-build' }
-        }
-      });
 
       const itemBuscaAtivaSchema = {
         type: Type.OBJECT,
@@ -13098,7 +13080,7 @@ Analise os padrões comportamentais, destaque a 3ª métrica de faltas efetivas 
 
       let rawText = '';
       let lastSegErr: any = null;
-      for (const modeloSeg of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+      for (const modeloSeg of ['gemini-3.5-flash-lite', 'gemini-helium']) {
         try {
           const response = await ai.models.generateContent({
             model: modeloSeg,
@@ -13209,10 +13191,7 @@ Regras obrigatórias:
         tomComunicado = 'acolhedor'
       } = req.body || {};
 
-      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      const ai = apiKey
-        ? new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } })
-        : null;
+      const ai = getSharedGeminiClient();
 
       let mensagemGerada = '';
       let origem: 'gemini' | 'fallback' = 'fallback';
@@ -13244,7 +13223,7 @@ REGRAS ESTRITAS (INVIOLÁVEIS):
 - Alertas de Reincidência / Faltas Consecutivas (mencionar orientação geral sem expor nome individual com estigma): ${JSON.stringify(faltasConsecutivasAlerta)}
 - Alertas de Reincidência / Atrasos em Dias Seguidos (mencionar acolhimento perguntando às famílias se houve algum imprevisto, sem expor nome com estigma): ${JSON.stringify(atrasosConsecutivosAlerta)}`;
 
-          for (const modeloMsg of ['gemini-helium', 'gemini-3.5-flash-lite']) {
+          for (const modeloMsg of ['gemini-3.5-flash-lite', 'gemini-helium']) {
             try {
               const response = await ai.models.generateContent({
                 model: modeloMsg,

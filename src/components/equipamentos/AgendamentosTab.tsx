@@ -243,7 +243,7 @@ export default function AgendamentosTab({
   // Calendário mensal (SubAba 'todos')
   const calendarioData = useMemo(() => {
     const [anoStr, mesStr] = mesCalendario.split('-');
-    const ano = Number(anoStr) || 2026;
+    const ano = Number(anoStr) || new Date().getFullYear();
     const mesIdx = (Number(mesStr) || 1) - 1;
     const primeiroDia = new Date(Date.UTC(ano, mesIdx, 1));
     const ultimoDia = new Date(Date.UTC(ano, mesIdx + 1, 0));

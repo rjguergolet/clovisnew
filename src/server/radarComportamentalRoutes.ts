@@ -1623,6 +1623,9 @@ const RADAR_AI_RESPONSE_SCHEMA = {
 
 function extrairTextoInteraction(interaction: any): string {
   if (!interaction) return '';
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
   if (Array.isArray(interaction.outputs)) {
     const textos = interaction.outputs
       .filter((out: any) => out && out.type === 'text' && typeof out.text === 'string')
@@ -1686,7 +1689,9 @@ export function registerRadarComportamentalRoutes(
       const acesso = await validarPermissaoRadar(req, res);
       if (!acesso) return;
 
-      const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+      const apiKey = String(
+        process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.API_KEY || ''
+      ).trim();
       if (!apiKey) {
         return res.status(503).json({
           error: 'Chave GEMINI_API_KEY não configurada no servidor. Configure a variável de ambiente para habilitar a análise de IA.'
@@ -1842,24 +1847,45 @@ REGRAS ESTRITAS:
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
       });
 
-      const interaction = await (ai as any).interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        system_instruction: systemInstruction,
-        input: promptUsuario,
-        generation_config: {
-          temperature: 0.25,
-          max_output_tokens: 4096
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: RADAR_AI_RESPONSE_SCHEMA
-        }
-      });
+      const candidatosRadar: Array<{ model: string; thinkingLevel: 'minimal' | 'low' }> = [
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' },
+        { model: 'gemini-helium', thinkingLevel: 'low' }
+      ];
 
-      const rawText = extrairTextoInteraction(interaction);
+      let rawText = '';
+      let modeloUsado = candidatosRadar[0].model;
+      let ultimoErro: any = null;
+
+      for (const cand of candidatosRadar) {
+        try {
+          const interaction = await (ai as any).interactions.create({
+            model: cand.model,
+            store: false,
+            system_instruction: systemInstruction,
+            input: promptUsuario,
+            generation_config: {
+              thinking_level: cand.thinkingLevel
+            },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: RADAR_AI_RESPONSE_SCHEMA
+            }
+          });
+          const candidateText = extrairTextoInteraction(interaction);
+          if (candidateText) {
+            rawText = candidateText;
+            modeloUsado = cand.model;
+            break;
+          }
+        } catch (mErr: any) {
+          ultimoErro = mErr;
+          console.warn(`[Radar Comportamental IA] Modelo ${cand.model} falhou:`, mErr?.message || mErr);
+        }
+      }
+
       if (!rawText) {
+        if (ultimoErro) throw ultimoErro;
         return res.status(502).json({
           error: 'O modelo de IA retornou uma resposta vazia. Tente novamente em instantes.'
         });
@@ -1897,7 +1923,7 @@ REGRAS ESTRITAS:
 
       return res.json({
         geradoEm: new Date().toISOString(),
-        modelo: 'gemini-helium',
+        modelo: modeloUsado,
         escopo: { segmento, turma, tutor, foco, alunoRa: alunoRa || null },
         anoAtual: base.anoAtual,
         anoAnterior: base.anoAnterior,
