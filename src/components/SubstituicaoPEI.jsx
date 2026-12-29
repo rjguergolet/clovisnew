@@ -793,10 +793,37 @@ export default function SubstituicaoPEI() {
   // Escutar eventos de exclusão universal e atualização de docentes/horários para sincronia instantânea com a aba Horários
   useEffect(() => {
     const handleEntityDeleted = () => {
-      const cached = localStorage.getItem('clovis_cadastro_professores');
-      if (cached) {
-        try { setCadastroProfessores(JSON.parse(cached)); } catch (err) {}
-      }
+      getDoc(doc(db, 'config_escola', 'cadastro_professores')).then((snap) => {
+        if (snap.exists() && Array.isArray(snap.data()?.professores)) {
+          const profsComArea = snap.data().professores
+            .filter(p => p && isRealProfessorName(p.nome))
+            .map(p => ({
+              ...p,
+              area: normalizarArea(p.area || encontrarAreaDisciplina(p.disciplina)),
+              turno: p.turno || 'INTEGRAL'
+            }));
+          setCadastroProfessores(profsComArea);
+          try {
+            (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsComArea) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea)));
+          } catch (err) {}
+        }
+      }).catch(() => {
+        const cached = localStorage.getItem('clovis_cadastro_professores');
+        if (cached) {
+          try { setCadastroProfessores(JSON.parse(cached)); } catch (err) {}
+        }
+      });
+
+      getDoc(doc(db, 'config_escola', 'cadastros_base')).then((snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setCadastrosCustom({
+            turmas: Array.isArray(data.turmas) ? data.turmas : [],
+            professores: Array.isArray(data.professores) ? data.professores : [],
+            salas: Array.isArray(data.salas) ? data.salas : []
+          });
+        }
+      }).catch(() => {});
     };
 
     const handleTeachersUpdated = (e) => {

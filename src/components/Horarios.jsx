@@ -545,10 +545,24 @@ export default function Horarios() {
         }
       }).catch(() => {});
 
-      const cachedProfs = localStorage.getItem('clovis_cadastro_professores');
-      if (cachedProfs) {
-        try { setCadastroProfessores(JSON.parse(cachedProfs)); } catch (e) {}
-      }
+      const cadProfRef = doc(db, 'config_escola', 'cadastro_professores');
+      getDoc(cadProfRef).then((snap) => {
+        if (snap.exists() && Array.isArray(snap.data()?.professores)) {
+          const profsComArea = snap.data().professores.map(p => ({
+            ...p,
+            area: normalizarArea(p.area || encontrarAreaDisciplina(p.disciplina))
+          }));
+          setCadastroProfessores(profsComArea);
+          try {
+            (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsComArea) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsComArea)));
+          } catch (e) {}
+        }
+      }).catch(() => {
+        const cachedProfs = localStorage.getItem('clovis_cadastro_professores');
+        if (cachedProfs) {
+          try { setCadastroProfessores(JSON.parse(cachedProfs)); } catch (e) {}
+        }
+      });
     };
 
     const handleTeachersUpdated = (e) => {
@@ -1077,26 +1091,59 @@ export default function Horarios() {
   }, [cadastrosCustom.turmas, horarios]);
 
   const listaProfessores = useMemo(() => {
-    const setP = new Set();
-    (cadastroProfessores || []).forEach(p => isRealProfessorName(p?.nome) && setP.add(String(p.nome).trim()));
-    (cadastrosCustom.professores || []).forEach(p => isRealProfessorName(p) && setP.add(String(p).trim()));
-    horarios.forEach(h => isRealProfessorName(h?.professor) && setP.add(String(h.professor).trim()));
-    return Array.from(setP).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const byNorm = new Map();
+    const register = (raw) => {
+      if (!isRealProfessorName(raw)) return;
+      const clean = String(raw).replace(/\s+/g, ' ').trim();
+      const key = normalizeTeacherName(clean);
+      if (!key) return;
+      if (!byNorm.has(key)) {
+        byNorm.set(key, clean);
+      }
+    };
+    // Prioridade: nomes ativos na grade > cadastro_professores > cadastros_base
+    horarios.forEach(h => register(h?.professor));
+    (cadastroProfessores || []).forEach(p => register(p?.nome));
+    (cadastrosCustom.professores || []).forEach(p => register(p));
+    return Array.from(byNorm.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [cadastroProfessores, cadastrosCustom.professores, horarios]);
 
   const salvarCadastroProfessores = async (novosProfs) => {
-    const profsFormatados = novosProfs.map(p => ({
-      ...p,
-      area: normalizarArea(p.area || encontrarAreaDisciplina(p.disciplina))
-    }));
+    const dedupMap = new Map();
+    (novosProfs || []).forEach((p) => {
+      const nomeLimpo = String(p?.nome || '').replace(/\s+/g, ' ').trim();
+      const key = normalizeTeacherName(nomeLimpo);
+      if (!key) return;
+      const formatted = {
+        ...p,
+        nome: nomeLimpo,
+        area: normalizarArea(p.area || encontrarAreaDisciplina(p.disciplina))
+      };
+      if (!dedupMap.has(key)) {
+        dedupMap.set(key, formatted);
+      }
+    });
+    const profsFormatados = Array.from(dedupMap.values()).sort((a, b) =>
+      String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR')
+    );
     setCadastroProfessores(profsFormatados);
     (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', profsFormatados) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(profsFormatados)));
 
-    // Manter sincronizado o array simples de nomes em cadastros_base
-    const nomesNovos = profsFormatados.map(p => p.nome);
+    // Manter sincronizado o array simples de nomes em cadastros_base sem ressuscitar nomes antigos/duplicados
+    const baseNamesByNorm = new Map();
+    profsFormatados.forEach((p) => {
+      const k = normalizeTeacherName(p.nome);
+      if (k && !baseNamesByNorm.has(k)) baseNamesByNorm.set(k, p.nome);
+    });
+    (horarios || []).forEach((h) => {
+      if (!isRealProfessorName(h?.professor)) return;
+      const n = String(h.professor).replace(/\s+/g, ' ').trim();
+      const k = normalizeTeacherName(n);
+      if (k && !baseNamesByNorm.has(k)) baseNamesByNorm.set(k, n);
+    });
     const baseAtualizada = {
       ...cadastrosCustom,
-      professores: Array.from(new Set([...(cadastrosCustom.professores || []), ...nomesNovos]))
+      professores: Array.from(baseNamesByNorm.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'))
     };
     setCadastrosCustom(baseAtualizada);
 
@@ -3029,22 +3076,37 @@ export default function Horarios() {
     }
   };
 
+  const matchesProfessorRow = (candidateName, targetName) => {
+    const nCand = normalizeTeacherName(candidateName);
+    const nTarg = normalizeTeacherName(targetName);
+    if (!nCand || !nTarg) return false;
+    if (nCand === nTarg) return true;
+    // Se existir outro docente na lista cujo nome completo contém targetName (ex: BERNARDO vs BERNARDO ALCANTARILHA NETO),
+    // exige correspondência exata para não misturar nem excluir o docente de nome completo
+    const temNomeMaisCompletoNaLista = (listaProfessores || []).some((outro) => {
+      const nOutro = normalizeTeacherName(outro);
+      return nOutro && nOutro !== nTarg && nOutro.length > nTarg.length && nOutro.includes(nTarg);
+    });
+    if (temNomeMaisCompletoNaLista) return false;
+    return isSameProfessor(candidateName, targetName);
+  };
+
   const handleExcluirProfessorCascata = (profNome) => {
     if (!podeExcluir() && !podeEditar) {
       notificar('Permissão negada: Apenas Diretor e Vice-Diretor podem excluir docentes.', 'warning');
       return;
     }
-    const afetadas = horarios.filter(h => isSameProfessor(h.professor, profNome) || h.professor === profNome);
+    const afetadas = horarios.filter(h => matchesProfessorRow(h.professor, profNome));
     abrirConfirmacao({
       title: 'Excluir Docente em Cascata',
       message: `Deseja excluir "${profNome}" do cadastro e remover suas ${afetadas.length} aula(s) da grade ${anoGrade}?`,
       confirmLabel: 'Excluir Docente e Aulas',
       variant: 'danger',
       onConfirm: async () => {
-        const novosProfs = (cadastroProfessores || []).filter(p => !isSameProfessor(p.nome, profNome) && p.nome !== profNome);
+        const novosProfs = (cadastroProfessores || []).filter(p => !matchesProfessorRow(p.nome, profNome));
         const baseAtualizada = {
           ...cadastrosCustom,
-          professores: (cadastrosCustom.professores || []).filter(p => !isSameProfessor(p, profNome) && p !== profNome)
+          professores: (cadastrosCustom.professores || []).filter(p => !matchesProfessorRow(p, profNome))
         };
         setCadastroProfessores(novosProfs);
         setCadastrosCustom(baseAtualizada);
@@ -3056,7 +3118,7 @@ export default function Horarios() {
         } catch (e) {}
 
         const idsRemovidos = afetadas.map(a => a.id).filter(Boolean);
-        const restantes = horarios.filter(h => !isSameProfessor(h.professor, profNome) && h.professor !== profNome);
+        const restantes = horarios.filter(h => !matchesProfessorRow(h.professor, profNome));
         await persistirGradeAtual(restantes, idsRemovidos);
 
         const idsBanco = idsRemovidos.filter(aId => !String(aId).startsWith('init-') && !String(aId).startsWith('local-'));
@@ -3079,8 +3141,8 @@ export default function Horarios() {
     setSalvandoEdicao(true);
     try {
       let achouDocente = false;
-      const novosProfs = (cadastroProfessores || []).map(p => {
-        if (isSameProfessor(p.nome, antigoNome) || p.nome === antigoNome) {
+      const mappedProfs = (cadastroProfessores || []).map(p => {
+        if (matchesProfessorRow(p.nome, antigoNome)) {
           achouDocente = true;
           const novaArea = discLimpa && discLimpa !== p.disciplina
             ? (encontrarAreaDisciplina(discLimpa) || p.area)
@@ -3096,7 +3158,7 @@ export default function Horarios() {
       });
 
       if (!achouDocente) {
-        novosProfs.push({
+        mappedProfs.push({
           nome: nomeLimpo,
           disciplina: discLimpa || 'Geral',
           area: normalizarArea(encontrarAreaDisciplina(discLimpa)),
@@ -3106,15 +3168,43 @@ export default function Horarios() {
         });
       }
 
-      const listaCustomAtualizada = Array.from(new Set(
-        (cadastrosCustom.professores || []).map(n => isSameProfessor(n, antigoNome) ? nomeLimpo : n)
-      ));
-      if (!listaCustomAtualizada.includes(nomeLimpo)) {
-        listaCustomAtualizada.push(nomeLimpo);
-      }
-      const baseAtualizada = { ...cadastrosCustom, professores: listaCustomAtualizada };
+      // Deduplicar cadastroProfessores após renomeação/unificação
+      const dedupProfsMap = new Map();
+      mappedProfs.forEach((p) => {
+        const k = normalizeTeacherName(p.nome);
+        if (!k) return;
+        const prev = dedupProfsMap.get(k);
+        if (!prev) {
+          dedupProfsMap.set(k, p);
+        } else {
+          dedupProfsMap.set(k, {
+            ...prev,
+            ...p,
+            nome: p.nome,
+            disciplina: prev.disciplina && prev.disciplina !== 'Geral' ? prev.disciplina : (p.disciplina || prev.disciplina || 'Geral'),
+            turno: prev.turno && prev.turno !== 'INTEGRAL' ? prev.turno : (p.turno || prev.turno || 'INTEGRAL'),
+            area: prev.area && prev.area !== 'Gestão/Outros (OUT)' ? prev.area : (p.area || prev.area)
+          });
+        }
+      });
+      const novosProfs = Array.from(dedupProfsMap.values()).sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'));
 
-      const aulasAfetadas = horarios.filter(h => isSameProfessor(h.professor, antigoNome) || h.professor === antigoNome);
+      const baseSetByNorm = new Map();
+      (cadastrosCustom.professores || []).forEach((n) => {
+        const finalN = matchesProfessorRow(n, antigoNome) ? nomeLimpo : String(n || '').trim();
+        const k = normalizeTeacherName(finalN);
+        if (k && !baseSetByNorm.has(k)) baseSetByNorm.set(k, finalN);
+      });
+      const keyNovo = normalizeTeacherName(nomeLimpo);
+      if (keyNovo && !baseSetByNorm.has(keyNovo)) {
+        baseSetByNorm.set(keyNovo, nomeLimpo);
+      }
+      const baseAtualizada = {
+        ...cadastrosCustom,
+        professores: Array.from(baseSetByNorm.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'))
+      };
+
+      const aulasAfetadas = horarios.filter(h => matchesProfessorRow(h.professor, antigoNome));
       if (Boolean(anoGrade) && aulasAfetadas.length > 0) {
         const batch = writeBatch(db);
         aulasAfetadas.forEach(aula => {
@@ -3145,7 +3235,7 @@ export default function Horarios() {
       (window.clovisSaveLocalAsync ? window.clovisSaveLocalAsync('clovis_cadastro_professores', novosProfs) : localStorage.setItem('clovis_cadastro_professores', JSON.stringify(novosProfs)));
 
       const horariosAtualizados = horarios.map(h => {
-        if (isSameProfessor(h.professor, antigoNome) || h.professor === antigoNome) {
+        if (matchesProfessorRow(h.professor, antigoNome)) {
           return {
             ...h,
             professor: nomeLimpo,
@@ -5825,7 +5915,10 @@ export default function Horarios() {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {listaProfessores.map((p) => {
-                          const profObj = cadastroProfessores.find(doc => isSameProfessor(doc.nome, p)) || {};
+                          const profObj =
+                            cadastroProfessores.find(doc => normalizeTeacherName(doc.nome) === normalizeTeacherName(p)) ||
+                            cadastroProfessores.find(doc => matchesProfessorRow(doc.nome, p)) ||
+                            {};
                           const areaAtual = profObj.area || normalizarArea(encontrarAreaDisciplina(profObj.disciplina));
                           const disciplinaAtual = profObj.disciplina || 'Geral';
                           const turnoAtual = String(profObj.turno || 'INTEGRAL').toUpperCase().trim();
@@ -5834,7 +5927,7 @@ export default function Horarios() {
                           const numAulas = (() => {
                             const slots = new Set();
                             return horariosEfetivos.filter(h => {
-                              if (!h.professor || !isSameProfessor(h.professor, p) || !isRegularTeachingClass(h)) return false;
+                              if (!h.professor || !matchesProfessorRow(h.professor, p) || !isRegularTeachingClass(h)) return false;
                               const slotKey = `${normalizarDia(h.dia)}_${getPeriodoOrder(h.periodoId)}`;
                               if (h.dia && h.periodoId) {
                                 if (slots.has(slotKey)) return false;
@@ -5856,10 +5949,10 @@ export default function Horarios() {
                               if (subsVistasRow.has(subKey)) return;
                               subsVistasRow.add(subKey);
 
-                              if (s.professorSubstituto && isSameProfessor(s.professorSubstituto, p)) {
+                              if (s.professorSubstituto && matchesProfessorRow(s.professorSubstituto, p)) {
                                 creditosRow += 1;
                               }
-                              if (s.professorAusente && isSameProfessor(s.professorAusente, p)) {
+                              if (s.professorAusente && matchesProfessorRow(s.professorAusente, p)) {
                                 debitosRow += 1;
                               }
                             }

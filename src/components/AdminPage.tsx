@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { db, collection, getDocs, addDoc, updateDoc, deleteDoc, setDoc, doc } from '../lib/database';
+import { db, collection, getDocs, addDoc, updateDoc, deleteDoc, setDoc, doc, invalidateClientCollectionCache } from '../lib/database';
 import { getAuthHeaders } from '../lib/auth';
 import { normalizarCargo, obterUsuarioAtivoCompleto, isDiretorReal } from '../modules/authHelper';
 import {
@@ -144,8 +144,22 @@ function limparCachesHorarioLocais() {
         localStorage.removeItem(k);
       } catch {}
     });
+    // Limpa também o cache em memória RAM do cliente (TTL 10min) para evitar reexibição de nomes antigos
+    [
+      'horarios',
+      'clovis_horarios_cache',
+      'config_escola',
+      'professores',
+      'clovis_cadastro_professores',
+      'usuarios'
+    ].forEach((col) => {
+      try {
+        invalidateClientCollectionCache(col);
+      } catch {}
+    });
     if (typeof window !== 'undefined') {
       (window as any).gradeCache = [];
+      window.dispatchEvent(new CustomEvent('clovis_entity_deleted'));
       if (typeof (window as any).carregarGradeHorarios === 'function') {
         (window as any).carregarGradeHorarios(true).catch?.(() => {});
       }
@@ -466,12 +480,10 @@ export default function AdminPage() {
     try {
       const nomeFinal = uNome.trim();
       const vinculoSelecionado = uProfVinculado.trim();
+      const usuarioAnterior = editUserId ? usuarios.find((u) => u.id === editUserId) : null;
+      const vinculoAnterior = String(usuarioAnterior?.professorVinculado || '').trim();
       const temVinculoReal = Boolean(vinculoSelecionado) && vinculoSelecionado !== '__SEM_VINCULO__';
-      const deveSincronizarGrade =
-        temVinculoReal &&
-        uAplicarNomeCompletoHorario &&
-        (normalizarTextoComparacao(vinculoSelecionado) !== normalizarTextoComparacao(nomeFinal) ||
-          vinculoSelecionado !== nomeFinal);
+      const deveSincronizarGrade = temVinculoReal && uAplicarNomeCompletoHorario;
 
       // REGRA CRÍTICA: Nunca incluir id ou _id
       const payload: Record<string, any> = {
@@ -510,6 +522,7 @@ export default function AdminPage() {
                 userId: targetUserId,
                 professorVinculado: vinculoSelecionado,
                 nomeHorarioOrigem: vinculoSelecionado,
+                vinculoAnterior,
                 aplicarNomeCompletoNoHorario: true
               }
             ]
