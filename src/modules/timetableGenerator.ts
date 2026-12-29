@@ -418,6 +418,7 @@ export interface SolverOptions {
   clusterTecnicoDays: boolean;
   salas?: SalaAmbienteConfig[];
   regrasSalas?: RegraSalaDisciplina[];
+  useSalasAmbientes?: boolean;
   tecnicoRoomMode?: TecnicoRoomMode;
   forceSameTecnicoRoom?: boolean;
   tecnicoRoomId?: string;
@@ -1604,6 +1605,7 @@ export function matchPeriodSlotsToRooms(
 }
 
 export interface RoomAssignmentOptions {
+  useSalasAmbientes?: boolean;
   tecnicoRoomMode?: TecnicoRoomMode;
   forceSameTecnicoRoom?: boolean;
   tecnicoRoomId?: string;
@@ -1616,7 +1618,19 @@ export function assignSalasAmbientesToSlots(
   regrasSalas?: RegraSalaDisciplina[],
   roomOptions?: RoomAssignmentOptions
 ): { unroutedSlotIds: string[] } {
+  if (roomOptions?.useSalasAmbientes === false) {
+    for (const s of slots) {
+      s.sala = undefined;
+    }
+    return { unroutedSlotIds: [] };
+  }
   const activeSalas = normalizeSalasConfig(salas);
+  if (activeSalas.length === 0) {
+    for (const s of slots) {
+      s.sala = undefined;
+    }
+    return { unroutedSlotIds: [] };
+  }
   const activeRegras = normalizeRegrasSalasConfig(regrasSalas, activeSalas);
   const resolvedTecRoomIds = resolveTecnicoRoomIds(activeSalas, roomOptions);
   const tecRoomSet = resolvedTecRoomIds.length > 0 ? new Set(resolvedTecRoomIds) : undefined;
@@ -2044,7 +2058,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   const preferDoubles = options.preferDoubles ?? true;
   const avoidPureLpMatThuFri = options.avoidPureLpMatThuFri ?? true;
   const clusterTecnicoDays = options.clusterTecnicoDays ?? true;
-  const activeSalas = normalizeSalasConfig(options.salas);
+  const useSalasAmbientes = options.useSalasAmbientes !== false;
+  const activeSalas = useSalasAmbientes ? normalizeSalasConfig(options.salas) : [];
 
   const turmaMap = new Map(turmas.map((t) => [t.id, t]));
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
@@ -5096,6 +5111,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
 
   const tecAssignOpts: RoomAssignmentOptions = {
+    useSalasAmbientes,
     tecnicoRoomMode: tecRoomMode,
     forceSameTecnicoRoom: forceSameTec,
     tecnicoRoomId: resolvedTecRoomIds[0],
@@ -5608,7 +5624,8 @@ export function auditTimetable(
   const waivedIntProfs = intTeachers.filter((t) => !intProfs.has(t.id)).map((t) => t.id);
 
   // Auditar Salas Ambientes (ocupação, faltantes e conflitos de capacidade simultânea)
-  const activeSalas = normalizeSalasConfig(options.salas);
+  const useSalasAmbientes = options.useSalasAmbientes !== false;
+  const activeSalas = useSalasAmbientes ? normalizeSalasConfig(options.salas) : [];
   const capBySala = new Map(activeSalas.map((s) => [s.id, s.capacidadeSimultanea]));
   const roomPeriodMap = new Map<string, ScheduledSlot[]>();
   const roomUsageCount = new Map<string, number>();
@@ -5619,6 +5636,7 @@ export function auditTimetable(
   for (const s of slots) {
     if (s.kind !== 'AULA') continue;
     totalRegularCount++;
+    if (!useSalasAmbientes) continue;
     const salaId = String(s.sala || '').trim();
     if (!salaId || salaId === '-') continue;
     assignedCount++;
@@ -5630,14 +5648,16 @@ export function auditTimetable(
   }
 
   const roomConflicts: string[] = [];
-  roomPeriodMap.forEach((arr, key) => {
-    const [salaId] = key.split('|');
-    const cap = capBySala.get(salaId) ?? 1;
-    if (arr.length > cap) {
-      roomConflicts.push(`${key} (${arr.map((a) => `${a.turma}:${a.disciplina}`).join(' / ')})`);
-      roomConflictCountByRoom.set(salaId, (roomConflictCountByRoom.get(salaId) || 0) + 1);
-    }
-  });
+  if (useSalasAmbientes) {
+    roomPeriodMap.forEach((arr, key) => {
+      const [salaId] = key.split('|');
+      const cap = capBySala.get(salaId) ?? 1;
+      if (arr.length > cap) {
+        roomConflicts.push(`${key} (${arr.map((a) => `${a.turma}:${a.disciplina}`).join(' / ')})`);
+        roomConflictCountByRoom.set(salaId, (roomConflictCountByRoom.get(salaId) || 0) + 1);
+      }
+    });
+  }
 
   const utilizationByRoom = activeSalas.map((s) => ({
     sala: s.id,
@@ -5646,7 +5666,7 @@ export function auditTimetable(
     conflictCount: roomConflictCountByRoom.get(s.id) || 0,
   }));
 
-  const activeRegras = normalizeRegrasSalasConfig(options.regrasSalas, activeSalas);
+  const activeRegras = useSalasAmbientes ? normalizeRegrasSalasConfig(options.regrasSalas, activeSalas) : [];
   const roomRuleCompliance: RoomRuleAuditItem[] = activeRegras.map((regra) => {
     const targetSet = new Set(regra.salaIds);
     const matching = slots.filter((s) => s.kind === 'AULA' && lessonMatchesSalaRegra(regra, s.disciplina));
@@ -5930,7 +5950,7 @@ export function auditTimetable(
     roomCompliance: {
       assignedCount,
       totalRegularCount,
-      unroutedCount: Math.max(0, totalRegularCount - assignedCount),
+      unroutedCount: useSalasAmbientes ? Math.max(0, totalRegularCount - assignedCount) : 0,
       utilizationByRoom,
     },
     roomRuleCompliance,
@@ -5939,6 +5959,7 @@ export function auditTimetable(
 }
 
 function getMinTecnicoDaysRequired(options: SolverOptions): number {
+  if (options.useSalasAmbientes === false) return 3;
   const activeSalas = normalizeSalasConfig(options.salas);
   const resolvedTecRoomIds = resolveTecnicoRoomIds(activeSalas, options);
   if (resolvedTecRoomIds.length === 0) return 3;
@@ -5995,7 +6016,7 @@ function scoreAudit(audit: ScheduleAudit, options: SolverOptions): number {
   }
 
   if (options.clusterTecnicoDays) {
-    const hasRoomCapLimit = getEffectiveTecnicoRoomMode(options) !== 'LIVRE';
+    const hasRoomCapLimit = options.useSalasAmbientes !== false && getEffectiveTecnicoRoomMode(options) !== 'LIVRE';
     const minTecDays = hasRoomCapLimit ? getMinTecnicoDaysRequired(options) : 0;
     const excessDays = hasRoomCapLimit
       ? Math.max(0, audit.tecnicoDaysUsed.length - minTecDays)
@@ -6463,6 +6484,7 @@ export function simulateSwapRealtime(params: {
   allocations: AllocationRequirement[];
   salas: SalaAmbienteConfig[];
   regrasSalas: RegraSalaDisciplina[];
+  useSalasAmbientes?: boolean;
   tecnicoRoomMode: TecnicoRoomMode;
   tecnicoRoomId?: string;
   tecnicoRoomId2?: string;
@@ -6478,6 +6500,7 @@ export function simulateSwapRealtime(params: {
     allocations,
     salas,
     regrasSalas,
+    useSalasAmbientes = true,
     tecnicoRoomMode,
     tecnicoRoomId,
     tecnicoRoomId2,
@@ -6612,7 +6635,7 @@ export function simulateSwapRealtime(params: {
   });
 
   // Validar salas ambientes nos 2 horários tocados
-  const activeSalas = normalizeSalasConfig(salas);
+  const activeSalas = useSalasAmbientes ? normalizeSalasConfig(salas) : [];
   const resolvedTecRoomIds = resolveTecnicoRoomIds(activeSalas, {
     tecnicoRoomMode,
     tecnicoRoomId,

@@ -158,6 +158,7 @@ export default function GeradorHorarioDirecao() {
   const [preferDoubles, setPreferDoubles] = useState(true);
   const [avoidPureLpMatThuFri, setAvoidPureLpMatThuFri] = useState(true);
   const [clusterTecnicoDays, setClusterTecnicoDays] = useState(true);
+  const [useSalasAmbientes, setUseSalasAmbientes] = useState(true);
   const [tecnicoRoomMode, setTecnicoRoomMode] = useState<TecnicoRoomMode>('LIVRE');
   const [tecnicoRoomId, setTecnicoRoomId] = useState('16 HUM');
   const [tecnicoRoomId2, setTecnicoRoomId2] = useState('14 ACESSA');
@@ -278,6 +279,7 @@ export default function GeradorHorarioDirecao() {
             const prefD = typeof d.preferDoubles === 'boolean' ? d.preferDoubles : true;
             const avoidLM = typeof d.avoidPureLpMatThuFri === 'boolean' ? d.avoidPureLpMatThuFri : true;
             const clusterTec = typeof d.clusterTecnicoDays === 'boolean' ? d.clusterTecnicoDays : true;
+            const loadedUseSalas = typeof d.useSalasAmbientes === 'boolean' ? d.useSalasAmbientes : true;
             const tecMode = getEffectiveTecnicoRoomMode({
               tecnicoRoomMode: d.tecnicoRoomMode,
               forceSameTecnicoRoom: d.forceSameTecnicoRoom,
@@ -313,6 +315,7 @@ export default function GeradorHorarioDirecao() {
             setAllocations(normAllocs);
             setSalasAmbientes(loadedSalas);
             setRegrasSalas(loadedRegrasSalas);
+            setUseSalasAmbientes(loadedUseSalas);
             if (loadedSalas[0]?.id) setSelectedSalaId(loadedSalas[0].id);
             if (Array.isArray(d.parseWarnings)) setParseWarnings(d.parseWarnings);
             setAtpcaDays(normAtpcaDays);
@@ -356,13 +359,20 @@ export default function GeradorHorarioDirecao() {
                   }
                 }
               }
-              const anyAulaHasSala = baseSlots.some((s) => s.kind === 'AULA' && s.sala && s.sala !== '-');
-              if (!anyAulaHasSala) {
-                assignSalasAmbientesToSlots(baseSlots, loadedSalas, loadedRegrasSalas, {
-                  tecnicoRoomMode: tecMode,
-                  tecnicoRoomId: tecRoom,
-                  tecnicoRoomId2: tecRoom2,
+              if (!loadedUseSalas) {
+                baseSlots.forEach((s) => {
+                  s.sala = undefined;
                 });
+              } else {
+                const anyAulaHasSala = baseSlots.some((s) => s.kind === 'AULA' && s.sala && s.sala !== '-');
+                if (!anyAulaHasSala) {
+                  assignSalasAmbientesToSlots(baseSlots, loadedSalas, loadedRegrasSalas, {
+                    useSalasAmbientes: true,
+                    tecnicoRoomMode: tecMode,
+                    tecnicoRoomId: tecRoom,
+                    tecnicoRoomId2: tecRoom2,
+                  });
+                }
               }
               const repairedAudit = auditTimetable(baseSlots, tt.unplaced || [], {
                 turmas: normTurmas,
@@ -374,6 +384,7 @@ export default function GeradorHorarioDirecao() {
                 clusterTecnicoDays: clusterTec,
                 salas: loadedSalas,
                 regrasSalas: loadedRegrasSalas,
+                useSalasAmbientes: loadedUseSalas,
                 tecnicoRoomMode: tecMode,
                 tecnicoRoomId: tecRoom,
                 tecnicoRoomId2: tecRoom2,
@@ -442,12 +453,14 @@ export default function GeradorHorarioDirecao() {
     tecMode = tecnicoRoomMode,
     tecRoomId = tecnicoRoomId,
     tecRoomId2 = tecnicoRoomId2,
-    lockedOverride?: ScheduledSlot[]
+    lockedOverride?: ScheduledSlot[],
+    useSalasOverride?: boolean
   ) => {
     if (tList.length === 0 || aList.length === 0) {
       setStatusBanner({ type: 'error', text: 'Carregue uma planilha de atribuição antes de gerar a grade.' });
       return;
     }
+    const effectiveUseSalas = useSalasOverride !== undefined ? useSalasOverride : useSalasAmbientes;
     const activeLockedSlots =
       lockedOverride !== undefined
         ? lockedOverride
@@ -467,6 +480,7 @@ export default function GeradorHorarioDirecao() {
           clusterTecnicoDays: clusterTec,
           salas: sList,
           regrasSalas: rList,
+          useSalasAmbientes: effectiveUseSalas,
           tecnicoRoomMode: tecMode,
           forceSameTecnicoRoom: tecMode !== 'LIVRE',
           tecnicoRoomId: tecRoomId,
@@ -480,10 +494,13 @@ export default function GeradorHorarioDirecao() {
           setSubTab('turmas');
         }
         const preservedLockedCount = result.slots.filter((s) => s.locked && s.kind !== 'ALMOCO').length;
+        const roomSummary = effectiveUseSalas
+          ? ` e ${result.audit.roomCompliance.assignedCount} salas alocadas`
+          : ' (sem sala ambiente)';
         showAppToast(
           preservedLockedCount > 0
-            ? `Grade regerada mantendo ${preservedLockedCount} aula(s) travada(s): ${result.audit.totalPlacedAulas}/${result.audit.totalExpectedAulas} aulas (${result.audit.doubleLessonRatio}% duplas).`
-            : `Grade gerada: ${result.audit.totalPlacedAulas}/${result.audit.totalExpectedAulas} aulas e ${result.audit.roomCompliance.assignedCount} salas alocadas (${result.audit.doubleLessonRatio}% duplas).`,
+            ? `Grade regerada mantendo ${preservedLockedCount} aula(s) travada(s): ${result.audit.totalPlacedAulas}/${result.audit.totalExpectedAulas} aulas${roomSummary} (${result.audit.doubleLessonRatio}% duplas).`
+            : `Grade gerada: ${result.audit.totalPlacedAulas}/${result.audit.totalExpectedAulas} aulas${roomSummary} (${result.audit.doubleLessonRatio}% duplas).`,
           result.audit.unplacedCount === 0 && result.audit.roomConflicts.length === 0 ? 'success' : 'warning'
         );
       } catch (err: any) {
@@ -492,6 +509,45 @@ export default function GeradorHorarioDirecao() {
         setIsGenerating(false);
       }
     }, 30);
+  };
+
+  const handleToggleUseSalasAmbientes = (enabled: boolean) => {
+    setUseSalasAmbientes(enabled);
+    if (!timetable) return;
+    const nextSlots = timetable.slots.map((s) => ({
+      ...s,
+      sala: enabled ? s.sala : undefined,
+    }));
+    if (enabled) {
+      assignSalasAmbientesToSlots(nextSlots, salasAmbientes, regrasSalas, {
+        useSalasAmbientes: true,
+        tecnicoRoomMode,
+        tecnicoRoomId,
+        tecnicoRoomId2,
+      });
+    }
+    const nextAudit = auditTimetable(nextSlots, timetable.unplaced, {
+      turmas,
+      teachers,
+      allocations,
+      atpcaDays,
+      preferDoubles,
+      avoidPureLpMatThuFri,
+      clusterTecnicoDays,
+      salas: salasAmbientes,
+      regrasSalas,
+      useSalasAmbientes: enabled,
+      tecnicoRoomMode,
+      tecnicoRoomId,
+      tecnicoRoomId2,
+    });
+    setTimetable({ ...timetable, slots: nextSlots, audit: nextAudit });
+    showAppToast(
+      enabled
+        ? `Salas Ambientes ativadas e atribuídas à grade (${nextAudit.roomCompliance.assignedCount} aulas).`
+        : 'Salas Ambientes desativadas e removidas da grade. Novas regerações não usarão restrição de sala.',
+      'info'
+    );
   };
 
   const handleLoadAttachedSpreadsheet = async () => {
@@ -551,6 +607,7 @@ export default function GeradorHorarioDirecao() {
           teacherNameMap,
           salasAmbientes,
           regrasSalas,
+          useSalasAmbientes,
           preferDoubles,
           avoidPureLpMatThuFri,
           clusterTecnicoDays,
@@ -612,7 +669,7 @@ export default function GeradorHorarioDirecao() {
           timetable,
           teachers,
           turmas,
-          salasAmbientes,
+          salasAmbientes: useSalasAmbientes ? salasAmbientes : [],
           teacherNameMap: activeMap,
         }),
       });
@@ -636,7 +693,7 @@ export default function GeradorHorarioDirecao() {
               timetable,
               teachers,
               turmas,
-              salasAmbientes,
+              salasAmbientes: useSalasAmbientes ? salasAmbientes : [],
               teacherNameMap: autoSuggested,
             }),
           });
@@ -696,7 +753,7 @@ export default function GeradorHorarioDirecao() {
           timetable,
           teachers,
           turmas,
-          salasAmbientes,
+          salasAmbientes: useSalasAmbientes ? salasAmbientes : [],
           teacherNameMap,
           atualizarVinculosUsuarios,
           atualizarCargosPaac,
@@ -1225,42 +1282,44 @@ export default function GeradorHorarioDirecao() {
       return s;
     });
 
-    // Validar compatibilidade de Salas Ambientes nos períodos envolvidos (ex: 17 ED. FÍSICA exclusiva, regras 10/11 INFO ou salas do Técnico)
-    const activeSalas = normalizeSalasConfig(salasAmbientes);
-    const resolvedTecRoomIds = resolveTecnicoRoomIds(activeSalas, {
-      tecnicoRoomMode,
-      tecnicoRoomId,
-      tecnicoRoomId2,
-    });
-    const activeTodasRules = normalizeRegrasSalasConfig(regrasSalas, activeSalas).filter((r) => r.modo === 'TODAS');
-    const periodFitsRooms = (checkDia: DayId, checkPeriod: NumericPeriodId): boolean => {
-      if (activeSalas.length === 0) return true;
-      const pSlots = previewSwappedSlots.filter(
-        (s) => s.kind === 'AULA' && s.dia === checkDia && s.periodoId === checkPeriod
-      );
-      const items = pSlots.map((s, idx) => {
-        const tRule = activeTodasRules.find((r) => lessonMatchesSalaRegra(r, s.disciplina));
-        let allowedIds: Set<string> | undefined = tRule ? new Set(tRule.salaIds) : undefined;
-        if (resolvedTecRoomIds.length > 0 && s.isTecnico) {
-          allowedIds = new Set(resolvedTecRoomIds);
-        }
-        return {
-          key: `${idx}`,
-          disciplina: s.disciplina,
-          area: s.area || 'OUTRAS',
-          professor: s.professor,
-          allowedRoomIds: allowedIds,
-        };
+    // Validar compatibilidade de Salas Ambientes nos períodos envolvidos (somente se Salas Ambientes estiver ativo)
+    if (useSalasAmbientes) {
+      const activeSalas = normalizeSalasConfig(salasAmbientes);
+      const resolvedTecRoomIds = resolveTecnicoRoomIds(activeSalas, {
+        tecnicoRoomMode,
+        tecnicoRoomId,
+        tecnicoRoomId2,
       });
-      return matchPeriodSlotsToRooms(items, activeSalas) !== null;
-    };
+      const activeTodasRules = normalizeRegrasSalasConfig(regrasSalas, activeSalas).filter((r) => r.modo === 'TODAS');
+      const periodFitsRooms = (checkDia: DayId, checkPeriod: NumericPeriodId): boolean => {
+        if (activeSalas.length === 0) return true;
+        const pSlots = previewSwappedSlots.filter(
+          (s) => s.kind === 'AULA' && s.dia === checkDia && s.periodoId === checkPeriod
+        );
+        const items = pSlots.map((s, idx) => {
+          const tRule = activeTodasRules.find((r) => lessonMatchesSalaRegra(r, s.disciplina));
+          let allowedIds: Set<string> | undefined = tRule ? new Set(tRule.salaIds) : undefined;
+          if (resolvedTecRoomIds.length > 0 && s.isTecnico) {
+            allowedIds = new Set(resolvedTecRoomIds);
+          }
+          return {
+            key: `${idx}`,
+            disciplina: s.disciplina,
+            area: s.area || 'OUTRAS',
+            professor: s.professor,
+            allowedRoomIds: allowedIds,
+          };
+        });
+        return matchPeriodSlotsToRooms(items, activeSalas) !== null;
+      };
 
-    if (!periodFitsRooms(dia, periodoId) || !periodFitsRooms(swapOrigin.dia, swapOrigin.periodoId)) {
-      showAppToast(
-        'Esta troca gera conflito de Sala Ambiente (ex: 17 ED. FÍSICA exclusiva ou falta de sala livre nesse horário).',
-        'warning'
-      );
-      return;
+      if (!periodFitsRooms(dia, periodoId) || !periodFitsRooms(swapOrigin.dia, swapOrigin.periodoId)) {
+        showAppToast(
+          'Esta troca gera conflito de Sala Ambiente (ex: 17 ED. FÍSICA exclusiva ou falta de sala livre nesse horário).',
+          'warning'
+        );
+        return;
+      }
     }
 
     // Validação em tempo real de choques de professores técnicos, blocos fechados e primeiras aulas
@@ -1275,6 +1334,7 @@ export default function GeradorHorarioDirecao() {
       allocations,
       salas: salasAmbientes,
       regrasSalas,
+      useSalasAmbientes,
       tecnicoRoomMode,
       tecnicoRoomId,
       tecnicoRoomId2,
@@ -1377,6 +1437,7 @@ export default function GeradorHorarioDirecao() {
 
     recomputeDoubleFlags(nextSlots);
     assignSalasAmbientesToSlots(nextSlots, salasAmbientes, regrasSalas, {
+      useSalasAmbientes,
       tecnicoRoomMode,
       tecnicoRoomId,
       tecnicoRoomId2,
@@ -1391,6 +1452,7 @@ export default function GeradorHorarioDirecao() {
       clusterTecnicoDays,
       salas: salasAmbientes,
       regrasSalas,
+      useSalasAmbientes,
       tecnicoRoomMode,
       tecnicoRoomId,
       tecnicoRoomId2,
@@ -1403,8 +1465,10 @@ export default function GeradorHorarioDirecao() {
     setSwapOrigin(null);
     showAppToast(
       adjustedNames.length > 0
-        ? `Troca aplicada com atualização de Salas Ambientes. Intervalo Dirigido ajustado: ${adjustedNames.join(', ')}.`
-        : 'Troca aplicada com Salas Ambientes e auditoria recalculadas.',
+        ? `Troca aplicada com sucesso. Intervalo Dirigido ajustado: ${adjustedNames.join(', ')}.`
+        : useSalasAmbientes
+        ? 'Troca aplicada com Salas Ambientes e auditoria recalculadas.'
+        : 'Troca aplicada e auditoria recalculada.',
       'success'
     );
   };
@@ -1427,7 +1491,7 @@ export default function GeradorHorarioDirecao() {
           pd?.horario || '',
           s.disciplina,
           s.professor,
-          s.sala || (s.kind === 'AULA' ? '-' : ''),
+          useSalasAmbientes ? s.sala || (s.kind === 'AULA' ? '-' : '') : '',
           s.kind,
           s.isDoubleStart || s.isDoubleEnd ? 'SIM' : 'NAO',
         ]
@@ -1597,8 +1661,14 @@ export default function GeradorHorarioDirecao() {
   // Validação em tempo real: choques de professores técnicos, blocos fechados e primeiras aulas
   const realtimeValidation = useMemo(() => {
     if (!timetable) return null;
-    return validateTecnicoRealtime(timetable.slots, teachers, turmas, allocations, salasAmbientes);
-  }, [timetable, teachers, turmas, allocations, salasAmbientes]);
+    return validateTecnicoRealtime(
+      timetable.slots,
+      teachers,
+      turmas,
+      allocations,
+      useSalasAmbientes ? salasAmbientes : []
+    );
+  }, [timetable, teachers, turmas, allocations, salasAmbientes, useSalasAmbientes]);
 
   const realtimeErrorSlotKeys = useMemo(
     () => new Set(realtimeValidation?.errorSlotKeys || []),
@@ -1646,6 +1716,7 @@ export default function GeradorHorarioDirecao() {
           allocations,
           salas: salasAmbientes,
           regrasSalas,
+          useSalasAmbientes,
           tecnicoRoomMode,
           tecnicoRoomId,
           tecnicoRoomId2,
@@ -1663,6 +1734,7 @@ export default function GeradorHorarioDirecao() {
     allocations,
     salasAmbientes,
     regrasSalas,
+    useSalasAmbientes,
     tecnicoRoomMode,
     tecnicoRoomId,
     tecnicoRoomId2,
@@ -1896,15 +1968,44 @@ export default function GeradorHorarioDirecao() {
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl px-4 py-3">
-                <div className="text-[11px] font-medium text-slate-500">Salas &amp; Conflitos</div>
-                <div className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
-                  {timetable.audit.roomCompliance.assignedCount} / {timetable.audit.roomCompliance.totalRegularCount}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-medium text-slate-500">Salas Ambientes</div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleUseSalasAmbientes(!useSalasAmbientes)}
+                    title={
+                      useSalasAmbientes
+                        ? 'Desativar e remover Salas Ambientes da grade'
+                        : 'Reativar alocação de Salas Ambientes'
+                    }
+                    className={`px-2 py-0.5 text-[10px] font-bold rounded border cursor-pointer transition-colors ${
+                      useSalasAmbientes
+                        ? 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    }`}
+                  >
+                    {useSalasAmbientes ? 'Tirar salas' : 'Ativar salas'}
+                  </button>
                 </div>
-                <div className="text-[11px] mt-1 text-slate-500 tabular-nums">
-                  {timetable.audit.roomConflicts.length === 0
-                    ? `${salasAmbientes.filter((s) => s.ativa).length} salas ativas · 0 choques`
-                    : `${timetable.audit.roomConflicts.length} conflitos de sala`}
-                </div>
+                {useSalasAmbientes ? (
+                  <>
+                    <div className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+                      {timetable.audit.roomCompliance.assignedCount} / {timetable.audit.roomCompliance.totalRegularCount}
+                    </div>
+                    <div className="text-[11px] mt-1 text-slate-500 tabular-nums">
+                      {timetable.audit.roomConflicts.length === 0
+                        ? `${salasAmbientes.filter((s) => s.ativa).length} salas ativas · 0 choques`
+                        : `${timetable.audit.roomConflicts.length} conflitos de sala`}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-base font-bold text-slate-600 mt-1">Desativado</div>
+                    <div className="text-[11px] mt-1 text-slate-500">
+                      Grade livre de sala ambiente
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -2639,11 +2740,12 @@ export default function GeradorHorarioDirecao() {
                                           </button>
                                         )}
                                       </div>
-                                      {slot.turma !== 'INSTITUCIONAL' && (
-                                        <div className="text-[10px] opacity-80 mt-0.5 font-semibold">
-                                          {slot.sala ? `Sala: ${slot.sala}` : slot.kind}
-                                        </div>
-                                      )}
+                                      {slot.turma !== 'INSTITUCIONAL' &&
+                                        (slot.sala || slot.kind !== 'AULA') && (
+                                          <div className="text-[10px] opacity-80 mt-0.5 font-semibold">
+                                            {slot.sala ? `Sala: ${slot.sala}` : slot.kind}
+                                          </div>
+                                        )}
                                     </div>
                                   ) : (
                                     <div className="text-[11px] text-slate-400 px-2 py-2 text-center">
@@ -2749,7 +2851,22 @@ export default function GeradorHorarioDirecao() {
                     />
                   </label>
 
-                  <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                  <label className="flex items-center justify-between gap-3 py-1.5 border-t border-slate-100 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800">Usar Salas Ambientes na grade</div>
+                      <div className="text-[11px] text-slate-500">
+                        Desmarque para gerar e exibir o horário sem distribuição de Salas Ambientes (e sem restrição de capacidade/exclusividade de sala).
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={useSalasAmbientes}
+                      onChange={(e) => handleToggleUseSalasAmbientes(e.target.checked)}
+                      className="w-4 h-4 accent-slate-900 cursor-pointer"
+                    />
+                  </label>
+
+                  <div className={`pt-2 border-t border-slate-100 space-y-2.5 ${!useSalasAmbientes ? 'opacity-50 pointer-events-none' : ''}`}>
                     <div>
                       <div className="text-xs font-semibold text-slate-800">
                         Salas do Itinerário Técnico (1AT, 1BT, 2AT, 2B, 3AT)
@@ -2917,6 +3034,17 @@ export default function GeradorHorarioDirecao() {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      onClick={() => handleToggleUseSalasAmbientes(!useSalasAmbientes)}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                        useSalasAmbientes
+                          ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                          : 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                      }`}
+                    >
+                      {useSalasAmbientes ? 'Desativar Salas Ambientes' : 'Reativar Salas Ambientes'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         const restored = DEFAULT_SALAS_AMBIENTES.map((s) => ({
                           ...s,
@@ -2940,6 +3068,13 @@ export default function GeradorHorarioDirecao() {
                     </button>
                   </div>
                 </div>
+                {!useSalasAmbientes && (
+                  <div className="px-4 py-3 bg-amber-50/70 border-b border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>Salas Ambientes desativadas:</strong> o gerador não atribui salas nem aplica restrições de capacidade/exclusividade. Seu cadastro de salas abaixo permanece salvo caso queira reativar depois.
+                    </span>
+                  </div>
+                )}
 
                 {/* Linha inline para adicionar nova Sala Ambiente */}
                 <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-2 items-end text-xs">
@@ -3972,14 +4107,16 @@ export default function GeradorHorarioDirecao() {
                       })(),
                     },
                     {
-                      ok:
-                        timetable.audit.roomConflicts.length === 0 &&
-                        timetable.audit.roomCompliance.unroutedCount === 0,
+                      ok: !useSalasAmbientes
+                        ? true
+                        : timetable.audit.roomConflicts.length === 0 &&
+                          timetable.audit.roomCompliance.unroutedCount === 0,
                       title: 'Salas Ambientes sem choques e com afinidade temática',
-                      detail:
-                        timetable.audit.roomConflicts.length === 0
-                          ? `${timetable.audit.roomCompliance.assignedCount}/${timetable.audit.roomCompliance.totalRegularCount} aulas distribuídas nas ${salasAmbientes.filter((s) => s.ativa).length} salas ativas sem choques simultâneos.`
-                          : `${timetable.audit.roomConflicts.length} conflito(s) de sala · ${timetable.audit.roomCompliance.unroutedCount} aula(s) sem sala.`,
+                      detail: !useSalasAmbientes
+                        ? 'Salas Ambientes desativadas nesta grade (nenhuma sala atribuída ou exigida).'
+                        : timetable.audit.roomConflicts.length === 0
+                        ? `${timetable.audit.roomCompliance.assignedCount}/${timetable.audit.roomCompliance.totalRegularCount} aulas distribuídas nas ${salasAmbientes.filter((s) => s.ativa).length} salas ativas sem choques simultâneos.`
+                        : `${timetable.audit.roomConflicts.length} conflito(s) de sala · ${timetable.audit.roomCompliance.unroutedCount} aula(s) sem sala.`,
                     },
                     ...(timetable.audit.roomRuleCompliance || []).map((rc) => ({
                       ok: rc.ok,
@@ -4013,14 +4150,34 @@ export default function GeradorHorarioDirecao() {
                       Mapa de Ocupação e Horário por Sala Ambiente
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Selecione uma Sala Ambiente abaixo para inspecionar quais turmas e professores a utilizam em cada aula de segunda a sexta.
+                      {useSalasAmbientes
+                        ? 'Selecione uma Sala Ambiente abaixo para inspecionar quais turmas e professores a utilizam em cada aula de segunda a sexta.'
+                        : 'As Salas Ambientes estão desativadas para esta grade.'}
                     </div>
                   </div>
-                  <div className="text-xs text-slate-500 tabular-nums">
-                    {timetable.audit.roomCompliance.assignedCount} aulas alocadas em{' '}
-                    {timetable.audit.roomCompliance.utilizationByRoom.filter((r) => r.slotsCount > 0).length} salas
+                  <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
+                    {useSalasAmbientes ? (
+                      <span>
+                        {timetable.audit.roomCompliance.assignedCount} aulas alocadas em{' '}
+                        {timetable.audit.roomCompliance.utilizationByRoom.filter((r) => r.slotsCount > 0).length} salas
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUseSalasAmbientes(true)}
+                        className="px-3 py-1.5 text-xs font-bold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                      >
+                        Ativar Salas Ambientes
+                      </button>
+                    )}
                   </div>
                 </div>
+                {!useSalasAmbientes ? (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    Nenhuma Sala Ambiente atribuída. Ative novamente quando quiser distribuir as aulas pelas salas da escola.
+                  </div>
+                ) : (
+                <>
 
                 <div className="p-3 border-b border-slate-200 flex flex-wrap gap-1.5">
                   {timetable.audit.roomCompliance.utilizationByRoom.map((rm) => {
@@ -4123,6 +4280,8 @@ export default function GeradorHorarioDirecao() {
                     </div>
                   );
                 })()}
+                </>
+                )}
               </div>
 
               {/* Tabela Completa de Janela de Almoço / Jantar Próximo aos Alunos por Professor */}

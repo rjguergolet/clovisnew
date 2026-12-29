@@ -8337,6 +8337,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         preferDoubles: Boolean(body.preferDoubles),
         avoidPureLpMatThuFri: Boolean(body.avoidPureLpMatThuFri),
         clusterTecnicoDays: Boolean(body.clusterTecnicoDays),
+        useSalasAmbientes: body.useSalasAmbientes !== false,
         tecnicoRoomMode:
           body.tecnicoRoomMode === 'UMA_SALA' || body.tecnicoRoomMode === 'DUAS_SALAS'
             ? body.tecnicoRoomMode
