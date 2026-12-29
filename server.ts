@@ -8908,7 +8908,33 @@ Rigorosamente retorne APENAS um JSON válido no formato:
       const user = await requireDiretorUser(req, res);
       if (!user) return;
 
-      const ctx = await carregarContextoLiveHorariosPei();
+      const db = await getDatabase();
+      const horariosColName = resolveCollectionName('horarios');
+      const profsColName = resolveCollectionName('professores');
+
+      const [
+        existingUsers,
+        cadProfsDoc,
+        cadBaseDoc,
+        gradeCustomDoc,
+        rawCacheSlots,
+        rawProfsDocs,
+      ] = await Promise.all([
+        getDocs<Record<string, any>>('usuarios'),
+        getDocFresh<Record<string, any>>('config_escola', 'cadastro_professores'),
+        getDocFresh<Record<string, any>>('config_escola', 'cadastros_base'),
+        getDocFresh<Record<string, any>>('config_escola', 'grade_horarios_custom'),
+        db.collection(horariosColName).find({}).toArray(),
+        db.collection(profsColName).find({}).toArray(),
+      ]);
+
+      const slotsFonte =
+        rawCacheSlots.length > 0
+          ? rawCacheSlots
+          : Array.isArray(gradeCustomDoc?.grade)
+          ? gradeCustomDoc!.grade
+          : [];
+
       const statsMap = new Map<
         string,
         { nome: string; aulas: number; turmasSet: Set<string>; disciplinasSet: Set<string> }
@@ -8927,7 +8953,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         return entry;
       };
 
-      for (const slot of ctx.existingGradeSlots) {
+      for (const slot of slotsFonte) {
         const entry = ensureEntry(slot?.professor);
         if (!entry) continue;
         entry.aulas += 1;
@@ -8937,14 +8963,28 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         if (disc) entry.disciplinasSet.add(disc);
       }
 
-      for (const p of ctx.existingCadProfs) {
+      if (Array.isArray(gradeCustomDoc?.grade) && rawCacheSlots.length > 0) {
+        for (const slot of gradeCustomDoc!.grade) {
+          ensureEntry(slot?.professor);
+        }
+      }
+
+      const existingCadProfs = Array.isArray(cadProfsDoc?.professores) ? cadProfsDoc!.professores : [];
+      for (const p of existingCadProfs) {
         const entry = ensureEntry(p?.nome);
         if (entry && p?.disciplina) {
           entry.disciplinasSet.add(String(p.disciplina).trim());
         }
       }
 
-      const baseProfs = Array.isArray(ctx.cadBaseDoc?.professores) ? ctx.cadBaseDoc!.professores : [];
+      for (const p of rawProfsDocs) {
+        const entry = ensureEntry(p?.nome);
+        if (entry && p?.disciplina) {
+          entry.disciplinasSet.add(String(p.disciplina).trim());
+        }
+      }
+
+      const baseProfs = Array.isArray(cadBaseDoc?.professores) ? cadBaseDoc!.professores : [];
       for (const nomeBase of baseProfs) {
         ensureEntry(nomeBase);
       }
@@ -8958,7 +8998,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         }))
         .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 
-      const usuarios = ctx.existingUsers
+      const usuarios = existingUsers
         .map((u) => ({
           id: String(u.id || ''),
           nome: String(u.nome || ''),
@@ -8973,7 +9013,7 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         ok: true,
         usuarios,
         nomesHorario,
-        totalSlotsGrade: ctx.existingGradeSlots.length,
+        totalSlotsGrade: slotsFonte.length,
       });
     } catch (err: any) {
       console.error('[API Admin Horários Vínculos GET] Erro:', err);
@@ -8991,23 +9031,50 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         ? body.operacoes
         : body && typeof body === 'object' && typeof body.userId === 'string'
         ? [body]
-        : null;
+        : [];
+      const mesclagensRaw = Array.isArray(body?.mesclagens) ? body.mesclagens : [];
 
-      if (!operacoesRaw || operacoesRaw.length === 0 || operacoesRaw.length > 250) {
+      if (
+        (operacoesRaw.length === 0 && mesclagensRaw.length === 0) ||
+        operacoesRaw.length + mesclagensRaw.length > 300
+      ) {
         return res.status(400).json({ error: 'Lista de operações de vínculo inválida ou vazia.' });
       }
 
-      const ctx = await carregarContextoLiveHorariosPei();
+      const db = await getDatabase();
+      const horariosColName = resolveCollectionName('horarios');
+      const profsColName = resolveCollectionName('professores');
+
+      const [
+        existingUsers,
+        cadProfsDoc,
+        cadBaseDoc,
+        gradeCustomDoc,
+        indisponibDoc,
+        rawCacheSlots,
+        rawProfsDocs,
+      ] = await Promise.all([
+        getDocs<Record<string, any>>('usuarios'),
+        getDocFresh<Record<string, any>>('config_escola', 'cadastro_professores'),
+        getDocFresh<Record<string, any>>('config_escola', 'cadastros_base'),
+        getDocFresh<Record<string, any>>('config_escola', 'grade_horarios_custom'),
+        getDocFresh<Record<string, any>>('config_escola', 'indisponibilidade_professores'),
+        db.collection(horariosColName).find({}).toArray(),
+        db.collection(profsColName).find({}).toArray(),
+      ]);
+
       const usersById = new Map<string, Record<string, any>>();
-      for (const u of ctx.existingUsers) {
+      for (const u of existingUsers) {
         const uid = String(u.id || '').trim();
         if (uid) usersById.set(uid, u);
       }
 
       const nowIso = new Date().toISOString();
       const renameByNorm = new Map<string, string>();
-      const userPatches: Array<{ userId: string; professorVinculado: string }> = [];
+      const userPatchesMap = new Map<string, string>();
 
+      // 1. Operações de vínculo de perfil -> sempre que houver vínculo real com nome da grade,
+      //    deixa APENAS o Nome Completo do perfil (a menos que aplicarNomeCompletoNoHorario === false explicitamente)
       for (const rawOp of operacoesRaw) {
         if (!rawOp || typeof rawOp !== 'object' || Array.isArray(rawOp)) continue;
         const userId = typeof rawOp.userId === 'string' ? rawOp.userId.trim() : '';
@@ -9016,7 +9083,6 @@ Rigorosamente retorne APENAS um JSON válido no formato:
         const targetUser = usersById.get(userId);
         if (!targetUser) continue;
 
-        const aplicarNomeCompleto = rawOp.aplicarNomeCompletoNoHorario === true;
         const rawVinculo =
           typeof rawOp.professorVinculado === 'string'
             ? rawOp.professorVinculado.replace(/\s+/g, ' ').trim().slice(0, 160)
@@ -9026,85 +9092,116 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             ? rawOp.nomeHorarioOrigem.replace(/\s+/g, ' ').trim().slice(0, 160)
             : '';
 
+        const isDesvincularOuNaoLeciona = rawVinculo === '' || rawVinculo === '__SEM_VINCULO__';
+        const aplicarNomeCompleto =
+          !isDesvincularOuNaoLeciona && rawOp.aplicarNomeCompletoNoHorario !== false;
+
         if (aplicarNomeCompleto) {
           const nomeCompletoPerfil = String(targetUser.nome || '').replace(/\s+/g, ' ').trim().slice(0, 160);
           if (!nomeCompletoPerfil) continue;
 
-          const origemEfetiva =
-            rawOrigem ||
-            (rawVinculo && rawVinculo !== '__SEM_VINCULO__' ? rawVinculo : '') ||
-            (String(targetUser.professorVinculado || '').trim() !== '__SEM_VINCULO__'
-              ? String(targetUser.professorVinculado || '').trim()
-              : '');
+          const normNomeCompleto = normalizeNomeHorarioVinculo(nomeCompletoPerfil);
+          const origensParaRenomear = new Set<string>();
+          if (rawOrigem && rawOrigem !== '__SEM_VINCULO__') origensParaRenomear.add(rawOrigem);
+          if (rawVinculo && rawVinculo !== '__SEM_VINCULO__') origensParaRenomear.add(rawVinculo);
+          const vinculoAnterior = String(targetUser.professorVinculado || '').trim();
+          if (vinculoAnterior && vinculoAnterior !== '__SEM_VINCULO__') {
+            origensParaRenomear.add(vinculoAnterior);
+          }
 
-          if (origemEfetiva) {
-            const normOrigem = normalizeNomeHorarioVinculo(origemEfetiva);
-            if (normOrigem && origemEfetiva !== nomeCompletoPerfil) {
+          for (const origem of origensParaRenomear) {
+            const normOrigem = normalizeNomeHorarioVinculo(origem);
+            if (normOrigem && (normOrigem !== normNomeCompleto || origem !== nomeCompletoPerfil)) {
               renameByNorm.set(normOrigem, nomeCompletoPerfil);
             }
           }
 
-          userPatches.push({ userId, professorVinculado: nomeCompletoPerfil });
+          userPatchesMap.set(userId, nomeCompletoPerfil);
         } else {
-          userPatches.push({ userId, professorVinculado: rawVinculo });
+          userPatchesMap.set(userId, rawVinculo);
         }
       }
 
-      if (userPatches.length === 0) {
-        return res.status(400).json({ error: 'Nenhum usuário válido encontrado para atualizar.' });
+      // 2. Mesclagens explícitas de nomes duplicados/abreviados para o Nome Completo de um perfil existente
+      for (const rawMerge of mesclagensRaw) {
+        if (!rawMerge || typeof rawMerge !== 'object' || Array.isArray(rawMerge)) continue;
+        const userId = typeof rawMerge.userId === 'string' ? rawMerge.userId.trim() : '';
+        const nomeOrigem =
+          typeof rawMerge.nomeOrigem === 'string'
+            ? rawMerge.nomeOrigem.replace(/\s+/g, ' ').trim().slice(0, 160)
+            : '';
+        if (!userId || !nomeOrigem || userId.length > 120) continue;
+
+        const targetUser = usersById.get(userId);
+        if (!targetUser) continue;
+
+        const nomeCompletoPerfil = String(targetUser.nome || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        if (!nomeCompletoPerfil) continue;
+
+        const normOrigem = normalizeNomeHorarioVinculo(nomeOrigem);
+        if (normOrigem) {
+          renameByNorm.set(normOrigem, nomeCompletoPerfil);
+        }
+
+        const vinculoAnterior = String(targetUser.professorVinculado || '').trim();
+        if (vinculoAnterior && vinculoAnterior !== '__SEM_VINCULO__') {
+          const normAnt = normalizeNomeHorarioVinculo(vinculoAnterior);
+          if (normAnt && vinculoAnterior !== nomeCompletoPerfil) {
+            renameByNorm.set(normAnt, nomeCompletoPerfil);
+          }
+        }
+
+        userPatchesMap.set(userId, nomeCompletoPerfil);
+      }
+
+      if (userPatchesMap.size === 0 && renameByNorm.size === 0) {
+        return res.status(400).json({ error: 'Nenhum usuário ou duplicado válido encontrado para atualizar.' });
       }
 
       let aulasAtualizadas = 0;
       const nomesRenomeados = renameByNorm.size;
 
       if (nomesRenomeados > 0) {
-        const colHorarios = ctx.db.collection(ctx.horariosColName);
+        // A) Atualizar coleção real clovis_horarios_cache usando o _id BSON nativo de cada documento
+        const colHorarios = db.collection(horariosColName);
         const bulkOps: any[] = [];
-        for (const slot of ctx.existingCacheSlots) {
+        for (const slot of rawCacheSlots) {
           const normProf = normalizeNomeHorarioVinculo(slot?.professor);
           const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
           if (novoNome && slot?.professor !== novoNome) {
             aulasAtualizadas += 1;
-            const filter =
-              slot._id !== undefined
-                ? { _id: slot._id }
-                : slot.id
-                ? { id: String(slot.id) }
-                : null;
-            if (filter) {
-              bulkOps.push({
-                updateOne: {
-                  filter,
-                  update: {
-                    $set: {
-                      professor: novoNome,
-                      atualizadoEm: nowIso,
-                    },
+            bulkOps.push({
+              updateOne: {
+                filter: { _id: slot._id },
+                update: {
+                  $set: {
+                    professor: novoNome,
+                    atualizadoEm: nowIso,
                   },
                 },
-              });
-            }
+              },
+            });
           }
         }
         if (bulkOps.length > 0) {
           await colHorarios.bulkWrite(bulkOps, { ordered: false });
         }
 
-        // Atualizar config_escola/grade_horarios_custom
-        if (ctx.gradeCustomDoc && Array.isArray(ctx.gradeCustomDoc.grade)) {
+        // B) Atualizar config_escola/grade_horarios_custom
+        if (gradeCustomDoc && Array.isArray(gradeCustomDoc.grade)) {
           let changedGradeCustom = false;
-          const novaGrade = ctx.gradeCustomDoc.grade.map((slot: any) => {
+          const novaGrade = gradeCustomDoc.grade.map((slot: any) => {
             const normProf = normalizeNomeHorarioVinculo(slot?.professor);
             const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
             if (novoNome && slot?.professor !== novoNome) {
               changedGradeCustom = true;
-              if (aulasAtualizadas === 0) aulasAtualizadas += 1;
+              if (rawCacheSlots.length === 0) aulasAtualizadas += 1;
               return { ...slot, professor: novoNome, atualizadoEm: nowIso };
             }
             return slot;
           });
           if (changedGradeCustom) {
-            const { id: _ignGId, _id: _ignGUnder, ...gradeRest } = ctx.gradeCustomDoc as Record<string, any>;
+            const { id: _ignGId, _id: _ignGUnder, ...gradeRest } = gradeCustomDoc as Record<string, any>;
             await setDoc(
               'config_escola',
               'grade_horarios_custom',
@@ -9114,11 +9211,11 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           }
         }
 
-        // Atualizar config_escola/cadastro_professores
-        if (ctx.cadProfsDoc && Array.isArray(ctx.cadProfsDoc.professores)) {
+        // C) Atualizar e DEDUPLICAR config_escola/cadastro_professores
+        if (cadProfsDoc && Array.isArray(cadProfsDoc.professores)) {
           let changedCadProfs = false;
           const mergedMap = new Map<string, Record<string, any>>();
-          for (const prof of ctx.cadProfsDoc.professores) {
+          for (const prof of cadProfsDoc.professores) {
             const normProf = normalizeNomeHorarioVinculo(prof?.nome);
             const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
             const nomeFinal = novoNome || String(prof?.nome || '').trim();
@@ -9131,17 +9228,21 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             if (!existing) {
               mergedMap.set(keyFinal, { ...prof, nome: nomeFinal });
             } else {
+              changedCadProfs = true;
               mergedMap.set(keyFinal, {
                 ...existing,
                 ...prof,
                 nome: nomeFinal,
-                disciplina: existing.disciplina || prof?.disciplina || '',
+                disciplina:
+                  existing.disciplina && existing.disciplina !== 'Geral'
+                    ? existing.disciplina
+                    : prof?.disciplina || existing.disciplina || '',
                 area: existing.area || prof?.area || '',
               });
             }
           }
           if (changedCadProfs) {
-            const { id: _ignPId, _id: _ignPUnder, ...cadProfsRest } = ctx.cadProfsDoc as Record<string, any>;
+            const { id: _ignPId, _id: _ignPUnder, ...cadProfsRest } = cadProfsDoc as Record<string, any>;
             const listaOrdenada = Array.from(mergedMap.values()).sort((a, b) =>
               String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR')
             );
@@ -9154,11 +9255,46 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           }
         }
 
-        // Atualizar config_escola/cadastros_base
-        if (ctx.cadBaseDoc && Array.isArray(ctx.cadBaseDoc.professores)) {
+        // D) Atualizar e DEDUPLICAR coleção clovis_cadastro_professores (se houver documentos)
+        if (rawProfsDocs.length > 0) {
+          const colProfs = db.collection(profsColName);
+          const keptByNorm = new Map<string, any>();
+          const profBulkOps: any[] = [];
+
+          for (const pDoc of rawProfsDocs) {
+            const normProf = normalizeNomeHorarioVinculo(pDoc?.nome);
+            const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
+            const nomeFinal = novoNome || String(pDoc?.nome || '').trim();
+            const keyFinal = normalizeNomeHorarioVinculo(nomeFinal);
+            if (!keyFinal) continue;
+
+            if (!keptByNorm.has(keyFinal)) {
+              keptByNorm.set(keyFinal, pDoc);
+              if (novoNome && pDoc?.nome !== novoNome) {
+                profBulkOps.push({
+                  updateOne: {
+                    filter: { _id: pDoc._id },
+                    update: { $set: { nome: novoNome, atualizadoEm: nowIso } },
+                  },
+                });
+              }
+            } else {
+              // Remove duplicata redundante que colapsou para o mesmo Nome Completo
+              profBulkOps.push({
+                deleteOne: { filter: { _id: pDoc._id } },
+              });
+            }
+          }
+          if (profBulkOps.length > 0) {
+            await colProfs.bulkWrite(profBulkOps, { ordered: false });
+          }
+        }
+
+        // E) Atualizar e DEDUPLICAR config_escola/cadastros_base
+        if (cadBaseDoc && Array.isArray(cadBaseDoc.professores)) {
           let changedCadBase = false;
           const profSet = new Map<string, string>();
-          for (const nomeBase of ctx.cadBaseDoc.professores) {
+          for (const nomeBase of cadBaseDoc.professores) {
             const normProf = normalizeNomeHorarioVinculo(nomeBase);
             const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
             const nomeFinal = novoNome || String(nomeBase || '').trim();
@@ -9166,12 +9302,15 @@ Rigorosamente retorne APENAS um JSON válido no formato:
               changedCadBase = true;
             }
             const keyFinal = normalizeNomeHorarioVinculo(nomeFinal);
-            if (keyFinal && !profSet.has(keyFinal)) {
+            if (!keyFinal) continue;
+            if (!profSet.has(keyFinal)) {
               profSet.set(keyFinal, nomeFinal);
+            } else {
+              changedCadBase = true;
             }
           }
           if (changedCadBase) {
-            const { id: _ignBId, _id: _ignBUnder, ...cadBaseRest } = ctx.cadBaseDoc as Record<string, any>;
+            const { id: _ignBId, _id: _ignBUnder, ...cadBaseRest } = cadBaseDoc as Record<string, any>;
             await setDoc(
               'config_escola',
               'cadastros_base',
@@ -9185,11 +9324,11 @@ Rigorosamente retorne APENAS um JSON válido no formato:
           }
         }
 
-        // Atualizar config_escola/indisponibilidade_professores
-        if (ctx.indisponibDoc && ctx.indisponibDoc.matriz && typeof ctx.indisponibDoc.matriz === 'object') {
+        // F) Atualizar e MESCLAR config_escola/indisponibilidade_professores
+        if (indisponibDoc && indisponibDoc.matriz && typeof indisponibDoc.matriz === 'object') {
           let changedIndisp = false;
           const novaMatriz: Record<string, any> = {};
-          for (const [profKey, diasObj] of Object.entries(ctx.indisponibDoc.matriz)) {
+          for (const [profKey, diasObj] of Object.entries(indisponibDoc.matriz)) {
             const normProf = normalizeNomeHorarioVinculo(profKey);
             const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
             const destinoKey = novoNome || profKey;
@@ -9199,11 +9338,12 @@ Rigorosamente retorne APENAS um JSON válido no formato:
             if (!novaMatriz[destinoKey]) {
               novaMatriz[destinoKey] = diasObj;
             } else if (diasObj && typeof diasObj === 'object') {
+              changedIndisp = true;
               novaMatriz[destinoKey] = { ...novaMatriz[destinoKey], ...diasObj };
             }
           }
           if (changedIndisp) {
-            const { id: _ignIId, _id: _ignIUnder, ...indispRest } = ctx.indisponibDoc as Record<string, any>;
+            const { id: _ignIId, _id: _ignIUnder, ...indispRest } = indisponibDoc as Record<string, any>;
             await setDoc(
               'config_escola',
               'indisponibilidade_professores',
@@ -9216,26 +9356,30 @@ Rigorosamente retorne APENAS um JSON válido no formato:
 
       // Atualizar professorVinculado nos usuários (nunca enviar id/_id no payload)
       let usuariosAtualizados = 0;
-      const seenUserIds = new Set<string>();
-      for (const patch of userPatches) {
-        if (seenUserIds.has(patch.userId)) continue;
-        seenUserIds.add(patch.userId);
-        await updateDoc('usuarios', patch.userId, {
-          professorVinculado: patch.professorVinculado,
+      for (const [userId, professorVinculado] of userPatchesMap.entries()) {
+        await updateDoc('usuarios', userId, {
+          professorVinculado,
           atualizadoEm: nowIso,
         });
         usuariosAtualizados += 1;
       }
 
+      // Invalidar TODOS os caches (RAM + FastBufferCache + SSE)
       invalidateCollectionCache('usuarios');
+      invalidateFastApiCachesForCollection('usuarios');
       emitRealtimeChange('usuarios', undefined, 'batch');
 
       if (nomesRenomeados > 0) {
         invalidateCollectionCache('horarios');
         invalidateCollectionCache('config_escola');
+        invalidateCollectionCache('professores');
+        invalidateFastApiCachesForCollection(horariosColName);
+        invalidateFastApiCachesForCollection('config_escola');
+        invalidateFastApiCachesForCollection(profsColName);
         await getDocs('horarios').catch(() => {});
         emitRealtimeChange('horarios', undefined, 'batch');
         emitRealtimeChange('config_escola', undefined, 'batch');
+        emitRealtimeChange(profsColName, undefined, 'batch');
       }
 
       res.json({
