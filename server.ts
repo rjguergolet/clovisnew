@@ -8894,6 +8894,363 @@ Rigorosamente retorne APENAS um JSON válido no formato:
     return realUser;
   }
 
+  function normalizeNomeHorarioVinculo(val: any): string {
+    return String(val || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+  }
+
+  app.get('/api/admin/horarios-vinculos', async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+
+      const ctx = await carregarContextoLiveHorariosPei();
+      const statsMap = new Map<
+        string,
+        { nome: string; aulas: number; turmasSet: Set<string>; disciplinasSet: Set<string> }
+      >();
+
+      const ensureEntry = (rawName: any) => {
+        const clean = String(rawName || '').replace(/\s+/g, ' ').trim();
+        if (!clean || clean === '__SEM_VINCULO__') return null;
+        const key = normalizeNomeHorarioVinculo(clean);
+        if (!key) return null;
+        let entry = statsMap.get(key);
+        if (!entry) {
+          entry = { nome: clean, aulas: 0, turmasSet: new Set(), disciplinasSet: new Set() };
+          statsMap.set(key, entry);
+        }
+        return entry;
+      };
+
+      for (const slot of ctx.existingGradeSlots) {
+        const entry = ensureEntry(slot?.professor);
+        if (!entry) continue;
+        entry.aulas += 1;
+        const turma = String(slot?.turma || '').trim();
+        if (turma) entry.turmasSet.add(turma);
+        const disc = String(slot?.disciplina || '').trim();
+        if (disc) entry.disciplinasSet.add(disc);
+      }
+
+      for (const p of ctx.existingCadProfs) {
+        const entry = ensureEntry(p?.nome);
+        if (entry && p?.disciplina) {
+          entry.disciplinasSet.add(String(p.disciplina).trim());
+        }
+      }
+
+      const baseProfs = Array.isArray(ctx.cadBaseDoc?.professores) ? ctx.cadBaseDoc!.professores : [];
+      for (const nomeBase of baseProfs) {
+        ensureEntry(nomeBase);
+      }
+
+      const nomesHorario = Array.from(statsMap.values())
+        .map((item) => ({
+          nome: item.nome,
+          aulas: item.aulas,
+          turmas: item.turmasSet.size,
+          disciplinas: Array.from(item.disciplinasSet).slice(0, 4),
+        }))
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+      const usuarios = ctx.existingUsers
+        .map((u) => ({
+          id: String(u.id || ''),
+          nome: String(u.nome || ''),
+          email: String(u.email || ''),
+          cargo: String(u.cargo || u.nivelAcesso || u.nivel || 'PROFESSOR'),
+          professorVinculado: String(u.professorVinculado || ''),
+        }))
+        .filter((u) => u.id)
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+
+      res.json({
+        ok: true,
+        usuarios,
+        nomesHorario,
+        totalSlotsGrade: ctx.existingGradeSlots.length,
+      });
+    } catch (err: any) {
+      console.error('[API Admin Horários Vínculos GET] Erro:', err);
+      res.status(500).json({ error: 'Erro ao carregar vínculos entre perfis e horário.' });
+    }
+  });
+
+  app.post('/api/admin/vincular-perfil-horario', async (req, res) => {
+    try {
+      const user = await requireDiretorUser(req, res);
+      if (!user) return;
+
+      const body = req.body;
+      const operacoesRaw = Array.isArray(body?.operacoes)
+        ? body.operacoes
+        : body && typeof body === 'object' && typeof body.userId === 'string'
+        ? [body]
+        : null;
+
+      if (!operacoesRaw || operacoesRaw.length === 0 || operacoesRaw.length > 250) {
+        return res.status(400).json({ error: 'Lista de operações de vínculo inválida ou vazia.' });
+      }
+
+      const ctx = await carregarContextoLiveHorariosPei();
+      const usersById = new Map<string, Record<string, any>>();
+      for (const u of ctx.existingUsers) {
+        const uid = String(u.id || '').trim();
+        if (uid) usersById.set(uid, u);
+      }
+
+      const nowIso = new Date().toISOString();
+      const renameByNorm = new Map<string, string>();
+      const userPatches: Array<{ userId: string; professorVinculado: string }> = [];
+
+      for (const rawOp of operacoesRaw) {
+        if (!rawOp || typeof rawOp !== 'object' || Array.isArray(rawOp)) continue;
+        const userId = typeof rawOp.userId === 'string' ? rawOp.userId.trim() : '';
+        if (!userId || userId.length > 120) continue;
+
+        const targetUser = usersById.get(userId);
+        if (!targetUser) continue;
+
+        const aplicarNomeCompleto = rawOp.aplicarNomeCompletoNoHorario === true;
+        const rawVinculo =
+          typeof rawOp.professorVinculado === 'string'
+            ? rawOp.professorVinculado.replace(/\s+/g, ' ').trim().slice(0, 160)
+            : '';
+        const rawOrigem =
+          typeof rawOp.nomeHorarioOrigem === 'string'
+            ? rawOp.nomeHorarioOrigem.replace(/\s+/g, ' ').trim().slice(0, 160)
+            : '';
+
+        if (aplicarNomeCompleto) {
+          const nomeCompletoPerfil = String(targetUser.nome || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+          if (!nomeCompletoPerfil) continue;
+
+          const origemEfetiva =
+            rawOrigem ||
+            (rawVinculo && rawVinculo !== '__SEM_VINCULO__' ? rawVinculo : '') ||
+            (String(targetUser.professorVinculado || '').trim() !== '__SEM_VINCULO__'
+              ? String(targetUser.professorVinculado || '').trim()
+              : '');
+
+          if (origemEfetiva) {
+            const normOrigem = normalizeNomeHorarioVinculo(origemEfetiva);
+            if (normOrigem && origemEfetiva !== nomeCompletoPerfil) {
+              renameByNorm.set(normOrigem, nomeCompletoPerfil);
+            }
+          }
+
+          userPatches.push({ userId, professorVinculado: nomeCompletoPerfil });
+        } else {
+          userPatches.push({ userId, professorVinculado: rawVinculo });
+        }
+      }
+
+      if (userPatches.length === 0) {
+        return res.status(400).json({ error: 'Nenhum usuário válido encontrado para atualizar.' });
+      }
+
+      let aulasAtualizadas = 0;
+      const nomesRenomeados = renameByNorm.size;
+
+      if (nomesRenomeados > 0) {
+        const colHorarios = ctx.db.collection(ctx.horariosColName);
+        const bulkOps: any[] = [];
+        for (const slot of ctx.existingCacheSlots) {
+          const normProf = normalizeNomeHorarioVinculo(slot?.professor);
+          const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
+          if (novoNome && slot?.professor !== novoNome) {
+            aulasAtualizadas += 1;
+            const filter =
+              slot._id !== undefined
+                ? { _id: slot._id }
+                : slot.id
+                ? { id: String(slot.id) }
+                : null;
+            if (filter) {
+              bulkOps.push({
+                updateOne: {
+                  filter,
+                  update: {
+                    $set: {
+                      professor: novoNome,
+                      atualizadoEm: nowIso,
+                    },
+                  },
+                },
+              });
+            }
+          }
+        }
+        if (bulkOps.length > 0) {
+          await colHorarios.bulkWrite(bulkOps, { ordered: false });
+        }
+
+        // Atualizar config_escola/grade_horarios_custom
+        if (ctx.gradeCustomDoc && Array.isArray(ctx.gradeCustomDoc.grade)) {
+          let changedGradeCustom = false;
+          const novaGrade = ctx.gradeCustomDoc.grade.map((slot: any) => {
+            const normProf = normalizeNomeHorarioVinculo(slot?.professor);
+            const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
+            if (novoNome && slot?.professor !== novoNome) {
+              changedGradeCustom = true;
+              if (aulasAtualizadas === 0) aulasAtualizadas += 1;
+              return { ...slot, professor: novoNome, atualizadoEm: nowIso };
+            }
+            return slot;
+          });
+          if (changedGradeCustom) {
+            const { id: _ignGId, _id: _ignGUnder, ...gradeRest } = ctx.gradeCustomDoc as Record<string, any>;
+            await setDoc(
+              'config_escola',
+              'grade_horarios_custom',
+              { ...gradeRest, grade: novaGrade, atualizadoEm: nowIso },
+              { merge: false }
+            );
+          }
+        }
+
+        // Atualizar config_escola/cadastro_professores
+        if (ctx.cadProfsDoc && Array.isArray(ctx.cadProfsDoc.professores)) {
+          let changedCadProfs = false;
+          const mergedMap = new Map<string, Record<string, any>>();
+          for (const prof of ctx.cadProfsDoc.professores) {
+            const normProf = normalizeNomeHorarioVinculo(prof?.nome);
+            const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
+            const nomeFinal = novoNome || String(prof?.nome || '').trim();
+            if (novoNome && prof?.nome !== novoNome) {
+              changedCadProfs = true;
+            }
+            const keyFinal = normalizeNomeHorarioVinculo(nomeFinal);
+            if (!keyFinal) continue;
+            const existing = mergedMap.get(keyFinal);
+            if (!existing) {
+              mergedMap.set(keyFinal, { ...prof, nome: nomeFinal });
+            } else {
+              mergedMap.set(keyFinal, {
+                ...existing,
+                ...prof,
+                nome: nomeFinal,
+                disciplina: existing.disciplina || prof?.disciplina || '',
+                area: existing.area || prof?.area || '',
+              });
+            }
+          }
+          if (changedCadProfs) {
+            const { id: _ignPId, _id: _ignPUnder, ...cadProfsRest } = ctx.cadProfsDoc as Record<string, any>;
+            const listaOrdenada = Array.from(mergedMap.values()).sort((a, b) =>
+              String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR')
+            );
+            await setDoc(
+              'config_escola',
+              'cadastro_professores',
+              { ...cadProfsRest, professores: listaOrdenada, atualizadoEm: nowIso },
+              { merge: false }
+            );
+          }
+        }
+
+        // Atualizar config_escola/cadastros_base
+        if (ctx.cadBaseDoc && Array.isArray(ctx.cadBaseDoc.professores)) {
+          let changedCadBase = false;
+          const profSet = new Map<string, string>();
+          for (const nomeBase of ctx.cadBaseDoc.professores) {
+            const normProf = normalizeNomeHorarioVinculo(nomeBase);
+            const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
+            const nomeFinal = novoNome || String(nomeBase || '').trim();
+            if (novoNome && nomeBase !== novoNome) {
+              changedCadBase = true;
+            }
+            const keyFinal = normalizeNomeHorarioVinculo(nomeFinal);
+            if (keyFinal && !profSet.has(keyFinal)) {
+              profSet.set(keyFinal, nomeFinal);
+            }
+          }
+          if (changedCadBase) {
+            const { id: _ignBId, _id: _ignBUnder, ...cadBaseRest } = ctx.cadBaseDoc as Record<string, any>;
+            await setDoc(
+              'config_escola',
+              'cadastros_base',
+              {
+                ...cadBaseRest,
+                professores: Array.from(profSet.values()).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+                atualizadoEm: nowIso,
+              },
+              { merge: false }
+            );
+          }
+        }
+
+        // Atualizar config_escola/indisponibilidade_professores
+        if (ctx.indisponibDoc && ctx.indisponibDoc.matriz && typeof ctx.indisponibDoc.matriz === 'object') {
+          let changedIndisp = false;
+          const novaMatriz: Record<string, any> = {};
+          for (const [profKey, diasObj] of Object.entries(ctx.indisponibDoc.matriz)) {
+            const normProf = normalizeNomeHorarioVinculo(profKey);
+            const novoNome = normProf ? renameByNorm.get(normProf) : undefined;
+            const destinoKey = novoNome || profKey;
+            if (novoNome && profKey !== novoNome) {
+              changedIndisp = true;
+            }
+            if (!novaMatriz[destinoKey]) {
+              novaMatriz[destinoKey] = diasObj;
+            } else if (diasObj && typeof diasObj === 'object') {
+              novaMatriz[destinoKey] = { ...novaMatriz[destinoKey], ...diasObj };
+            }
+          }
+          if (changedIndisp) {
+            const { id: _ignIId, _id: _ignIUnder, ...indispRest } = ctx.indisponibDoc as Record<string, any>;
+            await setDoc(
+              'config_escola',
+              'indisponibilidade_professores',
+              { ...indispRest, matriz: novaMatriz, atualizadoEm: nowIso },
+              { merge: false }
+            );
+          }
+        }
+      }
+
+      // Atualizar professorVinculado nos usuários (nunca enviar id/_id no payload)
+      let usuariosAtualizados = 0;
+      const seenUserIds = new Set<string>();
+      for (const patch of userPatches) {
+        if (seenUserIds.has(patch.userId)) continue;
+        seenUserIds.add(patch.userId);
+        await updateDoc('usuarios', patch.userId, {
+          professorVinculado: patch.professorVinculado,
+          atualizadoEm: nowIso,
+        });
+        usuariosAtualizados += 1;
+      }
+
+      invalidateCollectionCache('usuarios');
+      emitRealtimeChange('usuarios', undefined, 'batch');
+
+      if (nomesRenomeados > 0) {
+        invalidateCollectionCache('horarios');
+        invalidateCollectionCache('config_escola');
+        await getDocs('horarios').catch(() => {});
+        emitRealtimeChange('horarios', undefined, 'batch');
+        emitRealtimeChange('config_escola', undefined, 'batch');
+      }
+
+      res.json({
+        ok: true,
+        usuariosAtualizados,
+        nomesRenomeados,
+        aulasAtualizadas,
+        nowIso,
+      });
+    } catch (err: any) {
+      console.error('[API Admin Horários Vínculos POST] Erro:', err);
+      res.status(500).json({ error: 'Erro ao salvar vínculos entre perfis e horário.' });
+    }
+  });
+
   function isAlunoAtivoBackend(aluno: any): boolean {
     if (!aluno) return false;
     const sit = String(

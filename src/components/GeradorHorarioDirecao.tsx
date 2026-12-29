@@ -25,12 +25,15 @@ import {
   Check,
   Building2,
   Plus,
+  Printer,
   Trash2,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { getAuthHeaders } from '../lib/auth';
+import HorariosExportModal from './HorariosExportModal';
+import { HorarioPeriodoExport, HorarioSlotExport } from '../modules/horariosPdf';
 import {
   AREA_LABELS,
   ATPCA_GROUP_LABELS,
@@ -193,6 +196,7 @@ export default function GeradorHorarioDirecao() {
   // Timetable state
   const [timetable, setTimetable] = useState<GeneratedTimetable | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isLoadingDraft, setIsLoadingDraft] = useState(true);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{ type: 'info' | 'error' | 'success'; text: string } | null>(null);
@@ -1405,6 +1409,27 @@ export default function GeradorHorarioDirecao() {
     [teachers, selectedTeacherId]
   );
 
+  const exportSlots = useMemo<HorarioSlotExport[]>(() => {
+    if (!timetable) return [];
+    return timetable.slots.map((s) => ({
+      dia: s.dia,
+      periodoId: s.periodoId,
+      turma: s.turma,
+      professor: s.professor,
+      disciplina: s.disciplina,
+      sala: s.sala || ''
+    }));
+  }, [timetable]);
+
+  const exportPeriodos = useMemo<HorarioPeriodoExport[]>(() => {
+    return PERIODS_TIMELINE.map((p) => ({
+      id: p.id,
+      rotulo: p.rotulo,
+      horario: p.horario,
+      tipo: p.tipo === 'refeicao' ? 'refeicao' : p.tipo === 'intervalo' ? 'intervalo' : 'aula'
+    }));
+  }, []);
+
   const filteredTeachers = useMemo(() => {
     const q = teacherSearch.trim().toUpperCase();
     return teachers.filter((t) => {
@@ -1567,11 +1592,20 @@ export default function GeradorHorarioDirecao() {
 
               <button
                 type="button"
+                onClick={() => setIsExportModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-cyan-600 rounded-lg hover:bg-cyan-700 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Baixar / Imprimir Versões
+              </button>
+
+              <button
+                type="button"
                 onClick={() => handleExportPdf(subTab === 'professores' ? 'professores' : 'turmas')}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
-                PDF ({subTab === 'professores' ? 'Docentes' : 'Turmas'})
+                PDF Rápido ({subTab === 'professores' ? 'Docentes' : 'Turmas'})
               </button>
 
               <button
@@ -4327,6 +4361,21 @@ export default function GeradorHorarioDirecao() {
           )}
         </>
       )}
+
+      <HorariosExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        slots={exportSlots}
+        periodos={exportPeriodos}
+        turmaAtual={selectedTurma?.id || ''}
+        professorAtual={selectedTeacher?.id || ''}
+        subtituloExtra={
+          timetable
+            ? `Aulas Duplas: ${timetable.audit.doubleLessonRatio}%`
+            : ''
+        }
+        onNotify={(msg, type) => showAppToast(msg, type)}
+      />
     </div>
   );
 }

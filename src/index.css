@@ -278,9 +278,10 @@ body {
     z-index: 99999 !important;
   }
 
-  body:not(.imprimindo-modal) > #mainPanel:not(.hidden) {
+  body:not(.imprimindo-modal) > #mainPanel:not(.hidden),
+  body:not(.imprimindo-modal) > #root:not(.hidden) {
     display: block !important;
-    position: absolute !important;
+    position: static !important;
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
@@ -298,15 +299,25 @@ body {
   }
 
   body.imprimindo-modal > #mainPanel,
+  body.imprimindo-modal > #root,
   body:has(#modal-impressao-dossies-massa:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-dossies-massa:not(.hidden)) > #root,
   body:has(#modal-impressao-dossie-aluno:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-dossie-aluno:not(.hidden)) > #root,
   body:has(#modal-impressao-lista-alunos:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-lista-alunos:not(.hidden)) > #root,
   body:has(#modal-impressao-lista-aee:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-lista-aee:not(.hidden)) > #root,
   body:has(#modal-impressao-lista-recomposicao:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-lista-recomposicao:not(.hidden)) > #root,
   body:has(#modal-impressao-conselho-classe:not(.hidden)) > #mainPanel,
+  body:has(#modal-impressao-conselho-classe:not(.hidden)) > #root,
   body:has(#modal-documento-impressao:not(.hidden)) > #mainPanel,
+  body:has(#modal-documento-impressao:not(.hidden)) > #root,
   body:has(#modal-oficio-demp:not(.hidden)) > #mainPanel,
-  body:has(#modal-ficha-ct:not(.hidden)) > #mainPanel {
+  body:has(#modal-oficio-demp:not(.hidden)) > #root,
+  body:has(#modal-ficha-ct:not(.hidden)) > #mainPanel,
+  body:has(#modal-ficha-ct:not(.hidden)) > #root {
     display: none !important;
     visibility: hidden !important;
   }

@@ -4,6 +4,7 @@ import { podeExcluir, OPCOES_AREAS_PEI, normalizarArea, encontrarAreaDisciplina,
 import { registrarLogAuditoria } from '../modules/auditLogger';
 import { obterUsuarioAtivoCompleto } from '../modules/authHelper';
 import { obterAnoLetivoVigente } from '../modules/anoLetivoHelper';
+import HorariosExportModal from './HorariosExportModal';
 
 // Estrutura de Horários Padrão PEI (Programa Ensino Integral - São Paulo)
 const DIAS_SEMANA = [
@@ -214,6 +215,7 @@ export default function Horarios() {
   // State de Slots de Horário / Períodos Configuráveis
   const [periodosAula, setPeriodosAula] = useState(PERIODOS_AULA);
   const [isConfigHorariosModalOpen, setIsConfigHorariosModalOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
 
   // State de Controle de Ausência / Indisponibilidade de Professores (Matriz)
   const [indisponibilidadeProfs, setIndisponibilidadeProfs] = useState({});
@@ -3339,9 +3341,9 @@ export default function Horarios() {
     await executarSalvarEdicaoSala(antigaSala, nomeLimpo);
   };
 
-  // Imprimir Grade
+  // Abrir Central de Download / Impressão de Versões do Horário
   const handleImprimir = () => {
-    window.print();
+    setIsExportModalOpen(true);
   };
 
   // Obter Estilo e Cor da Disciplina por Categoria Seduc/PEI (Soft Semantic Badges)
@@ -3451,10 +3453,11 @@ export default function Horarios() {
             <button
               type="button"
               onClick={handleImprimir}
-              className="inline-flex items-center gap-1.5 min-h-[42px] bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium px-3 py-2 rounded-xl border border-slate-200/80 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[42px] bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl border border-slate-900 transition cursor-pointer shadow-xs"
+              title="Baixar PDF ou imprimir várias versões do horário (turmas, professores, salas e matrizes)"
             >
-              <i className="fa-solid fa-print text-slate-500"></i>
-              <span>Imprimir</span>
+              <i className="fa-solid fa-print text-cyan-300"></i>
+              <span>Baixar / Imprimir</span>
             </button>
 
             {podeEditar ? (
@@ -7321,6 +7324,19 @@ export default function Horarios() {
           </div>
         </div>
       )}
+
+      {/* CENTRAL DE DOWNLOAD E IMPRESSÃO DE VERSÕES DO HORÁRIO */}
+      <HorariosExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        slots={horariosEfetivos}
+        periodos={periodosAula}
+        turmaAtual={turmaSelecionada}
+        professorAtual={professorSelecionado}
+        salaAtual={salaSelecionada}
+        anoLetivo={anoGrade}
+        onNotify={notificar}
+      />
     </div>
   );
 }

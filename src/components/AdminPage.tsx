@@ -20,6 +20,69 @@ interface UsuarioDoc {
   professorVinculado?: string;
 }
 
+interface NomeHorarioResumo {
+  nome: string;
+  aulas: number;
+  turmas: number;
+  disciplinas: string[];
+}
+
+function normalizarTextoComparacao(v?: string): string {
+  return String(v || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function sugerirNomeHorarioParaUsuario(
+  u: UsuarioDoc,
+  nomesHorario: NomeHorarioResumo[]
+): string {
+  const nomeNorm = normalizarTextoComparacao(u.nome);
+  if (!nomeNorm || nomesHorario.length === 0) return '';
+  const tokensUser = nomeNorm.split(' ').filter((t) => t.length >= 2 && !['DE', 'DA', 'DO', 'DOS', 'DAS', 'E'].includes(t));
+  if (tokensUser.length === 0) return '';
+
+  // 1. Match exato
+  const exact = nomesHorario.find((n) => normalizarTextoComparacao(n.nome) === nomeNorm);
+  if (exact) return exact.nome;
+
+  // 2. Todos os tokens do nome no horário existem no nome completo do perfil (ex: "ANA PAULA" -> "ANA PAULA SILVA")
+  let melhorNome = '';
+  let melhorScore = 0;
+  for (const item of nomesHorario) {
+    const itemNorm = normalizarTextoComparacao(item.nome);
+    const tokensItem = itemNorm.split(' ').filter((t) => t.length >= 2 && !['DE', 'DA', 'DO', 'DOS', 'DAS', 'E'].includes(t));
+    if (tokensItem.length === 0) continue;
+
+    let score = 0;
+    const todosTokensNoPerfil = tokensItem.every((tk) => tokensUser.includes(tk));
+    if (todosTokensNoPerfil && tokensItem[0] === tokensUser[0]) {
+      score = 100 + tokensItem.length * 10;
+    } else if (tokensItem[0] === tokensUser[0]) {
+      const comuns = tokensItem.filter((tk) => tokensUser.includes(tk)).length;
+      if (comuns >= 2) {
+        score = 80 + comuns * 5;
+      } else if (tokensItem.length === 1) {
+        // Só o primeiro nome no horário: só sugere se for único entre os nomes do horário
+        const qtdMesmoPrimeiro = nomesHorario.filter((x) => {
+          const tks = normalizarTextoComparacao(x.nome).split(' ');
+          return tks[0] === tokensItem[0];
+        }).length;
+        if (qtdMesmoPrimeiro === 1) score = 60;
+      }
+    }
+
+    if (score > melhorScore) {
+      melhorScore = score;
+      melhorNome = item.nome;
+    }
+  }
+  return melhorScore >= 60 ? melhorNome : '';
+}
+
 const CARGOS_SISTEMA = [
   { value: 'DIRETOR', label: 'Diretor' },
   { value: 'VICE_DIRETOR', label: 'Vice-Diretor' },
@@ -53,10 +116,20 @@ export default function AdminPage() {
     };
   }, []);
 
-  const [aba, setAba] = useState<'usuarios' | 'virada' | 'backup' | 'identidade'>('usuarios');
+  const [aba, setAba] = useState<'usuarios' | 'vinculos_horario' | 'virada' | 'backup' | 'identidade'>('usuarios');
   const [usuarios, setUsuarios] = useState<UsuarioDoc[]>([]);
+  const [nomesHorario, setNomesHorario] = useState<NomeHorarioResumo[]>([]);
+  const [totalSlotsGrade, setTotalSlotsGrade] = useState(0);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [buscaUser, setBuscaUser] = useState('');
+
+  // Estado da aba Vínculo com Horário
+  const [buscaVinculo, setBuscaVinculo] = useState('');
+  const [filtroStatusVinculo, setFiltroStatusVinculo] = useState<'todos' | 'diferente' | 'sem_vinculo' | 'sincronizado'>('todos');
+  const [draftVinculos, setDraftVinculos] = useState<Record<string, string>>({});
+  const [salvandoVinculoId, setSalvandoVinculoId] = useState<string | null>(null);
+  const [sincronizandoLote, setSincronizandoLote] = useState(false);
+  const [confirmandoLoteNomeCompleto, setConfirmandoLoteNomeCompleto] = useState(false);
 
   // Form alteração da própria senha (todos os perfis fora do DIRETOR)
   const [senhaAtual, setSenhaAtual] = useState('');
@@ -71,6 +144,8 @@ export default function AdminPage() {
   const [uEmail, setUEmail] = useState('');
   const [uSenha, setUSenha] = useState('');
   const [uCargo, setUCargo] = useState('PROFESSOR');
+  const [uProfVinculado, setUProfVinculado] = useState('');
+  const [uAplicarNomeCompletoHorario, setUAplicarNomeCompletoHorario] = useState(false);
   const [salvandoUser, setSalvandoUser] = useState(false);
 
   // Virada de Ano
@@ -93,6 +168,20 @@ export default function AdminPage() {
   });
   const [salvandoLogo, setSalvandoLogo] = useState(false);
 
+  const carregarVinculosHorario = useCallback(async () => {
+    if (!ehDiretor) return;
+    try {
+      const res = await fetch('/api/admin/horarios-vinculos', { headers: getAuthHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) {
+        setNomesHorario(Array.isArray(data.nomesHorario) ? data.nomesHorario : []);
+        setTotalSlotsGrade(Number(data.totalSlotsGrade || 0));
+      }
+    } catch {
+      // Silencioso para não bloquear tela de usuários caso grade esteja vazia
+    }
+  }, [ehDiretor]);
+
   const carregarUsuarios = useCallback(async () => {
     if (!ehDiretor) return;
     setLoadingUsers(true);
@@ -103,8 +192,15 @@ export default function AdminPage() {
         const data = typeof d.data === 'function' ? d.data() : d;
         lista.push({ ...data, id: d.id || data.id });
       });
-      lista.sort((a, b) => String(a.nome || a.email || '').localeCompare(String(b.nome || b.email || '')));
+      lista.sort((a, b) => String(a.nome || a.email || '').localeCompare(String(b.nome || b.email || ''), 'pt-BR'));
       setUsuarios(lista);
+      setDraftVinculos(() => {
+        const next: Record<string, string> = {};
+        for (const u of lista) {
+          next[u.id] = String(u.professorVinculado || '');
+        }
+        return next;
+      });
       if (typeof window !== 'undefined') (window as any).usuariosCache = lista;
     } catch (err: any) {
       showToast(err?.message || 'Erro ao carregar usuários.', 'error');
@@ -116,19 +212,96 @@ export default function AdminPage() {
   useEffect(() => {
     if (ehDiretor) {
       carregarUsuarios();
+      carregarVinculosHorario();
     } else {
       setUsuarios([]);
+      setNomesHorario([]);
     }
-  }, [ehDiretor, carregarUsuarios]);
+  }, [ehDiretor, carregarUsuarios, carregarVinculosHorario]);
 
   const usuariosVisiveis = useMemo(() => {
     if (!ehDiretor) return [];
     const q = buscaUser.trim().toLowerCase();
     if (!q) return usuarios;
     return usuarios.filter((u) =>
-      `${u.nome || ''} ${u.email || ''} ${u.cargo || u.nivelAcesso || ''}`.toLowerCase().includes(q)
+      `${u.nome || ''} ${u.email || ''} ${u.cargo || u.nivelAcesso || ''} ${u.professorVinculado || ''}`
+        .toLowerCase()
+        .includes(q)
     );
   }, [usuarios, ehDiretor, buscaUser]);
+
+  const nomesHorarioSetNorm = useMemo(() => {
+    const map = new Map<string, NomeHorarioResumo>();
+    for (const item of nomesHorario) {
+      map.set(normalizarTextoComparacao(item.nome), item);
+    }
+    return map;
+  }, [nomesHorario]);
+
+  const resumoVinculos = useMemo(() => {
+    let sincronizados = 0;
+    let diferentes = 0;
+    let semVinculo = 0;
+    let naoLeciona = 0;
+    const nomesConectadosNorm = new Set<string>();
+
+    for (const u of usuarios) {
+      const vinc = String(draftVinculos[u.id] ?? u.professorVinculado ?? '').trim();
+      const nomeNorm = normalizarTextoComparacao(u.nome);
+      const vincNorm = normalizarTextoComparacao(vinc);
+
+      if (vinc === '__SEM_VINCULO__') {
+        naoLeciona += 1;
+      } else if (!vinc) {
+        // Verifica se o próprio nome completo já está na grade mesmo sem campo preenchido
+        if (nomeNorm && nomesHorarioSetNorm.has(nomeNorm)) {
+          sincronizados += 1;
+          nomesConectadosNorm.add(nomeNorm);
+        } else {
+          semVinculo += 1;
+        }
+      } else {
+        nomesConectadosNorm.add(vincNorm);
+        if (vincNorm === nomeNorm && nomesHorarioSetNorm.has(nomeNorm)) {
+          sincronizados += 1;
+        } else if (vincNorm === nomeNorm) {
+          sincronizados += 1;
+        } else {
+          diferentes += 1;
+        }
+      }
+    }
+
+    const nomesSemPerfil = nomesHorario.filter(
+      (item) => !nomesConectadosNorm.has(normalizarTextoComparacao(item.nome))
+    );
+
+    return { sincronizados, diferentes, semVinculo, naoLeciona, nomesSemPerfil };
+  }, [usuarios, draftVinculos, nomesHorario, nomesHorarioSetNorm]);
+
+  const usuariosVinculoFiltrados = useMemo(() => {
+    const q = buscaVinculo.trim().toLowerCase();
+    return usuarios.filter((u) => {
+      const vinc = String(draftVinculos[u.id] ?? u.professorVinculado ?? '').trim();
+      const nomeNorm = normalizarTextoComparacao(u.nome);
+      const vincNorm = normalizarTextoComparacao(vinc);
+
+      const isNaoLeciona = vinc === '__SEM_VINCULO__';
+      const isSincronizado =
+        !isNaoLeciona &&
+        ((vincNorm !== '' && vincNorm === nomeNorm) ||
+          (!vincNorm && nomeNorm !== '' && nomesHorarioSetNorm.has(nomeNorm)));
+      const isDiferente = !isNaoLeciona && vincNorm !== '' && vincNorm !== nomeNorm;
+      const isSemVinculo = !isNaoLeciona && !isSincronizado && !isDiferente;
+
+      if (filtroStatusVinculo === 'diferente' && !isDiferente) return false;
+      if (filtroStatusVinculo === 'sem_vinculo' && !isSemVinculo) return false;
+      if (filtroStatusVinculo === 'sincronizado' && !isSincronizado) return false;
+
+      if (!q) return true;
+      return `${u.nome || ''} ${u.email || ''} ${u.cargo || ''} ${vinc}`.toLowerCase().includes(q);
+    });
+  }, [usuarios, draftVinculos, buscaVinculo, filtroStatusVinculo, nomesHorarioSetNorm]);
 
   const alterarMinhaSenha = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,6 +349,8 @@ export default function AdminPage() {
     setUEmail(u.email || '');
     setUSenha('');
     setUCargo(normalizarCargo(u.cargo || u.nivelAcesso || u.nivel || 'PROFESSOR'));
+    setUProfVinculado(String(u.professorVinculado || ''));
+    setUAplicarNomeCompletoHorario(false);
   };
 
   const limparFormUsuario = () => {
@@ -184,6 +359,8 @@ export default function AdminPage() {
     setUEmail('');
     setUSenha('');
     setUCargo('PROFESSOR');
+    setUProfVinculado('');
+    setUAplicarNomeCompletoHorario(false);
   };
 
   const salvarUsuario = async (e: React.FormEvent) => {
@@ -199,13 +376,23 @@ export default function AdminPage() {
     }
     setSalvandoUser(true);
     try {
+      const nomeFinal = uNome.trim();
+      const vinculoSelecionado = uProfVinculado.trim();
+      const deveSincronizarGrade =
+        Boolean(editUserId) &&
+        uAplicarNomeCompletoHorario &&
+        Boolean(vinculoSelecionado) &&
+        vinculoSelecionado !== '__SEM_VINCULO__' &&
+        normalizarTextoComparacao(vinculoSelecionado) !== normalizarTextoComparacao(nomeFinal);
+
       // REGRA CRÍTICA: Nunca incluir id ou _id
       const payload: Record<string, any> = {
-        nome: uNome.trim(),
+        nome: nomeFinal,
         email: uEmail.trim().toLowerCase(),
         cargo: uCargo,
         nivel: uCargo,
         nivelAcesso: uCargo,
+        professorVinculado: deveSincronizarGrade ? nomeFinal : vinculoSelecionado,
         atualizadoEm: new Date().toISOString()
       };
       if (uSenha.trim()) {
@@ -214,12 +401,41 @@ export default function AdminPage() {
 
       if (editUserId) {
         await updateDoc(doc(db, 'usuarios', editUserId), payload);
+        if (deveSincronizarGrade) {
+          const resSync = await fetch('/api/admin/vincular-perfil-horario', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            body: JSON.stringify({
+              operacoes: [
+                {
+                  userId: editUserId,
+                  professorVinculado: vinculoSelecionado,
+                  nomeHorarioOrigem: vinculoSelecionado,
+                  aplicarNomeCompletoNoHorario: true
+                }
+              ]
+            })
+          });
+          const dataSync = await resSync.json().catch(() => ({}));
+          if (!resSync.ok) {
+            throw new Error(dataSync?.error || 'Usuário salvo, mas houve erro ao renomear no horário.');
+          }
+          await carregarVinculosHorario();
+          showToast(
+            `Usuário atualizado e nome "${vinculoSelecionado}" substituído por "${nomeFinal}" em ${dataSync.aulasAtualizadas || 0} aula(s)!`,
+            'success',
+            4500
+          );
+        } else {
+          showToast('Usuário atualizado com sucesso!', 'success');
+        }
         setUsuarios((prev) => prev.map((u) => (u.id === editUserId ? { ...u, ...payload } : u)));
-        showToast('Usuário atualizado com sucesso!', 'success');
+        setDraftVinculos((prev) => ({ ...prev, [editUserId]: payload.professorVinculado }));
       } else {
-        const novo = { ...payload, criadoEm: new Date().toISOString() };
+        const novo: Record<string, any> = { ...payload, criadoEm: new Date().toISOString() };
         const ref = await addDoc(collection(db, 'usuarios'), novo);
         setUsuarios((prev) => [{ id: ref.id, ...novo }, ...prev]);
+        setDraftVinculos((prev) => ({ ...prev, [ref.id]: String(payload.professorVinculado || '') }));
         showToast('Usuário cadastrado com sucesso!', 'success');
       }
       limparFormUsuario();
@@ -227,6 +443,172 @@ export default function AdminPage() {
       showToast(err?.message || 'Erro ao salvar usuário.', 'error');
     } finally {
       setSalvandoUser(false);
+    }
+  };
+
+  const salvarVinculoIndividual = async (u: UsuarioDoc, aplicarNomeCompleto: boolean) => {
+    if (!ehDiretor) return;
+    const vinculoDraft = String(draftVinculos[u.id] ?? u.professorVinculado ?? '').trim();
+    if (aplicarNomeCompleto && (!vinculoDraft || vinculoDraft === '__SEM_VINCULO__')) {
+      showToast('Selecione primeiro o nome atual deste professor no horário.', 'warning');
+      return;
+    }
+    if (aplicarNomeCompleto && !String(u.nome || '').trim()) {
+      showToast('Este perfil não possui nome completo preenchido.', 'warning');
+      return;
+    }
+
+    setSalvandoVinculoId(u.id);
+    try {
+      const res = await fetch('/api/admin/vincular-perfil-horario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          operacoes: [
+            {
+              userId: u.id,
+              professorVinculado: vinculoDraft,
+              nomeHorarioOrigem: vinculoDraft,
+              aplicarNomeCompletoNoHorario: aplicarNomeCompleto
+            }
+          ]
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Erro ao salvar vínculo com o horário.');
+
+      const novoVinculo = aplicarNomeCompleto ? String(u.nome || '').trim() : vinculoDraft;
+      setUsuarios((prev) =>
+        prev.map((item) => (item.id === u.id ? { ...item, professorVinculado: novoVinculo } : item))
+      );
+      setDraftVinculos((prev) => ({ ...prev, [u.id]: novoVinculo }));
+      if (aplicarNomeCompleto) {
+        await carregarVinculosHorario();
+        showToast(
+          `Horário atualizado: "${vinculoDraft}" → "${novoVinculo}" (${data.aulasAtualizadas || 0} aula(s) atualizada(s))!`,
+          'success',
+          4000
+        );
+      } else {
+        showToast('Vínculo do perfil com o horário salvo!', 'success', 2500);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao atualizar vínculo.', 'error');
+    } finally {
+      setSalvandoVinculoId(null);
+    }
+  };
+
+  const aplicarSugestoesAutomaticas = () => {
+    let sugeridos = 0;
+    const next = { ...draftVinculos };
+    for (const u of usuarios) {
+      const atual = String(next[u.id] ?? u.professorVinculado ?? '').trim();
+      if (atual) continue; // Não sobrescreve quem já tem vínculo ou __SEM_VINCULO__
+      const sugestao = sugerirNomeHorarioParaUsuario(u, nomesHorario);
+      if (sugestao) {
+        next[u.id] = sugestao;
+        sugeridos += 1;
+      }
+    }
+    setDraftVinculos(next);
+    if (sugeridos > 0) {
+      showToast(
+        `${sugeridos} vínculo(s) sugerido(s)! Revise a lista e clique em "Salvar Todos os Vínculos" ou "Usar Nome Completo em Todos".`,
+        'info',
+        4500
+      );
+    } else {
+      showToast('Nenhuma nova sugestão automática encontrada para perfis sem vínculo.', 'info', 3000);
+    }
+  };
+
+  const salvarTodosVinculosLote = async (aplicarNomeCompletoEmTodos: boolean) => {
+    if (!ehDiretor) return;
+    const operacoes: Array<{
+      userId: string;
+      professorVinculado: string;
+      nomeHorarioOrigem: string;
+      aplicarNomeCompletoNoHorario: boolean;
+    }> = [];
+
+    for (const u of usuarios) {
+      const original = String(u.professorVinculado || '').trim();
+      const draft = String(draftVinculos[u.id] ?? original).trim();
+      const nomeNorm = normalizarTextoComparacao(u.nome);
+      const draftNorm = normalizarTextoComparacao(draft);
+
+      if (aplicarNomeCompletoEmTodos) {
+        if (draft && draft !== '__SEM_VINCULO__' && nomeNorm && draftNorm !== nomeNorm) {
+          operacoes.push({
+            userId: u.id,
+            professorVinculado: draft,
+            nomeHorarioOrigem: draft,
+            aplicarNomeCompletoNoHorario: true
+          });
+        } else if (draft !== original) {
+          operacoes.push({
+            userId: u.id,
+            professorVinculado: draft,
+            nomeHorarioOrigem: draft,
+            aplicarNomeCompletoNoHorario: false
+          });
+        }
+      } else if (draft !== original) {
+        operacoes.push({
+          userId: u.id,
+          professorVinculado: draft,
+          nomeHorarioOrigem: draft,
+          aplicarNomeCompletoNoHorario: false
+        });
+      }
+    }
+
+    if (operacoes.length === 0) {
+      showToast(
+        aplicarNomeCompletoEmTodos
+          ? 'Todos os perfis vinculados já estão usando o Nome Completo na grade horária.'
+          : 'Não há alterações pendentes para salvar.',
+        'info'
+      );
+      return;
+    }
+
+    if (aplicarNomeCompletoEmTodos && !confirmandoLoteNomeCompleto) {
+      setConfirmandoLoteNomeCompleto(true);
+      showToast(
+        `Clique novamente em "Confirmar Nome Completo (${operacoes.length})" para atualizar toda a Grade Horária.`,
+        'warning',
+        5000
+      );
+      return;
+    }
+
+    setConfirmandoLoteNomeCompleto(false);
+    setSincronizandoLote(true);
+    try {
+      const res = await fetch('/api/admin/vincular-perfil-horario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ operacoes })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Erro ao sincronizar vínculos em massa.');
+
+      await Promise.all([carregarUsuarios(), carregarVinculosHorario()]);
+      if (aplicarNomeCompletoEmTodos) {
+        showToast(
+          `Concluído! ${data.usuariosAtualizados || 0} perfil(is) vinculados, ${data.nomesRenomeados || 0} nome(s) renomeado(s) para Nome Completo em ${data.aulasAtualizadas || 0} aula(s) do Horário.`,
+          'success',
+          5500
+        );
+      } else {
+        showToast(`${data.usuariosAtualizados || 0} vínculo(s) salvos com sucesso!`, 'success', 3500);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao salvar vínculos em lote.', 'error');
+    } finally {
+      setSincronizandoLote(false);
     }
   };
 
@@ -460,6 +842,7 @@ export default function AdminPage() {
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
           {[
             { id: 'usuarios', label: 'Usuários', icon: 'fa-solid fa-users' },
+            { id: 'vinculos_horario', label: 'Vínculo com Horário', icon: 'fa-solid fa-link' },
             { id: 'backup', label: 'Backup & Banco', icon: 'fa-solid fa-database' },
             { id: 'virada', label: 'Virada de Ano', icon: 'fa-solid fa-calendar-plus' },
             { id: 'identidade', label: 'Identidade Visual', icon: 'fa-solid fa-image' }
@@ -534,6 +917,52 @@ export default function AdminPage() {
                   ))}
                 </select>
               </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Nome no Horário <span className="font-normal text-slate-400">(conexão com a grade)</span>
+                </label>
+                <select
+                  value={uProfVinculado}
+                  onChange={(e) => {
+                    setUProfVinculado(e.target.value);
+                    setUAplicarNomeCompletoHorario(false);
+                  }}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                >
+                  <option value="">— Automático / Sem vínculo definido —</option>
+                  <option value="__SEM_VINCULO__">Não leciona (sem vínculo com grade)</option>
+                  {uProfVinculado &&
+                    uProfVinculado !== '__SEM_VINCULO__' &&
+                    !nomesHorario.some(
+                      (n) => normalizarTextoComparacao(n.nome) === normalizarTextoComparacao(uProfVinculado)
+                    ) && (
+                      <option value={uProfVinculado}>{uProfVinculado} (vínculo atual)</option>
+                    )}
+                  {nomesHorario.map((n) => (
+                    <option key={n.nome} value={n.nome}>
+                      {n.nome} ({n.aulas} aulas)
+                    </option>
+                  ))}
+                </select>
+                {editUserId &&
+                  uProfVinculado &&
+                  uProfVinculado !== '__SEM_VINCULO__' &&
+                  uNome.trim() &&
+                  normalizarTextoComparacao(uProfVinculado) !== normalizarTextoComparacao(uNome) && (
+                    <label className="mt-2 flex items-start gap-2 p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-950 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={uAplicarNomeCompletoHorario}
+                        onChange={(e) => setUAplicarNomeCompletoHorario(e.target.checked)}
+                        className="mt-0.5 w-3.5 h-3.5 accent-blue-800 shrink-0"
+                      />
+                      <span>
+                        Substituir <strong>"{uProfVinculado}"</strong> na Grade Horária pelo Nome Completo{' '}
+                        <strong>"{uNome.trim()}"</strong> ao salvar
+                      </span>
+                    </label>
+                  )}
+              </div>
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
@@ -562,9 +991,17 @@ export default function AdminPage() {
                 type="text"
                 value={buscaUser}
                 onChange={(e) => setBuscaUser(e.target.value)}
-                placeholder="Filtrar usuários por nome, e-mail ou cargo..."
+                placeholder="Filtrar usuários por nome, e-mail, cargo ou vínculo no horário..."
                 className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
               />
+              <button
+                type="button"
+                onClick={() => setAba('vinculos_horario')}
+                className="px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 text-xs font-bold whitespace-nowrap cursor-pointer"
+              >
+                <i className="fa-solid fa-link mr-1.5" />
+                Vínculo em Massa
+              </button>
               <span className="text-xs font-bold text-slate-500 shrink-0">{usuariosVisiveis.length} usuário(s)</span>
             </div>
 
@@ -577,44 +1014,334 @@ export default function AdminPage() {
                     <tr>
                       <th className="px-4 py-3">Nome / E-mail</th>
                       <th className="px-3 py-3">Perfil</th>
+                      <th className="px-3 py-3">Vínculo no Horário</th>
                       <th className="px-4 py-3 text-right">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {usuariosVisiveis.map((u) => (
-                      <tr key={u.id} className="hover:bg-slate-50/80">
-                        <td className="px-4 py-3">
-                          <div className="font-bold text-slate-900">{u.nome || 'Sem nome'}</div>
-                          <div className="text-[11px] text-slate-500">{u.email}</div>
-                        </td>
-                        <td className="px-3 py-3">
-                          <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200 text-[10px] font-extrabold">
-                            {normalizarCargo(u.cargo || u.nivelAcesso || u.nivel || 'PROFESSOR')}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => iniciarEdicaoUsuario(u)}
-                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-700 hover:text-blue-900 font-bold mr-1 cursor-pointer"
-                          >
-                            Editar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => excluirUsuario(u)}
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 cursor-pointer"
-                            title="Excluir"
-                          >
-                            <i className="fa-solid fa-trash" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {usuariosVisiveis.map((u) => {
+                      const vinc = String(u.professorVinculado || '').trim();
+                      const ehMesmoNome =
+                        vinc &&
+                        vinc !== '__SEM_VINCULO__' &&
+                        normalizarTextoComparacao(vinc) === normalizarTextoComparacao(u.nome);
+                      return (
+                        <tr key={u.id} className="hover:bg-slate-50/80">
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-slate-900">{u.nome || 'Sem nome'}</div>
+                            <div className="text-[11px] text-slate-500">{u.email}</div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200 text-[10px] font-extrabold">
+                              {normalizarCargo(u.cargo || u.nivelAcesso || u.nivel || 'PROFESSOR')}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3">
+                            {vinc === '__SEM_VINCULO__' ? (
+                              <span className="text-[11px] text-slate-400 font-semibold">Não leciona</span>
+                            ) : vinc ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${
+                                  ehMesmoNome
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-900 border-amber-200'
+                                }`}
+                              >
+                                <i className={`fa-solid ${ehMesmoNome ? 'fa-check' : 'fa-link'} text-[10px]`} />
+                                {vinc}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 italic">Sem vínculo</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => iniciarEdicaoUsuario(u)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-700 hover:text-blue-900 font-bold mr-1 cursor-pointer"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => excluirUsuario(u)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 cursor-pointer"
+                              title="Excluir"
+                            >
+                              <i className="fa-solid fa-trash" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ABA VÍNCULO PERFIL ↔ NOME NO HORÁRIO */}
+      {ehDiretor && aba === 'vinculos_horario' && (
+        <div className="space-y-5">
+          {/* Explicação + Ações principais */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-slate-900">
+                  Conexão entre Perfis de Usuários e Nomes no Horário
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 max-w-3xl leading-relaxed">
+                  Conecte cada conta de usuário ao nome correspondente na Grade Horária (atual: <strong>{totalSlotsGrade}</strong> aulas / <strong>{nomesHorario.length}</strong> professores). Você pode manter o apelido ou clicar em <strong>Usar Nome Completo no Horário</strong> para substituir automaticamente o nome abreviado pelo Nome Completo do perfil em toda a grade, cadastros e indisponibilidades.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={aplicarSugestoesAutomaticas}
+                  disabled={sincronizandoLote}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <i className="fa-solid fa-wand-magic-sparkles mr-1.5 text-blue-700" />
+                  Sugerir Vínculos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => salvarTodosVinculosLote(false)}
+                  disabled={sincronizandoLote}
+                  className="px-3.5 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 text-xs font-black cursor-pointer disabled:opacity-50"
+                >
+                  <i className="fa-solid fa-floppy-disk mr-1.5" />
+                  Salvar Vínculos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => salvarTodosVinculosLote(true)}
+                  disabled={sincronizandoLote}
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-black cursor-pointer disabled:opacity-50 ${
+                    confirmandoLoteNomeCompleto
+                      ? 'bg-emerald-700 hover:bg-emerald-800'
+                      : 'bg-blue-900 hover:bg-blue-800'
+                  }`}
+                >
+                  <i className={`fa-solid ${confirmandoLoteNomeCompleto ? 'fa-check-double' : 'fa-arrows-rotate'} mr-1.5`} />
+                  {sincronizandoLote
+                    ? 'Sincronizando Grade...'
+                    : confirmandoLoteNomeCompleto
+                    ? 'Confirmar Nome Completo em Todos'
+                    : 'Usar Nome Completo em Todos'}
+                </button>
+                {confirmandoLoteNomeCompleto && !sincronizandoLote && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmandoLoteNomeCompleto(false)}
+                    className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Indicadores */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">Já usam Nome Completo</div>
+                <div className="text-xl font-black text-emerald-950 mt-0.5">{resumoVinculos.sincronizados}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                <div className="text-[10px] font-bold uppercase text-amber-800">Vinculados c/ Nome Diferente</div>
+                <div className="text-xl font-black text-amber-950 mt-0.5">{resumoVinculos.diferentes}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[10px] font-bold uppercase text-slate-500">Perfis sem Vínculo</div>
+                <div className="text-xl font-black text-slate-900 mt-0.5">{resumoVinculos.semVinculo}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200">
+                <div className="text-[10px] font-bold uppercase text-rose-700">Nomes no Horário sem Perfil</div>
+                <div className="text-xl font-black text-rose-950 mt-0.5">{resumoVinculos.nomesSemPerfil.length}</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Alerta de nomes no horário ainda não conectados */}
+          {resumoVinculos.nomesSemPerfil.length > 0 && (
+            <div className="bg-amber-50/70 p-4 rounded-2xl border border-amber-200 space-y-2">
+              <div className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                <i className="fa-solid fa-triangle-exclamation text-amber-600" />
+                Nomes presentes no Horário que ainda não estão ligados a nenhum perfil ({resumoVinculos.nomesSemPerfil.length}):
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {resumoVinculos.nomesSemPerfil.map((item) => (
+                  <span
+                    key={item.nome}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-[11px] font-bold text-slate-800"
+                    title={item.disciplinas.join(', ')}
+                  >
+                    {item.nome}{' '}
+                    <span className="text-amber-700 font-semibold">({item.aulas}a)</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Tabela de vínculo lado a lado */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+              <input
+                type="text"
+                value={buscaVinculo}
+                onChange={(e) => setBuscaVinculo(e.target.value)}
+                placeholder="Buscar perfil por nome, e-mail ou nome no horário..."
+                className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
+              />
+              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold overflow-x-auto">
+                {[
+                  { id: 'todos', label: 'Todos' },
+                  { id: 'diferente', label: 'Nome diferente' },
+                  { id: 'sem_vinculo', label: 'Sem vínculo' },
+                  { id: 'sincronizado', label: 'Nome completo' }
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFiltroStatusVinculo(f.id as any)}
+                    className={`px-2.5 py-1 rounded-lg whitespace-nowrap cursor-pointer ${
+                      filtroStatusVinculo === f.id
+                        ? 'bg-white text-blue-950 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500 sticky top-0 z-10">
+                  <tr>
+                    <th className="px-4 py-3">Perfil no Sistema (Nome Completo)</th>
+                    <th className="px-3 py-3">Nome Conectado no Horário</th>
+                    <th className="px-3 py-3">Situação</th>
+                    <th className="px-4 py-3 text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {usuariosVinculoFiltrados.map((u) => {
+                    const original = String(u.professorVinculado || '').trim();
+                    const draft = String(draftVinculos[u.id] ?? original).trim();
+                    const alterado = draft !== original;
+                    const nomeNorm = normalizarTextoComparacao(u.nome);
+                    const draftNorm = normalizarTextoComparacao(draft);
+                    const isNaoLeciona = draft === '__SEM_VINCULO__';
+                    const isSincronizado =
+                      !isNaoLeciona &&
+                      ((draftNorm !== '' && draftNorm === nomeNorm) ||
+                        (!draftNorm && nomeNorm !== '' && nomesHorarioSetNorm.has(nomeNorm)));
+                    const podeAplicarNomeCompleto =
+                      !isNaoLeciona && draftNorm !== '' && nomeNorm !== '' && draftNorm !== nomeNorm;
+                    const busy = salvandoVinculoId === u.id || sincronizandoLote;
+
+                    return (
+                      <tr key={u.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-900">{u.nome || 'Sem nome'}</div>
+                          <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+                            <span>{u.email}</span>
+                            <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-bold text-[10px]">
+                              {normalizarCargo(u.cargo || u.nivelAcesso || u.nivel || 'PROFESSOR')}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 min-w-[240px]">
+                          <select
+                            value={draft}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setDraftVinculos((prev) => ({ ...prev, [u.id]: e.target.value }))
+                            }
+                            className={`w-full px-2.5 py-1.5 rounded-xl border text-xs font-semibold ${
+                              alterado
+                                ? 'bg-blue-50 border-blue-400 text-blue-950'
+                                : 'bg-slate-50 border-slate-200 text-slate-800'
+                            }`}
+                          >
+                            <option value="">— Sem vínculo —</option>
+                            <option value="__SEM_VINCULO__">Não leciona (ocultar da grade)</option>
+                            {draft &&
+                              draft !== '__SEM_VINCULO__' &&
+                              !nomesHorario.some(
+                                (n) => normalizarTextoComparacao(n.nome) === normalizarTextoComparacao(draft)
+                              ) && <option value={draft}>{draft} (vínculo salvo)</option>}
+                            {nomesHorario.map((n) => (
+                              <option key={n.nome} value={n.nome}>
+                                {n.nome} ({n.aulas} aulas · {n.turmas} turmas)
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          {isNaoLeciona ? (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[11px] font-bold">
+                              Não leciona
+                            </span>
+                          ) : isSincronizado ? (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                              <i className="fa-solid fa-check mr-1" />
+                              Nome completo no horário
+                            </span>
+                          ) : podeAplicarNomeCompleto ? (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[11px] font-bold">
+                              <i className="fa-solid fa-right-left mr-1" />
+                              Nome diferente na grade
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[11px] font-semibold">
+                              Sem vínculo
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                          {alterado && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => salvarVinculoIndividual(u, false)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-900 font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Salvar Vínculo
+                            </button>
+                          )}
+                          {podeAplicarNomeCompleto && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => salvarVinculoIndividual(u, true)}
+                              className="px-2.5 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                              title={`Substituir "${draft}" por "${u.nome}" em toda a Grade Horária`}
+                            >
+                              <i className="fa-solid fa-user-check mr-1" />
+                              Usar Nome Completo
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {usuariosVinculoFiltrados.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-slate-400 font-medium">
+                        Nenhum usuário encontrado para o filtro selecionado.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
