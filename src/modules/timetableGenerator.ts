@@ -422,6 +422,7 @@ export interface SolverOptions {
   forceSameTecnicoRoom?: boolean;
   tecnicoRoomId?: string;
   tecnicoRoomId2?: string;
+  lockedSlots?: ScheduledSlot[];
   seed?: number;
   restarts?: number;
 }
@@ -445,6 +446,7 @@ export interface ScheduledSlot {
   disciplina: string;
   kind: SlotKind;
   sala?: string;
+  locked?: boolean;
   isDoubleStart?: boolean;
   isDoubleEnd?: boolean;
   isTecnico?: boolean;
@@ -1765,6 +1767,20 @@ export function assignSalasAmbientesToSlots(
     return matchPeriodSlotsToRooms(items, activeSalas, teacherPrefRooms) !== null;
   };
 
+  // Preservar sala de aulas travadas quando compatível com as regras e sem gerar conflito no período
+  const activeSalaIdSet = new Set(activeSalas.map((r) => r.id));
+  for (const s of slots) {
+    if (s.kind !== 'AULA' || !s.locked || !s.sala || !activeSalaIdSet.has(s.sala)) continue;
+    const existingAllowed = pinnedAllowedRooms.get(s);
+    if (existingAllowed && !existingAllowed.has(s.sala)) continue;
+    const pk = slotPeriodKey.get(s);
+    if (!pk) continue;
+    const singleRoomSet = new Set([s.sala]);
+    if (checkPeriodWithPinnedMap(pk, s, singleRoomSet)) {
+      pinnedAllowedRooms.set(s, singleRoomSet);
+    }
+  }
+
   // Regras POR_SEMANA -> reservar cotas semanais [minAulasSemana, maxAulasSemana] por turma
   for (const rule of porSemanaRules) {
     const ruleRoomSet = new Set(rule.salaIds);
@@ -2197,6 +2213,110 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   };
 
   // =========================================================================
+  // PRÉ-FASE: TRAVAMENTO DE AULAS FIXADAS PELO USUÁRIO (lockedSlots)
+  // =========================================================================
+  const isLockedSlot = (s: ScheduledSlot): boolean => Boolean(s.locked);
+  const remainingRegularAulas = new Map<string, number>();
+  for (const a of allocations) {
+    if (!a.isEletiva) {
+      remainingRegularAulas.set(a.id, a.aulas);
+    }
+  }
+
+  const classDaySubjectCount = new Map<string, number>();
+  const tecnicoDayTotal = new Map<DayId, number>();
+  const turmaTecDayCount = new Map<string, number>();
+  DAYS.forEach((d) => tecnicoDayTotal.set(d.id, 0));
+
+  const lockedInstCount = new Map<string, number>();
+  const lockedEletivaProfsBySeg = {
+    EF_6_7: new Set<string>(),
+    EF_8_9: new Set<string>(),
+    EM: new Set<string>(),
+  };
+  const lockedEletivaAnchorBySeg: Partial<
+    Record<'EF_6_7' | 'EF_8_9' | 'EM', { day: DayId; periods: NumericPeriodId[] }>
+  > = {};
+  const lockedTecDayCount = new Map<DayId, number>();
+  DAYS.forEach((d) => lockedTecDayCount.set(d.id, 0));
+
+  const rawLockedSlots = Array.isArray(options.lockedSlots) ? options.lockedSlots : [];
+  for (const raw of rawLockedSlots) {
+    if (!raw || raw.kind === 'ALMOCO') continue;
+    const profCfg = teacherMap.get(raw.professor);
+    if (!profCfg) continue;
+    const isInst = raw.turma === 'INSTITUCIONAL' || raw.turma.startsWith('ELETIVA_EM_EXTRA_');
+    if (!isInst && !turmaMap.has(raw.turma)) continue;
+    const tbProfDay = teacherBusy.get(raw.professor)?.get(raw.dia);
+    if (!tbProfDay || tbProfDay.has(raw.periodoId)) continue;
+    if (!isInst) {
+      const tbTurmaDay = turmaBusy.get(raw.turma)?.get(raw.dia);
+      if (!tbTurmaDay || tbTurmaDay.has(raw.periodoId)) continue;
+    }
+
+    // Se for AULA regular/técnica, abater 1 aula da atribuição correspondente
+    let matchedAlloc: AllocationRequirement | undefined;
+    if (raw.kind === 'AULA') {
+      const normDisc = raw.disciplina.trim().toUpperCase();
+      matchedAlloc =
+        allocations.find(
+          (a) =>
+            !a.isEletiva &&
+            a.turma === raw.turma &&
+            a.professor === raw.professor &&
+            a.disciplina.trim().toUpperCase() === normDisc &&
+            (remainingRegularAulas.get(a.id) || 0) > 0
+        ) ||
+        allocations.find(
+          (a) =>
+            !a.isEletiva &&
+            a.turma === raw.turma &&
+            a.professor === raw.professor &&
+            (remainingRegularAulas.get(a.id) || 0) > 0
+        );
+      if (!matchedAlloc) continue;
+      remainingRegularAulas.set(matchedAlloc.id, (remainingRegularAulas.get(matchedAlloc.id) || 1) - 1);
+    }
+
+    const lockedCopy: ScheduledSlot = {
+      ...raw,
+      disciplina: matchedAlloc ? matchedAlloc.disciplina : raw.disciplina,
+      isTecnico: matchedAlloc ? matchedAlloc.isTecnico : raw.isTecnico,
+      area: matchedAlloc ? matchedAlloc.area : raw.area || profCfg.area,
+      locked: true,
+    };
+    addSlot(lockedCopy);
+
+    if (lockedCopy.kind === 'AULA') {
+      const cdKey = `${lockedCopy.turma}|${lockedCopy.dia}|${lockedCopy.disciplina}`;
+      classDaySubjectCount.set(cdKey, (classDaySubjectCount.get(cdKey) || 0) + 1);
+      if (lockedCopy.isTecnico) {
+        tecnicoDayTotal.set(lockedCopy.dia, (tecnicoDayTotal.get(lockedCopy.dia) || 0) + 1);
+        const ttKey = `${lockedCopy.turma}|${lockedCopy.dia}`;
+        turmaTecDayCount.set(ttKey, (turmaTecDayCount.get(ttKey) || 0) + 1);
+        lockedTecDayCount.set(lockedCopy.dia, (lockedTecDayCount.get(lockedCopy.dia) || 0) + 1);
+      }
+    } else if (lockedCopy.kind === 'ELETIVA') {
+      const seg = inferEletivaSegment(lockedCopy.turma);
+      if (seg) {
+        lockedEletivaProfsBySeg[seg].add(lockedCopy.professor);
+        if (typeof lockedCopy.periodoId === 'number') {
+          const cur = lockedEletivaAnchorBySeg[seg];
+          if (!cur) {
+            lockedEletivaAnchorBySeg[seg] = { day: lockedCopy.dia, periods: [lockedCopy.periodoId as NumericPeriodId] };
+          } else if (cur.day === lockedCopy.dia && !cur.periods.includes(lockedCopy.periodoId as NumericPeriodId)) {
+            cur.periods.push(lockedCopy.periodoId as NumericPeriodId);
+            cur.periods.sort((a, b) => a - b);
+          }
+        }
+      }
+    } else {
+      const iKey = `${lockedCopy.professor}|${lockedCopy.kind}`;
+      lockedInstCount.set(iKey, (lockedInstCount.get(iKey) || 0) + 1);
+    }
+  }
+
+  // =========================================================================
   // FASE 1: ELETIVAS MISTAS + ATPCA (3 GRUPOS COM PAAC EM AMBOS 6,7 E 8,9) + ATPCG (SEG) + ALINHAMENTO (SEX)
   // =========================================================================
   const atpcaSchedule = resolveDistinctAtpcaSchedule(options.atpcaDays);
@@ -2240,6 +2360,13 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         sc += hasTecEletivaEm ? 2400 : 600;
       }
       let impossible = false;
+      for (const a of eletivaEmAllocs) {
+        if (lockedEletivaProfsBySeg.EM.has(a.professor)) continue;
+        const tbT = turmaBusy.get(a.turma)?.get(candDay);
+        const tbP = teacherBusy.get(a.professor)?.get(candDay);
+        if (tbT && (tbT.has(p1) || tbT.has(p2))) sc -= 4000;
+        if (tbP && (tbP.has(p1) || tbP.has(p2))) sc -= 4000;
+      }
       for (const profId of eletivaEmProfs) {
         const t = teacherMap.get(profId);
         if (!t) continue;
@@ -2261,6 +2388,13 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
       }
     }
   }
+  if (lockedEletivaAnchorBySeg.EM && lockedEletivaAnchorBySeg.EM.periods.length >= 2) {
+    emEletivaChoice = {
+      day: lockedEletivaAnchorBySeg.EM.day,
+      p1: lockedEletivaAnchorBySeg.EM.periods[0],
+      p2: lockedEletivaAnchorBySeg.EM.periods[1],
+    };
+  }
 
   // Eletivas 6-7 e 8-9 em 4,5 de dias distintos (nunca colide com T3 nem ATPCs)
   const efEletivaDayPairs: { day: DayId; p1: NumericPeriodId; p2: NumericPeriodId }[] = shuffle(
@@ -2272,14 +2406,66 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     ],
     rng
   );
-  const eletiva67Choice = efEletivaDayPairs[0];
-  const eletiva89Choice = efEletivaDayPairs.find((c) => c.day !== eletiva67Choice.day) || efEletivaDayPairs[1];
+  const scoreEfEletivaChoice = (
+    c: { day: DayId; p1: NumericPeriodId; p2: NumericPeriodId },
+    allocList: AllocationRequirement[],
+    lockedProfs: Set<string>
+  ): number => {
+    let collisions = 0;
+    for (const a of allocList) {
+      if (lockedProfs.has(a.professor)) continue;
+      const tbT = turmaBusy.get(a.turma)?.get(c.day);
+      const tbP = teacherBusy.get(a.professor)?.get(c.day);
+      if (tbT && (tbT.has(c.p1) || tbT.has(c.p2))) collisions++;
+      if (tbP && (tbP.has(c.p1) || tbP.has(c.p2))) collisions++;
+    }
+    return -collisions;
+  };
+  let eletiva67Choice =
+    [...efEletivaDayPairs].sort(
+      (a, b) =>
+        scoreEfEletivaChoice(b, eletiva67Allocs, lockedEletivaProfsBySeg.EF_6_7) -
+        scoreEfEletivaChoice(a, eletiva67Allocs, lockedEletivaProfsBySeg.EF_6_7)
+    )[0];
+  if (lockedEletivaAnchorBySeg.EF_6_7 && lockedEletivaAnchorBySeg.EF_6_7.periods.length >= 2) {
+    eletiva67Choice = {
+      day: lockedEletivaAnchorBySeg.EF_6_7.day,
+      p1: lockedEletivaAnchorBySeg.EF_6_7.periods[0],
+      p2: lockedEletivaAnchorBySeg.EF_6_7.periods[1],
+    };
+  }
+  let eletiva89Choice =
+    [...efEletivaDayPairs]
+      .filter((c) => c.day !== eletiva67Choice.day)
+      .sort(
+        (a, b) =>
+          scoreEfEletivaChoice(b, eletiva89Allocs, lockedEletivaProfsBySeg.EF_8_9) -
+          scoreEfEletivaChoice(a, eletiva89Allocs, lockedEletivaProfsBySeg.EF_8_9)
+      )[0] || efEletivaDayPairs[1];
+  if (lockedEletivaAnchorBySeg.EF_8_9 && lockedEletivaAnchorBySeg.EF_8_9.periods.length >= 2) {
+    eletiva89Choice = {
+      day: lockedEletivaAnchorBySeg.EF_8_9.day,
+      p1: lockedEletivaAnchorBySeg.EF_8_9.periods[0],
+      p2: lockedEletivaAnchorBySeg.EF_8_9.periods[1],
+    };
+  }
 
-  const eletiva67UsedProfs = new Set<string>();
+  const canPlaceEletivaPeriod = (turmaId: string, profId: string, day: DayId, p: NumericPeriodId): boolean => {
+    const tbP = teacherBusy.get(profId)?.get(day);
+    if (tbP?.has(p)) return false;
+    if (turmaId !== 'INSTITUCIONAL' && !turmaId.startsWith('ELETIVA_EM_EXTRA_')) {
+      const tbT = turmaBusy.get(turmaId)?.get(day);
+      if (tbT?.has(p)) return false;
+    }
+    return true;
+  };
+
+  const eletiva67UsedProfs = new Set<string>(lockedEletivaProfsBySeg.EF_6_7);
   for (const a of eletiva67Allocs) {
     if (eletiva67UsedProfs.has(a.professor)) continue;
     eletiva67UsedProfs.add(a.professor);
     [eletiva67Choice.p1, eletiva67Choice.p2].forEach((p, idx) => {
+      if (!canPlaceEletivaPeriod(a.turma, a.professor, eletiva67Choice.day, p)) return;
       addSlot({
         id: `elet-67-${a.turma}-${eletiva67Choice.day}-${p}`,
         dia: eletiva67Choice.day,
@@ -2295,11 +2481,12 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     });
   }
 
-  const eletiva89UsedProfs = new Set<string>();
+  const eletiva89UsedProfs = new Set<string>(lockedEletivaProfsBySeg.EF_8_9);
   for (const a of eletiva89Allocs) {
     if (eletiva89UsedProfs.has(a.professor)) continue;
     eletiva89UsedProfs.add(a.professor);
     [eletiva89Choice.p1, eletiva89Choice.p2].forEach((p, idx) => {
+      if (!canPlaceEletivaPeriod(a.turma, a.professor, eletiva89Choice.day, p)) return;
       addSlot({
         id: `elet-89-${a.turma}-${eletiva89Choice.day}-${p}`,
         dia: eletiva89Choice.day,
@@ -2316,11 +2503,12 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
 
   const eletivaEmTurmasSet = new Set(eletivaEmAllocs.map((a) => a.turma));
-  const eletivaEmUsedProfs = new Set<string>();
+  const eletivaEmUsedProfs = new Set<string>(lockedEletivaProfsBySeg.EM);
   for (const a of eletivaEmAllocs) {
     if (eletivaEmUsedProfs.has(a.professor)) continue;
     eletivaEmUsedProfs.add(a.professor);
     [emEletivaChoice.p1, emEletivaChoice.p2].forEach((p, idx) => {
+      if (!canPlaceEletivaPeriod(a.turma, a.professor, emEletivaChoice.day, p)) return;
       addSlot({
         id: `elet-em-${a.turma}-${emEletivaChoice.day}-${p}`,
         dia: emEletivaChoice.day,
@@ -2353,7 +2541,10 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
 
     // PAACs presentes em AMBOS (6ª-7ª e 8ª-9ª)!
     for (const paac of paacs) {
+      if ((lockedInstCount.get(`${paac.id}|ATPCA`) || 0) >= 4) continue;
+      const busyDay = teacherBusy.get(paac.id)!.get(day)!;
       [6, 7].forEach((p, idx) => {
+        if (busyDay.has(p as NumericPeriodId)) return;
         addSlot({
           id: `atpca-${grp}-m-${paac.id}-${day}-${p}`,
           dia: day,
@@ -2369,6 +2560,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         });
       });
       [8, 9].forEach((p, idx) => {
+        if (busyDay.has(p as NumericPeriodId)) return;
         addSlot({
           id: `atpca-${grp}-t-${paac.id}-${day}-${p}`,
           dia: day,
@@ -2402,6 +2594,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
 
     const in67Set = new Set<string>();
     for (const t of sortedNonPaacs) {
+      if ((lockedInstCount.get(`${t.id}|ATPCA`) || 0) >= 2) continue;
       const busyDay = teacherBusy.get(t.id)!.get(day)!;
       const busy89 = busyDay.has(8) || busyDay.has(9);
       const busy67 = busyDay.has(6) || busyDay.has(7);
@@ -2417,9 +2610,12 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     }
 
     for (const t of sortedNonPaacs) {
+      if ((lockedInstCount.get(`${t.id}|ATPCA`) || 0) >= 2) continue;
+      const busyDay = teacherBusy.get(t.id)!.get(day)!;
       const go67 = in67Set.has(t.id);
       const periods: [NumericPeriodId, NumericPeriodId] = go67 ? [6, 7] : [8, 9];
       periods.forEach((p, idx) => {
+        if (busyDay.has(p)) return;
         addSlot({
           id: `atpca-${grp}-${t.id}-${day}-${p}`,
           dia: day,
@@ -2437,16 +2633,22 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     }
   });
 
-  // ATPCG na Segunda-feira (6,7 ou 8,9): respetando qualquer ocupação prévia (ex: Eletiva)
-  const regularTeachers = teachers.filter((t) => t.participatesAtpcg);
+  // ATPCG na Segunda-feira (6,7 ou 8,9): respeitando qualquer ocupação prévia (ex: Eletiva ou aula travada)
+  const regularTeachers = teachers.filter(
+    (t) => t.participatesAtpcg && (lockedInstCount.get(`${t.id}|ATPCG`) || 0) < 2
+  );
   const isBusySeg89 = (id: string) => {
     const b = teacherBusy.get(id)!.get('segunda')!;
     return b.has(8) || b.has(9);
   };
+  const isBusySeg67 = (id: string) => {
+    const b = teacherBusy.get(id)!.get('segunda')!;
+    return b.has(6) || b.has(7);
+  };
   const must67 = regularTeachers.filter(
     (t) =>
-      isBusySeg89(t.id) ||
-      (t.shift === 'T2' && t.efafAulas === 0)
+      !isBusySeg67(t.id) &&
+      (isBusySeg89(t.id) || (t.shift === 'T2' && t.efafAulas === 0))
   );
   const remainingForAtpcg = regularTeachers
     .filter((t) => !must67.includes(t))
@@ -2464,6 +2666,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   let efafBudgetAtpcg67 = Math.max(0, efafCapableRemaining + efafAlreadyIn67 - efafCount - efafAlreadyIn67);
 
   for (const t of remainingForAtpcg) {
+    if (isBusySeg67(t.id)) continue;
     if (t.efafAulas === 0) {
       atpcgGroup67.add(t.id);
     } else if (t.shift !== 'T2' && (t.emAulas > 0 || t.isPaac) && efafBudgetAtpcg67 > 0) {
@@ -2473,9 +2676,11 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
 
   for (const t of regularTeachers) {
+    const busySeg = teacherBusy.get(t.id)!.get('segunda')!;
     const in67 = atpcgGroup67.has(t.id);
     const periods: [NumericPeriodId, NumericPeriodId] = in67 ? [6, 7] : [8, 9];
     periods.forEach((p, idx) => {
+      if (busySeg.has(p)) return;
       addSlot({
         id: `atpcg-${t.id}-segunda-${p}`,
         dia: 'segunda',
@@ -2492,7 +2697,9 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
 
   // ALINHAMENTO GERAL na Sexta-feira (1 aula: 7 ou 8):
-  const alinhamentoTeachers = teachers.filter((t) => t.participatesAlinhamento);
+  const alinhamentoTeachers = teachers.filter(
+    (t) => t.participatesAlinhamento && (lockedInstCount.get(`${t.id}|ALINHAMENTO`) || 0) < 1
+  );
   const forceSex7 = new Set<string>();
   const forceSex8 = new Set<string>();
 
@@ -2527,7 +2734,9 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   }
 
   for (const t of alinhamentoTeachers) {
+    const busySex = teacherBusy.get(t.id)!.get('sexta')!;
     const p: NumericPeriodId = forceSex7.has(t.id) ? 7 : 8;
+    if (busySex.has(p)) continue;
     addSlot({
       id: `alin-${t.id}-sexta-${p}`,
       dia: 'sexta',
@@ -2544,6 +2753,9 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   // Evitar dia de ATPCA do docente (especialmente PAAC que fica 6,7,8,9!) e Segunda (ATPCG)
   for (const t of teachers) {
     if (!t.participatesTutoria && !t.participatesIntervaloDirigido) continue;
+    const hasLockedTut = (lockedInstCount.get(`${t.id}|TUTORIA`) || 0) > 0;
+    const hasLockedInt = (lockedInstCount.get(`${t.id}|INTERVALO_DIRIGIDO`) || 0) > 0;
+    if ((!t.participatesTutoria || hasLockedTut) && (!t.participatesIntervaloDirigido || hasLockedInt)) continue;
     const mealSlot = SHIFT_DEFINITIONS[t.shift].mealSlot || 'almoco';
     const grp = getAtpcaGroupForArea(t.area);
     const atpcaDay = t.participatesAtpca && grp ? atpcaSchedule[grp] : undefined;
@@ -2555,12 +2767,14 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     const fallbackDays: DayId[] = (['sexta', 'terca', 'quarta', 'quinta', 'segunda'] as DayId[]).filter(
       (d) => d !== atpcaDay && !preferredDays.includes(d)
     );
-    const candidateDays = [...preferredDays, ...fallbackDays, ...(atpcaDay ? [atpcaDay] : [])];
+    const candidateDays = [...preferredDays, ...fallbackDays, ...(atpcaDay ? [atpcaDay] : [])].filter(
+      (d) => !teacherBusy.get(t.id)!.get(d)!.has(mealSlot)
+    );
 
     const tutDay = candidateDays[0];
-    const intDay = candidateDays[1] || candidateDays[0];
+    const intDay = candidateDays.find((d) => d !== tutDay) || candidateDays[0];
 
-    if (t.participatesTutoria) {
+    if (t.participatesTutoria && !hasLockedTut && tutDay) {
       addSlot({
         id: `tut-${t.id}-${tutDay}-${mealSlot}`,
         dia: tutDay,
@@ -2572,7 +2786,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         area: t.area,
       });
     }
-    if (t.participatesIntervaloDirigido) {
+    if (t.participatesIntervaloDirigido && !hasLockedInt && intDay && !teacherBusy.get(t.id)!.get(intDay)!.has(mealSlot)) {
       addSlot({
         id: `intdir-${t.id}-${intDay}-${mealSlot}`,
         dia: intDay,
@@ -2632,16 +2846,14 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   const isProtectedTecFirstSlot = (s: ScheduledSlot): boolean =>
     isTecFirstPrioritySlot(s) && isSlotInFirstPeriodsPrefix(s);
 
-  const regularAllocs = allocations.filter((a) => !a.isEletiva);
+  const regularAllocs = allocations
+    .filter((a) => !a.isEletiva)
+    .map((a) => ({ ...a, aulas: remainingRegularAulas.get(a.id) ?? a.aulas }))
+    .filter((a) => a.aulas > 0);
   // Professores técnicos SEM turno fixo (shift === 'TECNICO') devem obrigatoriamente ter blocos fechados.
   // Professores técnicos COM turno fixo (T1/T2/T3) entram na grade pelo turno fixo (exceção da regra).
   const tecAllocs = regularAllocs.filter((a) => isClosedBlockTeacher(a.professor));
   const nonTecAllocs = regularAllocs.filter((a) => !isClosedBlockTeacher(a.professor));
-
-  const classDaySubjectCount = new Map<string, number>();
-  const tecnicoDayTotal = new Map<DayId, number>();
-  const turmaTecDayCount = new Map<string, number>();
-  DAYS.forEach((d) => tecnicoDayTotal.set(d.id, 0));
 
   const getAllowedPeriods = (turmaId: string, profId: string): NumericPeriodId[] => {
     const turma = turmaMap.get(turmaId);
@@ -2865,7 +3077,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     ): boolean => {
       const profDaysUsed = new Map<string, Set<DayId>>();
       const dayTecSlotsCount = new Map<DayId, number>();
-      DAYS.forEach((d) => dayTecSlotsCount.set(d.id, 0));
+      DAYS.forEach((d) => dayTecSlotsCount.set(d.id, lockedTecDayCount.get(d.id) || 0));
 
       const committedSlots: ScheduledSlot[] = [];
       let nodesVisited = 0;
@@ -3441,6 +3653,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             s.dia === d.id &&
             s.periodoId === p &&
             s.kind === 'AULA' &&
+            !isLockedSlot(s) &&
             !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
             !isProtectedTecFirstSlot(s)
         );
@@ -3507,6 +3720,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             s.dia === d.id &&
             s.periodoId === p &&
             s.kind === 'AULA' &&
+            !isLockedSlot(s) &&
             !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
             !isProtectedTecFirstSlot(s)
         );
@@ -3569,6 +3783,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             (s) =>
               s.professor === alloc.professor &&
               s.dia === d.id &&
+              !isLockedSlot(s) &&
               (s.kind === 'TUTORIA' || s.kind === 'INTERVALO_DIRIGIDO')
           );
           if (mealEvent) {
@@ -3595,6 +3810,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             s.dia === d.id &&
             s.periodoId === p &&
             s.kind === 'AULA' &&
+            !isLockedSlot(s) &&
             !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
             !isProtectedTecFirstSlot(s)
         );
@@ -3673,6 +3889,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.dia === d1.id &&
                 s.periodoId === p1 &&
                 s.kind === 'AULA' &&
+                !isLockedSlot(s) &&
                 !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
                 !isProtectedTecFirstSlot(s)
             );
@@ -3686,6 +3903,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 m.turma === alloc.turma &&
                 m !== blocker &&
                 m.kind === 'AULA' &&
+                !isLockedSlot(m) &&
                 !(allTecPacksPlacedCleanly && isClosedBlockSlot(m)) &&
                 !isProtectedTecFirstSlot(m) &&
                 typeof m.periodoId === 'number' &&
@@ -3768,6 +3986,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.dia === d1.id &&
                 s.periodoId === p1 &&
                 s.kind === 'AULA' &&
+                !isLockedSlot(s) &&
                 !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
                 !isProtectedTecFirstSlot(s)
             );
@@ -3778,7 +3997,12 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             if (!bAllowed.has(7)) continue;
 
             const alinSlot = slots.find(
-              (s) => s.professor === blocker.professor && s.dia === 'sexta' && s.periodoId === 7 && s.kind === 'ALINHAMENTO'
+              (s) =>
+                s.professor === blocker.professor &&
+                s.dia === 'sexta' &&
+                s.periodoId === 7 &&
+                s.kind === 'ALINHAMENTO' &&
+                !isLockedSlot(s)
             );
             if (!alinSlot) continue;
             const tbBSex = teacherBusy.get(blocker.professor)!.get('sexta')!;
@@ -3843,6 +4067,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         (s) =>
           s.turma === alloc.turma &&
           s.kind === 'AULA' &&
+          !isLockedSlot(s) &&
           !(allTecPacksPlacedCleanly && isClosedBlockSlot(s)) &&
           !isProtectedTecFirstSlot(s) &&
           typeof s.periodoId === 'number'
@@ -3987,6 +4212,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.dia === d1.id &&
                 s.periodoId === p1 &&
                 s.kind === 'AULA' &&
+                !isLockedSlot(s) &&
                 !(allTecPacksPlacedCleanly && s.isTecnico)
             );
             if (!blocker) continue;
@@ -3999,7 +4225,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.professor === blocker.professor &&
                 s.dia === emptySlot.dia &&
                 s.periodoId === emptySlot.p &&
-                s.kind === 'AULA'
+                s.kind === 'AULA' &&
+                !isLockedSlot(s)
             );
             if (!conflictOther) continue;
             const otherTurma = turmaMap.get(conflictOther.turma);
@@ -4097,6 +4324,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.dia === d1.id &&
                 s.periodoId === p1 &&
                 s.kind === 'AULA' &&
+                !isLockedSlot(s) &&
                 !(allTecPacksPlacedCleanly && s.isTecnico)
             );
             if (!blocker) continue;
@@ -4109,7 +4337,8 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.professor === blocker.professor &&
                 s.dia === emptySlot.dia &&
                 s.periodoId === emptySlot.p &&
-                s.kind === 'AULA'
+                s.kind === 'AULA' &&
+                !isLockedSlot(s)
             );
             if (!conflictOther || conflictOther.turma === alloc.turma) continue;
 
@@ -4119,6 +4348,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                 s.turma === conflictOther.turma &&
                 s !== conflictOther &&
                 s.kind === 'AULA' &&
+                !isLockedSlot(s) &&
                 !(allTecPacksPlacedCleanly && s.isTecnico) &&
                 s.professor !== blocker.professor &&
                 typeof s.periodoId === 'number' &&
@@ -4245,7 +4475,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
   for (const alloc of remainingAfterInitialRepair) {
     let resolved = false;
     const profIntSlot = slots.find(
-      (s) => s.professor === alloc.professor && s.kind === 'INTERVALO_DIRIGIDO'
+      (s) => s.professor === alloc.professor && s.kind === 'INTERVALO_DIRIGIDO' && !isLockedSlot(s)
     );
     if (profIntSlot) {
       const origDay = profIntSlot.dia;
@@ -4271,7 +4501,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         if (triedProfs.has(blk.professor)) continue;
         triedProfs.add(blk.professor);
         const bIntSlot = slots.find(
-          (s) => s.professor === blk.professor && s.kind === 'INTERVALO_DIRIGIDO'
+          (s) => s.professor === blk.professor && s.kind === 'INTERVALO_DIRIGIDO' && !isLockedSlot(s)
         );
         if (!bIntSlot) continue;
         const origDay = bIntSlot.dia;
@@ -4302,6 +4532,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     const lpMatThuFriSlots = slots.filter(
       (s) =>
         s.kind === 'AULA' &&
+        !isLockedSlot(s) &&
         isPureLpOrMatDiscipline(s.disciplina) &&
         (s.dia === 'quinta' || s.dia === 'sexta')
     );
@@ -4320,6 +4551,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
             o.turma === target.turma &&
             o.dia === dEarly &&
             o.kind === 'AULA' &&
+            !isLockedSlot(o) &&
             !isPureLpOrMatDiscipline(o.disciplina) &&
             !isClosedBlockSlot(o) &&
             !isProtectedTecFirstSlot(o) &&
@@ -4403,6 +4635,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
         const partner = singles.find(
           (s2) =>
             s2 !== s1 &&
+            !isLockedSlot(s2) &&
             !s2.isDoubleStart &&
             !s2.isDoubleEnd &&
             s2.turma === s1.turma &&
@@ -4470,6 +4703,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
           } else if (
             occupant.kind === 'AULA' &&
             occupant !== partner &&
+            !isLockedSlot(occupant) &&
             !(allTecPacksPlacedCleanly && isClosedBlockSlot(occupant)) &&
             !isProtectedTecFirstSlot(occupant) &&
             !occupant.isDoubleStart &&
@@ -4554,6 +4788,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
     const misplacedFirst = slots.filter(
       (s) =>
         s.kind === 'AULA' &&
+        !isLockedSlot(s) &&
         isTecFirstPrioritySlot(s) &&
         typeof s.periodoId === 'number' &&
         !isSlotInFirstPeriodsPrefix(s)
@@ -4633,6 +4868,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
               o.periodoId === pCand &&
               o.kind === 'AULA' &&
               o !== target &&
+              !isLockedSlot(o) &&
               !isTecFirstPrioritySlot(o) &&
               !(allTecPacksPlacedCleanly && isClosedBlockSlot(o))
           );
@@ -4709,6 +4945,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
               o.periodoId === pCand &&
               o.kind === 'AULA' &&
               o !== target &&
+              !isLockedSlot(o) &&
               !isTecFirstPrioritySlot(o) &&
               !(allTecPacksPlacedCleanly && isClosedBlockSlot(o))
           );
@@ -4723,6 +4960,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
               o.kind === 'AULA' &&
               o !== target &&
               o !== occ1 &&
+              !isLockedSlot(o) &&
               typeof o.periodoId === 'number' &&
               !isTecFirstPrioritySlot(o) &&
               !(allTecPacksPlacedCleanly && isClosedBlockSlot(o)) &&
@@ -4820,7 +5058,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
       if (!needsFix) continue;
 
       const intIdx = slots.findIndex(
-        (s) => s.professor === t.id && s.dia === d.id && s.kind === 'INTERVALO_DIRIGIDO'
+        (s) => s.professor === t.id && s.dia === d.id && s.kind === 'INTERVALO_DIRIGIDO' && !isLockedSlot(s)
       );
       if (intIdx === -1) continue;
       const intSlot = slots[intIdx];
@@ -4881,7 +5119,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
           if (inTargetCount >= minTarget) break;
 
           const outsideSlots = turmaMatching
-            .filter((s) => !s.sala || !targetSet.has(s.sala))
+            .filter((s) => !isLockedSlot(s) && (!s.sala || !targetSet.has(s.sala)))
             .sort((a, b) => {
               const aD = a.isDoubleStart || a.isDoubleEnd ? 1 : 0;
               const bD = b.isDoubleStart || b.isDoubleEnd ? 1 : 0;
@@ -4901,6 +5139,7 @@ function solveSingleAttempt(options: SolverOptions, seed: number): GeneratedTime
                   c.kind === 'AULA' &&
                   c.turma === t.id &&
                   c !== outSlot &&
+                  !isLockedSlot(c) &&
                   !isClosedBlockSlot(c) &&
                   !isProtectedTecFirstSlot(c) &&
                   c.professor !== outSlot.professor &&
@@ -6248,6 +6487,21 @@ export function simulateSwapRealtime(params: {
   const originDia = originSlot.dia;
   const originPeriod = originSlot.periodoId as NumericPeriodId;
   let adjustedIntervaloDirigido = false;
+
+  if (originSlot.locked || targetSlot?.locked) {
+    return {
+      ok: false,
+      severity: 'blocked',
+      reason: 'Aula travada — destrave o cadeado para mover ou trocar.',
+      createsClash: false,
+      breaksTecnicoClosedBlock: false,
+      breaksTecnicoFirstPeriod: false,
+      breaksLunch: false,
+      breaksRoom: false,
+      breaksShift: false,
+      adjustedIntervaloDirigido: false,
+    };
+  }
 
   const checkMove = (
     moving: ScheduledSlot,

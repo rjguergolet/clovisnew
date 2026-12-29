@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   ArrowLeftRight,
   Lock,
+  Unlock,
   Search,
   Clock,
   X,
@@ -406,7 +407,22 @@ export default function GeradorHorarioDirecao() {
     setStatusBanner(null);
 
     if (autoSolve) {
-      runSolverWithConfig(parsed.turmas, parsed.teachers, parsed.allocations, atpcaDays, preferDoubles, avoidPureLpMatThuFri, clusterTecnicoDays);
+      runSolverWithConfig(
+        parsed.turmas,
+        parsed.teachers,
+        parsed.allocations,
+        atpcaDays,
+        preferDoubles,
+        avoidPureLpMatThuFri,
+        clusterTecnicoDays,
+        salasAmbientes,
+        regrasSalas,
+        undefined,
+        tecnicoRoomMode,
+        tecnicoRoomId,
+        tecnicoRoomId2,
+        []
+      );
     } else {
       setTimetable(null);
     }
@@ -425,12 +441,17 @@ export default function GeradorHorarioDirecao() {
     customSeed?: number,
     tecMode = tecnicoRoomMode,
     tecRoomId = tecnicoRoomId,
-    tecRoomId2 = tecnicoRoomId2
+    tecRoomId2 = tecnicoRoomId2,
+    lockedOverride?: ScheduledSlot[]
   ) => {
     if (tList.length === 0 || aList.length === 0) {
       setStatusBanner({ type: 'error', text: 'Carregue uma planilha de atribuição antes de gerar a grade.' });
       return;
     }
+    const activeLockedSlots =
+      lockedOverride !== undefined
+        ? lockedOverride
+        : (timetable?.slots || []).filter((s) => Boolean(s.locked) && s.kind !== 'ALMOCO');
     setIsGenerating(true);
     setSwapOrigin(null);
     setStatusBanner(null);
@@ -450,13 +471,19 @@ export default function GeradorHorarioDirecao() {
           forceSameTecnicoRoom: tecMode !== 'LIVRE',
           tecnicoRoomId: tecRoomId,
           tecnicoRoomId2: tecRoomId2,
+          lockedSlots: activeLockedSlots,
           restarts: 24,
           seed: customSeed ?? Math.floor(Date.now() % 1000000),
         });
         setTimetable(result);
-        setSubTab('turmas');
+        if (subTab !== 'turmas' && subTab !== 'professores') {
+          setSubTab('turmas');
+        }
+        const preservedLockedCount = result.slots.filter((s) => s.locked && s.kind !== 'ALMOCO').length;
         showAppToast(
-          `Grade gerada: ${result.audit.totalPlacedAulas}/${result.audit.totalExpectedAulas} aulas e ${result.audit.roomCompliance.assignedCount} salas alocadas (${result.audit.doubleLessonRatio}% duplas).`,
+          preservedLockedCount > 0
+            ? `Grade regerada mantendo ${preservedLockedCount} aula(s) travada(s): ${result.audit.totalPlacedAulas}/${result.audit.totalExpectedAulas} aulas (${result.audit.doubleLessonRatio}% duplas).`
+            : `Grade gerada: ${result.audit.totalPlacedAulas}/${result.audit.totalExpectedAulas} aulas e ${result.audit.roomCompliance.assignedCount} salas alocadas (${result.audit.doubleLessonRatio}% duplas).`,
           result.audit.unplacedCount === 0 && result.audit.roomConflicts.length === 0 ? 'success' : 'warning'
         );
       } catch (err: any) {
@@ -964,6 +991,115 @@ export default function GeradorHorarioDirecao() {
     );
   };
 
+  const lockedStats = useMemo(() => {
+    const byTurma = new Map<string, number>();
+    const byTeacher = new Map<string, number>();
+    let total = 0;
+    for (const s of timetable?.slots || []) {
+      if (!s.locked || s.kind === 'ALMOCO') continue;
+      total++;
+      if (s.turma && s.turma !== 'INSTITUCIONAL') {
+        byTurma.set(s.turma, (byTurma.get(s.turma) || 0) + 1);
+      }
+      if (s.professor) {
+        byTeacher.set(s.professor, (byTeacher.get(s.professor) || 0) + 1);
+      }
+    }
+    return { total, byTurma, byTeacher };
+  }, [timetable]);
+
+  const toggleSlotLock = (targetSlot: ScheduledSlot, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!timetable || targetSlot.kind === 'ALMOCO') return;
+    const nextLocked = !targetSlot.locked;
+    const isEletivaGroup = targetSlot.kind === 'ELETIVA';
+
+    const nextSlots = timetable.slots.map((s) => {
+      if (isEletivaGroup) {
+        if (s.kind === 'ELETIVA' && s.disciplina === targetSlot.disciplina) {
+          return { ...s, locked: nextLocked };
+        }
+        return s;
+      }
+      return s === targetSlot ? { ...s, locked: nextLocked } : s;
+    });
+
+    setTimetable({ ...timetable, slots: nextSlots });
+    if (
+      nextLocked &&
+      swapOrigin &&
+      swapOrigin.dia === targetSlot.dia &&
+      swapOrigin.periodoId === targetSlot.periodoId
+    ) {
+      setSwapOrigin(null);
+    }
+    if (isEletivaGroup) {
+      showAppToast(
+        nextLocked
+          ? `Bloco de ${targetSlot.disciplina} travado para a próxima regeração.`
+          : `Bloco de ${targetSlot.disciplina} destravado.`,
+        'info'
+      );
+    }
+  };
+
+  const toggleTurmaAllLocks = (turmaId: string, lock: boolean) => {
+    if (!timetable) return;
+    const eletivaDiscsInTurma = new Set(
+      timetable.slots
+        .filter((s) => s.turma === turmaId && s.kind === 'ELETIVA')
+        .map((s) => s.disciplina)
+    );
+    const nextSlots = timetable.slots.map((s) => {
+      if (s.kind === 'ALMOCO') return s;
+      if (s.turma === turmaId) return { ...s, locked: lock };
+      if (s.kind === 'ELETIVA' && eletivaDiscsInTurma.has(s.disciplina)) {
+        return { ...s, locked: lock };
+      }
+      return s;
+    });
+    setTimetable({ ...timetable, slots: nextSlots });
+    if (lock) setSwapOrigin(null);
+    showAppToast(
+      lock
+        ? `Todas as aulas da turma ${turmaId} foram travadas.`
+        : `Todas as aulas da turma ${turmaId} foram destravadas.`,
+      'info'
+    );
+  };
+
+  const toggleTeacherAllLocks = (teacherId: string, lock: boolean) => {
+    if (!timetable) return;
+    const eletivaDiscsForTeacher = new Set(
+      timetable.slots
+        .filter((s) => s.professor === teacherId && s.kind === 'ELETIVA')
+        .map((s) => s.disciplina)
+    );
+    const nextSlots = timetable.slots.map((s) => {
+      if (s.kind === 'ALMOCO') return s;
+      if (s.professor === teacherId) return { ...s, locked: lock };
+      if (s.kind === 'ELETIVA' && eletivaDiscsForTeacher.has(s.disciplina)) {
+        return { ...s, locked: lock };
+      }
+      return s;
+    });
+    setTimetable({ ...timetable, slots: nextSlots });
+    if (lock) setSwapOrigin(null);
+    showAppToast(
+      lock
+        ? `Horário de ${teacherId} travado para a próxima regeração.`
+        : `Horário de ${teacherId} destravado.`,
+      'info'
+    );
+  };
+
+  const unlockAllSlots = () => {
+    if (!timetable) return;
+    const nextSlots = timetable.slots.map((s) => (s.locked ? { ...s, locked: false } : s));
+    setTimetable({ ...timetable, slots: nextSlots });
+    showAppToast('Todas as aulas travadas foram liberadas.', 'info');
+  };
+
   // Interactive swap between two cells of the selected turma
   const handleTurmaCellClick = (dia: DayId, periodoId: NumericPeriodId) => {
     if (!timetable || !selectedTurmaId) return;
@@ -981,6 +1117,10 @@ export default function GeradorHorarioDirecao() {
         }
         return;
       }
+      if (clickedSlot.locked) {
+        showAppToast('Esta aula está travada. Clique no cadeado para destravá-la antes de mover.', 'info');
+        return;
+      }
       setSwapOrigin({ dia, periodoId });
       return;
     }
@@ -994,6 +1134,11 @@ export default function GeradorHorarioDirecao() {
     if (clickedSlot?.kind === 'ELETIVA') {
       showAppToast('Não é possível trocar com um bloco fixo de Eletiva simultânea.', 'warning');
       setSwapOrigin(null);
+      return;
+    }
+
+    if (clickedSlot?.locked) {
+      showAppToast('A aula de destino está travada. Clique no cadeado para destravá-la antes de trocar.', 'warning');
       return;
     }
 
@@ -1575,8 +1720,24 @@ export default function GeradorHorarioDirecao() {
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             {isGenerating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            {timetable ? 'Regerar Horário' : 'Gerar Horário'}
+            {timetable
+              ? lockedStats.total > 0
+                ? `Regerar (mantendo ${lockedStats.total} travada${lockedStats.total > 1 ? 's' : ''})`
+                : 'Regerar Horário'
+              : 'Gerar Horário'}
           </button>
+
+          {timetable && lockedStats.total > 0 && (
+            <button
+              type="button"
+              onClick={unlockAllSlots}
+              title="Remover trava de todas as aulas"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-amber-100 border border-amber-300 rounded-lg hover:bg-amber-200/80 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              Destravar Todas ({lockedStats.total})
+            </button>
+          )}
 
           {timetable && (
             <>
@@ -1879,45 +2040,67 @@ export default function GeradorHorarioDirecao() {
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1.5">EFAF (Manhã):</span>
                   {turmas
                     .filter((t) => t.segment === 'EFAF')
-                    .map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTurmaId(t.id);
-                          setSwapOrigin(null);
-                        }}
-                        className={`px-2.5 py-1 text-xs font-bold rounded-md tabular-nums cursor-pointer transition-colors ${
-                          selectedTurma.id === t.id
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                        }`}
-                      >
-                        {t.id}
-                      </button>
-                    ))}
+                    .map((t) => {
+                      const turmaLocks = lockedStats.byTurma.get(t.id) || 0;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTurmaId(t.id);
+                            setSwapOrigin(null);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md tabular-nums cursor-pointer transition-colors ${
+                            selectedTurma.id === t.id
+                              ? 'bg-slate-900 text-white'
+                              : turmaLocks > 0
+                              ? 'bg-amber-50 text-amber-950 border border-amber-300 hover:bg-amber-100'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          <span>{t.id}</span>
+                          {turmaLocks > 0 && (
+                            <span className={`inline-flex items-center gap-0.5 text-[10px] ${selectedTurma.id === t.id ? 'text-amber-300' : 'text-amber-700'}`}>
+                              <Lock className="w-2.5 h-2.5" />
+                              {turmaLocks}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1.5">Ensino Médio:</span>
                   {turmas
                     .filter((t) => t.segment === 'EM')
-                    .map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTurmaId(t.id);
-                          setSwapOrigin(null);
-                        }}
-                        className={`px-2.5 py-1 text-xs font-bold rounded-md tabular-nums cursor-pointer transition-colors ${
-                          selectedTurma.id === t.id
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                        }`}
-                      >
-                        {t.id}
-                      </button>
-                    ))}
+                    .map((t) => {
+                      const turmaLocks = lockedStats.byTurma.get(t.id) || 0;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTurmaId(t.id);
+                            setSwapOrigin(null);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md tabular-nums cursor-pointer transition-colors ${
+                            selectedTurma.id === t.id
+                              ? 'bg-slate-900 text-white'
+                              : turmaLocks > 0
+                              ? 'bg-amber-50 text-amber-950 border border-amber-300 hover:bg-amber-100'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          <span>{t.id}</span>
+                          {turmaLocks > 0 && (
+                            <span className={`inline-flex items-center gap-0.5 text-[10px] ${selectedTurma.id === t.id ? 'text-amber-300' : 'text-amber-700'}`}>
+                              <Lock className="w-2.5 h-2.5" />
+                              {turmaLocks}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
 
@@ -2025,15 +2208,48 @@ export default function GeradorHorarioDirecao() {
 
               {/* Grade da Turma Selecionada */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+                <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <span className="text-sm font-bold text-slate-900">Turma {selectedTurma.id}</span>
                     <span className="text-xs text-slate-500 ml-2">
                       · {selectedTurma.segment === 'EFAF' ? 'Ensino Fundamental II (07:00–14:00)' : 'Ensino Médio (14:20–21:20)'}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-500 tabular-nums">
-                    {timetable.slots.filter((s) => s.turma === selectedTurma.id).length} aulas semanais alocadas
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {timetable.slots.filter((s) => s.turma === selectedTurma.id).length} aulas/sem
+                    </span>
+                    {(() => {
+                      const turmaSlots = timetable.slots.filter((s) => s.turma === selectedTurma.id && s.kind !== 'ALMOCO');
+                      const lockedCount = turmaSlots.filter((s) => s.locked).length;
+                      const allLocked = turmaSlots.length > 0 && lockedCount === turmaSlots.length;
+                      return (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleTurmaAllLocks(selectedTurma.id, !allLocked)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md border cursor-pointer transition-colors ${
+                              allLocked
+                                ? 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {allLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                            {allLocked ? 'Destravar Turma' : 'Travar Turma Toda'}
+                          </button>
+                          {lockedCount > 0 && !allLocked && (
+                            <button
+                              type="button"
+                              onClick={() => toggleTurmaAllLocks(selectedTurma.id, false)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 cursor-pointer"
+                            >
+                              <Unlock className="w-3 h-3" />
+                              Limpar ({lockedCount})
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -2110,13 +2326,15 @@ export default function GeradorHorarioDirecao() {
                                 >
                                   {slot ? (
                                     <div
-                                      className={`rounded-lg border px-2.5 py-2 min-h-[54px] flex flex-col justify-between transition-all ${getSlotStyle(
+                                      className={`group relative rounded-lg border px-2.5 py-2 min-h-[54px] flex flex-col justify-between transition-all ${getSlotStyle(
                                         slot
                                       )} ${
                                         isSelectedOrigin
                                           ? 'ring-2 ring-slate-900 shadow-sm'
                                           : hasRealtimeError
                                           ? 'ring-2 ring-rose-500'
+                                          : slot.locked
+                                          ? 'ring-2 ring-amber-500 border-amber-500 shadow-xs'
                                           : swapHighlightClass || 'hover:brightness-97'
                                       }`}
                                     >
@@ -2124,11 +2342,33 @@ export default function GeradorHorarioDirecao() {
                                         <span className="font-bold text-[11px] leading-tight">
                                           {slot.disciplina}
                                         </span>
-                                        {(slot.isDoubleStart || slot.isDoubleEnd) && (
-                                          <span className="text-[10px] font-bold opacity-75 shrink-0 tabular-nums">
-                                            {slot.isDoubleStart ? '2x ↓' : '2x ↑'}
-                                          </span>
-                                        )}
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          {(slot.isDoubleStart || slot.isDoubleEnd) && (
+                                            <span className="text-[10px] font-bold opacity-75 tabular-nums">
+                                              {slot.isDoubleStart ? '2x ↓' : '2x ↑'}
+                                            </span>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={(e) => toggleSlotLock(slot, e)}
+                                            title={
+                                              slot.locked
+                                                ? 'Aula travada — clique para destravar'
+                                                : 'Travar aula no lugar ao regerar o horário'
+                                            }
+                                            className={`p-0.5 rounded transition-all cursor-pointer ${
+                                              slot.locked
+                                                ? 'bg-amber-500 text-white shadow-xs hover:bg-amber-600'
+                                                : 'text-slate-500/60 opacity-60 group-hover:opacity-100 hover:bg-black/10 hover:text-slate-900'
+                                            }`}
+                                          >
+                                            {slot.locked ? (
+                                              <Lock className="w-3 h-3" />
+                                            ) : (
+                                              <Unlock className="w-3 h-3" />
+                                            )}
+                                          </button>
+                                        </div>
                                       </div>
                                       <div className="flex items-center justify-between gap-1 mt-1 text-[10px] opacity-85">
                                         <span className="truncate font-medium">{slot.professor}</span>
@@ -2201,6 +2441,7 @@ export default function GeradorHorarioDirecao() {
                   {filteredTeachers.map((t) => {
                     const active = selectedTeacher?.id === t.id;
                     const lunchRec = timetable.audit.lunchCompliance.details.find((d) => d.professor === t.id);
+                    const teacherLocks = lockedStats.byTeacher.get(t.id) || 0;
                     return (
                       <button
                         key={t.id}
@@ -2212,9 +2453,22 @@ export default function GeradorHorarioDirecao() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-xs truncate">{t.id}</span>
-                          <span className={`text-[11px] tabular-nums font-semibold ${active ? 'text-slate-300' : 'text-slate-500'}`}>
-                            {t.totalAulas}a
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {teacherLocks > 0 && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-[10px] font-bold tabular-nums ${
+                                  active ? 'text-amber-300' : 'text-amber-700'
+                                }`}
+                                title={`${teacherLocks} aula(s) travada(s)`}
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                                {teacherLocks}
+                              </span>
+                            )}
+                            <span className={`text-[11px] tabular-nums font-semibold ${active ? 'text-slate-300' : 'text-slate-500'}`}>
+                              {t.totalAulas}a
+                            </span>
+                          </div>
                         </div>
                         <div className={`text-[11px] mt-0.5 flex items-center justify-between ${active ? 'text-slate-300' : 'text-slate-500'}`}>
                           <span className="truncate">{t.shift} · {t.area}</span>
@@ -2244,37 +2498,72 @@ export default function GeradorHorarioDirecao() {
                         <span className="tabular-nums font-medium">{selectedTeacher.totalAulas} aulas/sem</span>
                       </div>
                     </div>
-                    <div className="text-xs font-medium text-slate-600 text-right space-y-1">
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-600">
+                      <div className="text-right space-y-1">
+                        {(() => {
+                          const tecLive = realtimeValidation?.tecnicoTeachers.find(
+                            (x) => x.professor === selectedTeacher.id
+                          );
+                          if (tecLive) {
+                            const isErr =
+                              tecLive.status === 'ERROR_CLASH' ||
+                              tecLive.status === 'ERROR_GAP' ||
+                              tecLive.status === 'ERROR_SHIFT';
+                            return (
+                              <div
+                                className={`text-[11px] font-bold ${
+                                  isErr
+                                    ? 'text-rose-700'
+                                    : tecLive.status === 'WARNING_EXTRA_DAYS'
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }`}
+                              >
+                                {tecLive.summary}
+                              </div>
+                            );
+                          }
+                          const grp = getAtpcaGroupForArea(selectedTeacher.area);
+                          const atpcaDay = grp ? atpcaDays[grp] : undefined;
+                          return `ATPCG: Seg · ATPCA: ${
+                            selectedTeacher.participatesAtpca && atpcaDay
+                              ? DAYS.find((d) => d.id === atpcaDay)?.short || '—'
+                              : 'N/A'
+                          } · Alinhamento: Sex`;
+                        })()}
+                      </div>
                       {(() => {
-                        const tecLive = realtimeValidation?.tecnicoTeachers.find(
-                          (x) => x.professor === selectedTeacher.id
+                        const profSlots = timetable.slots.filter(
+                          (s) => s.professor === selectedTeacher.id && s.kind !== 'ALMOCO'
                         );
-                        if (tecLive) {
-                          const isErr =
-                            tecLive.status === 'ERROR_CLASH' ||
-                            tecLive.status === 'ERROR_GAP' ||
-                            tecLive.status === 'ERROR_SHIFT';
-                          return (
-                            <div
-                              className={`text-[11px] font-bold ${
-                                isErr
-                                  ? 'text-rose-700'
-                                  : tecLive.status === 'WARNING_EXTRA_DAYS'
-                                  ? 'text-amber-700'
-                                  : 'text-emerald-700'
+                        const lockedCount = profSlots.filter((s) => s.locked).length;
+                        const allLocked = profSlots.length > 0 && lockedCount === profSlots.length;
+                        return (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleTeacherAllLocks(selectedTeacher.id, !allLocked)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md border cursor-pointer transition-colors ${
+                                allLocked
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                               }`}
                             >
-                              {tecLive.summary}
-                            </div>
-                          );
-                        }
-                        const grp = getAtpcaGroupForArea(selectedTeacher.area);
-                        const atpcaDay = grp ? atpcaDays[grp] : undefined;
-                        return `ATPCG: Seg · ATPCA: ${
-                          selectedTeacher.participatesAtpca && atpcaDay
-                            ? DAYS.find((d) => d.id === atpcaDay)?.short || '—'
-                            : 'N/A'
-                        } · Alinhamento: Sex`;
+                              {allLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                              {allLocked ? 'Destravar Docente' : 'Travar Docente'}
+                            </button>
+                            {lockedCount > 0 && !allLocked && (
+                              <button
+                                type="button"
+                                onClick={() => toggleTeacherAllLocks(selectedTeacher.id, false)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 cursor-pointer"
+                              >
+                                <Unlock className="w-3 h-3" />
+                                Limpar ({lockedCount})
+                              </button>
+                            )}
+                          </div>
+                        );
                       })()}
                     </div>
                   </div>
@@ -2312,13 +2601,43 @@ export default function GeradorHorarioDirecao() {
                               return (
                                 <td key={d.id} className="p-1.5 border-r last:border-r-0 border-slate-200 align-top">
                                   {slot ? (
-                                    <div className={`rounded-lg border px-2 py-1.5 min-h-[42px] ${getSlotStyle(slot)}`}>
-                                      <div className="font-bold text-[11px] leading-tight">
-                                        {slot.turma === 'INSTITUCIONAL'
-                                          ? slot.disciplina
-                                          : slot.turma.startsWith('ELETIVA_EM_EXTRA')
-                                          ? 'ELETIVA EM (Mista)'
-                                          : `${slot.turma} · ${slot.disciplina}`}
+                                    <div
+                                      className={`group rounded-lg border px-2 py-1.5 min-h-[42px] transition-all ${getSlotStyle(
+                                        slot
+                                      )} ${
+                                        slot.locked ? 'ring-2 ring-amber-500 border-amber-500 shadow-xs' : ''
+                                      }`}
+                                    >
+                                      <div className="flex items-start justify-between gap-1">
+                                        <div className="font-bold text-[11px] leading-tight">
+                                          {slot.turma === 'INSTITUCIONAL'
+                                            ? slot.disciplina
+                                            : slot.turma.startsWith('ELETIVA_EM_EXTRA')
+                                            ? 'ELETIVA EM (Mista)'
+                                            : `${slot.turma} · ${slot.disciplina}`}
+                                        </div>
+                                        {slot.kind !== 'ALMOCO' && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => toggleSlotLock(slot, e)}
+                                            title={
+                                              slot.locked
+                                                ? 'Horário travado — clique para destravar'
+                                                : 'Travar este horário no lugar ao regerar'
+                                            }
+                                            className={`p-0.5 rounded shrink-0 transition-all cursor-pointer ${
+                                              slot.locked
+                                                ? 'bg-amber-500 text-white shadow-xs hover:bg-amber-600'
+                                                : 'text-slate-500/60 opacity-60 group-hover:opacity-100 hover:bg-black/10 hover:text-slate-900'
+                                            }`}
+                                          >
+                                            {slot.locked ? (
+                                              <Lock className="w-3 h-3" />
+                                            ) : (
+                                              <Unlock className="w-3 h-3" />
+                                            )}
+                                          </button>
+                                        )}
                                       </div>
                                       {slot.turma !== 'INSTITUCIONAL' && (
                                         <div className="text-[10px] opacity-80 mt-0.5 font-semibold">
